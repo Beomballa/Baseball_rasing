@@ -270,7 +270,7 @@ struct CareerCommittedManualInput {
         }
         if match.playerRecords != nil {
             match.pitchLog=MatchPitchLog()
-            match.npcReadiness=try NPCSelectionStore.readiness(playerID:player.id,attack:match.npcAttack!,date:fixture.date,in:context)
+            match.npcReadiness=try NPCSelectionStore.readiness(playerID:player.id,attack:match.npcAttack!,bench:match.bench,date:fixture.date,in:context)
             match.lineupSeasons = try lineupSeasons(player: player, state: state, match: match, in: context)
             if let analysis = match.preparation?.analysis, let attack = analysis.attack,
                var opponent = match.lineupSeasons?.first(where: { $0.teamID == analysis.teamID }) {
@@ -291,6 +291,7 @@ struct CareerCommittedManualInput {
         match.enableWeather(fixture: fixture)
         match.eligibility = MatchEligibilityJournal.make(match: match, fixtureID: fixture.id, date: fixture.date.description)
         if match.appearance { match.settle() }
+        try match.observeNPCWorkload(on:fixture.date.description)
         if var ledger = match.eligibility {
             ledger.observe(match, on: fixture.date.description); match.eligibility = ledger
         }
@@ -426,6 +427,7 @@ struct CareerCommittedManualInput {
             try Task.checkCancellation()
             var updated=previous
             try updated.advance(input,pitchCode:pitchCode,control:control)
+            try updated.observeNPCWorkload(on:date)
             try validateAdvanced(updated)
             let payload=try JSONEncoder().encode(updated)
             try Task.checkCancellation()
@@ -507,6 +509,7 @@ struct CareerCommittedManualInput {
         MatchRenderMetrics.mark("career.store.snapshotReady")
         #endif
         let result = try simulate(&match)
+        try match.observeNPCWorkload(on:player.gameDate)
         let carryingWeather = match.weather?.needsCarry == true
         let weatherCost = carryingWeather ? try match.holdWeather(fixture:fixture,date:player.gameDate,fatigue:record.fatigueBefore) : 0
         #if DEBUG

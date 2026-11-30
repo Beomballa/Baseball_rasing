@@ -71,6 +71,9 @@ struct MatchBenchState: Codable, Equatable {
     func used(_ id: String) -> Bool { changes.contains { $0.incoming == id || $0.outgoing == id } }
     static func make(match: CareerMatch) -> Self? {
         guard let field = match.npcFielders, let attack = match.npcAttack else { return nil }
+        return make(field:field,attack:attack)
+    }
+    static func make(field: MatchNPCFielders, attack: MatchNPCAttack) -> Self {
         func team(_ home: Bool) -> MatchBenchTeam {
             let original = field.team(home: home), source = attack.team(home: home)
             let first = MatchReserveRunner.make(team: original, attack: source)

@@ -210,6 +210,7 @@ extension CareerMatch {
     }
     mutating func advanceRunning() throws {
         guard canPrepareRunning else { throw MatchError.invalidInput }
+        defer { observeNPCWorkloadAtActiveDate() }
         step(.swing, pitchCode: nil)
         running?.reservation = nil
         settle()

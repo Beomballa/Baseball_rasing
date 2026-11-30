@@ -167,6 +167,7 @@ import SpriteKit
             plate(!m.half.isMultiple(of:2) && m.homeScore < m.awayScore ? "홈런":"삼진",in:&m)
         }
         XCTAssertEqual(m.half,22);XCTAssertFalse(m.completed);m.finalizeAbilityExperience()
+        m.observeNPCWorkloadAtActiveDate()
 
     }
     func testPrepareP14OrdinaryRoleEntryFixtures() throws {
@@ -180,6 +181,7 @@ import SpriteKit
             var m=try r.snapshot();prepareTwelve(&m)
             // 투수 일반 진입도 내 수비 반이닝에서 검증한다.
             if role == .pitcher && m.offense || role == .batter && !m.offense {reach(23,in:&m)}
+            m.observeNPCWorkloadAtActiveDate()
             r.payload=try JSONEncoder().encode(m);r.revision += 1;try c.save();_ = try r.snapshot()
         }
     }

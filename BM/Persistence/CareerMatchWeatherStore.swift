@@ -90,6 +90,7 @@ import SwiftData
             value.phase = .active; value.activeDate = date.description; value.resumeDate = nil; value.rosterCheck = check
             match.continuation = value; match.resumeCarriedWeather()
             try match.advance(.automatic)
+            try match.observeNPCWorkload(on:date.description)
             guard match.completed else { throw LeagueError.invalidRecord }
             _ = try value.post(total:0,on:date.description); value.phase = .completed
             match.continuation = value

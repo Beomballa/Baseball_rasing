@@ -160,6 +160,7 @@ import UIKit
         m.weather = MatchWeather(fixtureID: record.fixtureID, date: record.gameDate, homeID: m.playerRecords!.home.teamID,
             kind: kind, onsetHalf: half, windows: [.init(half: half, pitch: 1)])
         m.step(.swing, pitchCode: nil); m.finalizeAbilityExperience()
+        try m.observeNPCWorkload(on:record.gameDate)
         XCTAssertNotNil(m.weather?.pending)
         record.payload = try JSONEncoder().encode(m); record.revision += 1; try c.save(); _ = try record.snapshot()
         return (store,p,s,record)
@@ -390,6 +391,7 @@ import UIKit
             if probe.weather?.endedHalf == 14 {selected=seed;break}
         }
         m.random=try XCTUnwrap(selected);m.finalizeAbilityExperience()
+        try m.observeNPCWorkload(on:r.gameDate)
         r.payload=try JSONEncoder().encode(m);r.revision += 1;try c.save();_ = try r.snapshot()
         XCTAssertFalse(r.completed);XCTAssertTrue(s.hasAction(on:p.gameDate))
     }
@@ -490,7 +492,8 @@ import UIKit
             "buckets":buckets,"unavailableCandidates":candidates,"winterRainSnow":winterBuckets,"windows":windows,
             "months":Dictionary(uniqueKeysWithValues:months.map {(String($0.key),$0.value)}),"seconds":ProcessInfo.processInfo.systemUptime-start])
     }
-    func natural(_ level: String, cohort: Int, forcedTail: Bool = false) throws {
+    func natural(_ level: String, cohort: Int, forcedTail: Bool = false,
+                 audit: (([CareerMatch],Int) throws -> Void)? = nil) throws {
         guard ProcessInfo.processInfo.environment["BM_WEATHER_SEASON"] == "1" else { throw XCTSkip("Set BM_WEATHER_SEASON=1 for full daily-calendar seasons") }
         let start = ProcessInfo.processInfo.systemUptime
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("WeatherSeasonValidation/\(level)-\(cohort)-\(UUID().uuidString)")
@@ -608,6 +611,8 @@ import UIKit
                 row["executionDates"] = dates.sorted()
                 games.append(row)
             }
+            let auditMatches=try personal.map {try $0.snapshot()} + automatic.map {try $0.snapshot()}
+            try audit?(auditMatches,year)
             let affiliation = try XCTUnwrap(CareerPathStore.record(player:p,calendar:s,in:c))
             let awards = try affiliation.snapshot(player:p,calendar:s).seasonAwards?.filter {$0.year == year} ?? []
             XCTAssertEqual(awards.count,1)
@@ -1020,5 +1025,309 @@ import UIKit
         var appeal=try XCTUnwrap(object["appeal"] as? [String:Any]);appeal["selected"]=[];object["appeal"]=appeal
         let wrongAppeal=try JSONDecoder().decode(MatchDetailedPlay.self,from:JSONSerialization.data(withJSONObject:object))
         XCTAssertThrowsError(try wrongAppeal.validate())
+    }
+}
+
+/// NPC 원장의 실제 등판일·복수 구원과 날짜별 회복을 대조한다.
+@MainActor final class NPCWorkloadTests: XCTestCase {
+    func testAdditionalRelieversHaveTheirOwnPitchWorkload() throws {
+        var m=MatchBenchTests().fresh(.batter,home:true)
+        let ids=MatchNPCReadiness.ids(attack:m.npcAttack!,bench:m.bench)
+        let readiness=MatchNPCReadiness(version:2,date:"2026-09-20",players:ids.sorted().map {NPCReadinessPlayer(id:$0,fatigue:0)})
+        m.npcReadiness=readiness
+        m.replaceBenchPitcher(home:false,incoming:2,reason:"교체 요청")
+        for _ in 0..<12 {m.step(.swing,pitchCode:nil)}
+        m.replaceBenchPitcher(home:false,incoming:3,reason:"교체 요청")
+        try m.advance(.automatic)
+        try m.npcReadiness!.validate(match:m,date:readiness.date)
+        for index in [2,3] {
+            let pitcher=m.bench!.away.pitchers[index-1]
+            let counts=try XCTUnwrap(m.playerRecords!.away.pitching.first {$0.id==pitcher.id})
+            XCTAssertGreaterThan(counts.counts.pitches,0)
+            let pitchCost=0.3+0.002*(100-pitcher.profile!.stamina)
+            let expected=TrainingRules.round(Double(counts.counts.pitches)*pitchCost+Double(m.playerRecords!.away.batting.first {$0.id==pitcher.id}?.counts.plateAppearances ?? 0))
+            XCTAssertEqual(readiness.cost(for:pitcher.id,match:m),expected)
+            let next=try GameDate(readiness.date).adding(days:1)
+            let load=try NPCSelectionStore.workload(games:[.init(key:"two-relievers",date:GameDate(readiness.date),match:m)],id:pitcher.id,on:next)
+            XCTAssertEqual(load.lastCost,expected)
+            XCTAssertEqual(load.fatigue,TrainingRules.round(max(0,expected-4)))
+        }
+    }
+    func testPendingWeatherPitchingIsVisibleOnTheFollowingActualDay() throws {
+        let db=try CareerStore.makeContainer(inMemory:true),c=db.mainContext,id=UUID(),day=try GameDate("2033-09-20"),level="domestic-first-team"
+        let fixture=SeasonFixture(number:1,date:day,homeID:"pro-comets",awayID:"pro-tides")
+        let roster=MatchNPCFielders.make(year:day.year,competition:level,homeID:fixture.homeID,awayID:fixture.awayID)
+        let attack=MatchNPCAttack.makeComplete(roster:roster)
+        let initial=try NPCSelectionStore.readiness(playerID:id,attack:attack,bench:MatchBenchState.make(field:roster,attack:attack),date:day,in:c)
+        let readiness=MatchNPCReadiness(version:2,date:initial.date,players:initial.players.map {NPCReadinessPlayer(id:$0.id,fatigue:20)})
+        let weather=MatchWeather(version:2,fixtureID:fixture.id,date:day.description,homeID:fixture.homeID,kind:.rain,onsetHalf:2,windows:[.init(half:2,pitch:1)],unavailableOnLast:true)
+        var m=try AutomaticLeagueStore.simulate(playerID:id,fixture:fixture,competition:level,readiness:readiness,weather:weather)
+        _ = try m.holdWeather(fixture:fixture,date:day.description,fatigue:0)
+        c.insert(try CareerLeagueGameRecord(playerID:id,fixture:fixture,competition:level,match:m));try c.save()
+        let pitcher=m.npcAttack!.home.starter,counts=m.playerRecords!.home.pitching.first {$0.id==pitcher.id}!.counts
+        let raw=Double(counts.pitches)*(0.3+0.002*(100-pitcher.profile!.stamina))+Double(m.playerRecords!.home.batting.first {$0.id==pitcher.id}?.counts.plateAppearances ?? 0)
+        let expected=TrainingRules.round(max(0,min(100,20+raw)-Double(DailyRecovery.sleep)))
+        XCTAssertGreaterThan(expected,0)
+        let value=try NPCSelectionStore.evidence(playerID:id,rivalID:pitcher.id,teamID:fixture.homeID,position:"P",level:level,date:day.adding(days:1),in:c)
+        XCTAssertEqual(value.fatigue,expected)
+    }
+}
+
+@MainActor extension NPCWorkloadTests {
+    func trackedMatch(fatigue:Double=0) -> CareerMatch {
+        var m=MatchBenchTests().fresh(.batter,home:true)
+        let ids=MatchNPCReadiness.ids(attack:m.npcAttack!,bench:m.bench)
+        m.npcReadiness=MatchNPCReadiness(version:2,date:"2026-09-20",players:ids.sorted().map {NPCReadinessPlayer(id:$0,fatigue:fatigue)})
+        return m
+    }
+    func testActualDatesInterleaveWithoutFutureLeakOrDoubleCost() throws {
+        let day=try GameDate("2026-09-20")
+        var held=trackedMatch(fatigue:70)
+        let id=held.npcAttack!.home.starter.id,unit=0.3+0.002*(100-held.npcAttack!.home.starter.profile!.stamina)
+        held.playerRecords!.home.pitching[0].counts.pitches=100
+        try held.observeNPCWorkload(on:day.description)
+        let beforeResume=held
+        held.playerRecords!.home.pitching[0].counts.pitches=120
+        try held.observeNPCWorkload(on:day.adding(days:4).description)
+        let posting=held.npcWorkload
+        try held.observeNPCWorkload(on:day.adding(days:4).description)
+        XCTAssertEqual(held.npcWorkload,posting)
+        var other=trackedMatch();other.npcReadiness=MatchNPCReadiness(version:2,date:day.adding(days:2).description,players:other.npcReadiness!.players)
+        other.playerRecords!.home.pitching[0].counts.pitches=40
+        try other.observeNPCWorkload(on:day.adding(days:2).description)
+        let one=NPCSelectionStore.Game(key:"held",date:day,match:held),two=NPCSelectionStore.Game(key:"other",date:day.adding(days:2),match:other)
+        let early=try NPCSelectionStore.workload(games:[one,two],id:id,on:day.adding(days:2))
+        let frozenEarly=try NPCSelectionStore.workload(games:[.init(key:"held",date:day,match:beforeResume)],id:id,on:day.adding(days:2))
+        XCTAssertEqual(early.fatigue,frozenEarly.fatigue)
+        XCTAssertEqual(early.fatigue,TrainingRules.round(max(0,min(100,70+100*unit)-4-22)))
+        let afterOther=try NPCSelectionStore.workload(games:[one,two],id:id,on:day.adding(days:3))
+        XCTAssertEqual(afterOther.fatigue,TrainingRules.round(max(0,min(100,early.fatigue+40*unit)-4)))
+        let beforeLast=max(0,afterOther.fatigue-22)
+        let final=try NPCSelectionStore.workload(games:[two,one],id:id,on:day.adding(days:5))
+        XCTAssertEqual(final.fatigue,TrainingRules.round(max(0,min(100,beforeLast+20*unit)-4)))
+        XCTAssertEqual(final.lastDate,day.adding(days:4).description)
+        XCTAssertEqual(final.lastCost,TrainingRules.round(20*unit))
+    }
+    func testCumulativeFractionsCapsRestAndUnusedBenchPlayers() throws {
+        let day=try GameDate("2026-09-20")
+        var m=trackedMatch(fatigue:98)
+        let id=m.npcAttack!.home.starter.id,bench=m.bench!.home.pitchers[2].id
+        m.playerRecords!.home.pitching[0].counts.pitches=1;try m.observeNPCWorkload(on:day.description)
+        m.playerRecords!.home.pitching[0].counts.pitches=2;try m.observeNPCWorkload(on:day.description)
+        let game=NPCSelectionStore.Game(key:"fraction",date:day,match:m)
+        let cost=m.npcReadiness!.cost(for:id,match:m)
+        XCTAssertEqual(try NPCSelectionStore.workload(games:[game],id:id,on:day.adding(days:1)).fatigue,TrainingRules.round(98+cost-4))
+        XCTAssertEqual(try NPCSelectionStore.workload(games:[game],id:bench,on:day.adding(days:1)).fatigue,76)
+        m.playerRecords!.home.pitching[0].counts.pitches=200;try m.observeNPCWorkload(on:day.description)
+        XCTAssertEqual(try NPCSelectionStore.workload(games:[.init(key:"cap",date:day,match:m)],id:id,on:day.adding(days:1)).fatigue,96)
+        XCTAssertEqual(try NPCSelectionStore.workload(games:[game],id:id,on:day.adding(days:10)).fatigue,0)
+    }
+    func testObservedCountersRejectCorruptionAndLegacyDoesNotInventSegments() throws {
+        let day=try GameDate("2026-09-20")
+        var m=trackedMatch();try m.observeNPCWorkload(on:day.description)
+        try m.npcReadiness!.validate(match:m,date:day.description)
+        m.npcWorkload!.append(m.npcWorkload![0])
+        XCTAssertThrowsError(try m.npcReadiness!.validate(match:m,date:day.description))
+        m=trackedMatch();try m.observeNPCWorkload(on:day.description)
+        m.playerRecords!.home.pitching[0].counts.pitches=1
+        XCTAssertThrowsError(try m.npcReadiness!.validate(match:m,date:day.description))
+        let ids=Set([m.npcAttack!.home,m.npcAttack!.away].flatMap {$0.batters.map(\.id)+[$0.starter.id,$0.relief.id]})
+        m.npcReadiness=MatchNPCReadiness(date:day.description,players:ids.sorted().map {NPCReadinessPlayer(id:$0,fatigue:0)})
+        m.npcWorkload=nil
+        let bytes=try JSONEncoder().encode(m.npcReadiness)
+        try m.observeNPCWorkload(on:day.adding(days:1).description)
+        XCTAssertEqual(try JSONEncoder().encode(m.npcReadiness).count,bytes.count)
+        let unknown=try NPCSelectionStore.workload(games:[.init(key:"old-incomplete",date:day,match:m)],id:m.npcAttack!.home.starter.id,on:day.adding(days:1))
+        XCTAssertNil(unknown.trackingSince);XCTAssertNil(unknown.lastCost)
+    }
+    func testBenchTrackingDoesNotChangeAutomaticPitcherChoicesOrRNG() throws {
+        let id=UUID(),date=try GameDate("2033-09-20"),fixture=SeasonFixture(number:1,date:date,homeID:"pro-comets",awayID:"pro-tides")
+        let db=try CareerStore.makeContainer(inMemory:true),c=db.mainContext
+        let roster=MatchNPCFielders.make(year:date.year,competition:"domestic-first-team",homeID:fixture.homeID,awayID:fixture.awayID),attack=MatchNPCAttack.makeComplete(roster:roster)
+        let readiness=try NPCSelectionStore.readiness(playerID:id,attack:attack,bench:MatchBenchState.make(field:roster,attack:attack),date:date,in:c)
+        var tracked=try AutomaticLeagueStore.simulate(playerID:id,fixture:fixture,competition:attack.competition,readiness:readiness)
+        let plain=try AutomaticLeagueStore.simulate(playerID:id,fixture:fixture,competition:attack.competition)
+        try tracked.npcReadiness!.validate(match:tracked,date:date.description)
+        XCTAssertEqual(tracked.npcReadiness!.players.count,32)
+        XCTAssertEqual(tracked.pitching,plain.pitching);XCTAssertEqual(tracked.bench,plain.bench)
+        tracked.npcReadiness=nil;tracked.npcWorkload=nil;XCTAssertEqual(tracked,plain)
+    }
+}
+
+@MainActor extension NPCWorkloadTests {
+    func testPreparedManualCountersSaveRollbackRetryAndReopenBothRoles() async throws {
+        enum Failure:Error {case save}
+        for role in PlayerRole.allCases {
+            let folder=FileManager.default.temporaryDirectory.appendingPathComponent("NPCWorkload-"+UUID().uuidString)
+            try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+            let url=folder.appendingPathComponent("career.store")
+            var saved:Data!,id:UUID!
+            do {
+                let db=try CareerStore.makeContainer(url:url),c=db.mainContext
+                var draft=PlayerDraft();draft.name="등판부담";draft.schoolID="hs-ref-001";draft.role=role
+                let p=try LegacyPlayerFixture.create(draft,schools:SchoolCatalog.load(),in:c);id=p.id
+                let s=try XCTUnwrap(c.fetch(FetchDescriptor<CareerCalendarState>()).first {$0.playerID==p.id})
+                try CalendarProgression.rest(player:p,state:s,revision:s.revision,in:c)
+                let row=try CareerMatchStore.start(player:p,state:s,in:c)
+                while try row.snapshot().canPrepareRunning { _ = try CareerMatchStore.running(player:p,state:s,record:row,revision:row.revision,in:c) }
+                let initial=row.payload,m=try row.snapshot(),d=m.delivery(pitchCode:"four-seam")
+                let input:MatchInput=role == .batter ? .swing:.pitch
+                let control=role == .batter ? ManualMatchInput(x:d.x,y:d.y,timing:MatchDelivery.contactPhase):ManualMatchInput(release:ManualMatchRules.releaseCenter)
+                let prepared=try await CareerMatchStore.prepareManual(player:p,state:s,record:row,revision:row.revision,input:input,pitchCode:"four-seam",control:control)
+                XCTAssertThrowsError(try CareerMatchStore.commitManual(prepared,player:p,state:s,record:row,in:c,save:{_ in throw Failure.save}))
+                XCTAssertEqual(row.payload,initial)
+                _ = try CareerMatchStore.commitManual(prepared,player:p,state:s,record:row,in:c)
+                let updated=try row.snapshot();try updated.npcReadiness!.validate(match:updated,date:row.gameDate)
+                XCTAssertEqual(updated.npcWorkload!.count,1)
+                XCTAssertEqual(updated.npcWorkload!.last!.players,updated.npcReadiness!.observedCounts(match:updated))
+                XCTAssertThrowsError(try CareerMatchStore.commitManual(prepared,player:p,state:s,record:row,in:c))
+                saved=row.payload
+            }
+            let reopened=try CareerStore.makeContainer(url:url),c=reopened.mainContext,owner=id!
+            let row=try XCTUnwrap(c.fetch(FetchDescriptor<CareerMatchRecord>(predicate:#Predicate {$0.playerID==owner})).first)
+            XCTAssertEqual(row.payload,saved);_ = try row.snapshot();XCTAssertFalse(c.hasChanges)
+        }
+    }
+    func testAutomaticCarryActualResumeDateRollbackAndDiskReopen() throws {
+        enum Failure:Error {case save}
+        let folder=FileManager.default.temporaryDirectory.appendingPathComponent("NPCWeather-"+UUID().uuidString)
+        try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+        let url=folder.appendingPathComponent("career.store")
+        var saved:Data!,owner:UUID!,fixtureID:String!
+        do {
+            let (db,p,s)=try CareerCalendarTests().p14FirstTeamFixture(.batter,url:url),c=db.mainContext;owner=p.id
+            let date=try GameDate(p.gameDate),plan=try s.competition(for:p,year:date.year),level=plan.membership!.level
+            let f=try XCTUnwrap(plan.fixtures.first {$0.date==date && !$0.includes(plan.teamID) && MatchWeatherVenues.isOutdoor($0.homeID)});fixtureID=f.id
+            let roster=MatchNPCFielders.make(year:date.year,competition:level,homeID:f.homeID,awayID:f.awayID),attack=MatchNPCAttack.makeComplete(roster:roster)
+            let readiness=try NPCSelectionStore.readiness(playerID:p.id,attack:attack,bench:MatchBenchState.make(field:roster,attack:attack),date:date,in:c)
+            let w=MatchWeather(version:2,fixtureID:f.id,date:f.date.description,homeID:f.homeID,kind:.rain,onsetHalf:2,windows:[.init(half:2,pitch:1)],unavailableOnLast:true)
+            var m=try AutomaticLeagueStore.simulate(playerID:p.id,fixture:f,competition:level,readiness:readiness,weather:w)
+            _ = try m.holdWeather(fixture:f,date:date.description,fatigue:0)
+            let row=try CareerLeagueGameRecord(playerID:p.id,fixture:f,competition:level,match:m);c.insert(row);try c.save()
+            try AutomaticLeagueStore.scheduleWeatherGames(player:p,state:s,date:date,in:c);try c.save()
+            let resume=try GameDate(XCTUnwrap(row.snapshot().continuation?.resumeDate)),before=row.payload,pitcher=attack.home.starter.id
+            let old=try NPCSelectionStore.evidence(playerID:p.id,rivalID:pitcher,teamID:f.homeID,position:"P",level:level,date:resume,in:c)
+            XCTAssertNotNil(old.lastCost);XCTAssertTrue(try NPCSelectionStore.games(playerID:p.id,level:level,date:resume,in:c).isEmpty)
+            do {try AutomaticLeagueStore.continueWeatherGames(player:p,state:s,date:resume,in:c);throw Failure.save}
+            catch Failure.save {c.rollback()}
+            XCTAssertEqual(row.payload,before)
+            XCTAssertEqual(try NPCSelectionStore.evidence(playerID:p.id,rivalID:pitcher,teamID:f.homeID,position:"P",level:level,date:resume,in:c),old)
+            try AutomaticLeagueStore.continueWeatherGames(player:p,state:s,date:resume,in:c);try c.save()
+            let final=try row.snapshot(),posts=try XCTUnwrap(final.npcWorkload)
+            XCTAssertEqual(posts.map(\.date),[date.description,resume.description])
+            XCTAssertEqual(posts.last!.players,final.npcReadiness!.observedCounts(match:final));XCTAssertTrue(final.completed)
+            XCTAssertEqual(try NPCSelectionStore.evidence(playerID:p.id,rivalID:pitcher,teamID:f.homeID,position:"P",level:level,date:resume,in:c),old)
+            XCTAssertEqual(try NPCSelectionStore.games(playerID:p.id,level:level,date:resume.adding(days:1),in:c).count,1)
+            saved=row.payload;try AutomaticLeagueStore.continueWeatherGames(player:p,state:s,date:resume,in:c)
+            XCTAssertEqual(row.payload,saved);XCTAssertFalse(c.hasChanges)
+        }
+        let reopened=try CareerStore.makeContainer(url:url),c=reopened.mainContext
+        let rows=try AutomaticLeagueStore.records(playerID:owner,includePending:true,in:c),row=try XCTUnwrap(rows.first {$0.fixtureID==fixtureID})
+        XCTAssertEqual(row.payload,saved);_ = try row.snapshot();XCTAssertFalse(c.hasChanges)
+    }
+}
+
+@MainActor extension NPCWorkloadTests {
+    func auditSeason(_ matches:[CareerMatch],year:Int) throws {
+        var daily:[String:[String:Double]]=[:],posts=0,relief2=0,relief3=0,carried=0
+        func rounded(_ value:Double) -> Double {(value*10_000).rounded()/10_000}
+        for m in matches {
+            let readiness=try XCTUnwrap(m.npcReadiness),observed=try XCTUnwrap(m.npcWorkload)
+            XCTAssertEqual(readiness.version,2);XCTAssertEqual(readiness.players.count,32)
+            try readiness.validate(match:m,date:readiness.date)
+            if m.continuation != nil {carried+=1}
+            var prior:[String:Double]=[:]
+            for post in observed {
+                posts+=1
+                for row in post.players {
+                    let pitchers=[m.npcAttack!.home.starter,m.npcAttack!.away.starter]+m.bench!.home.pitchers+m.bench!.away.pitchers
+                    let profile=pitchers.first {$0.id==row.id}?.profile
+                    let raw=Double(row.plateAppearances)+Double(row.pitches)*(profile.map {0.3+0.002*(100-$0.stamina)} ?? 0)
+                    let total=rounded(raw),delta=rounded(total-prior[row.id,default:0]);prior[row.id]=total
+                    XCTAssertGreaterThanOrEqual(delta,0)
+                    daily[post.date,default:[:]][row.id,default:0]+=delta
+                }
+            }
+            for team in [m.playerRecords!.home,m.playerRecords!.away] {
+                relief2+=team.pitching.filter {$0.id.hasSuffix("/bullpen/2") && $0.counts.pitches>0}.count
+                relief3+=team.pitching.filter {$0.id.hasSuffix("/bullpen/3") && $0.counts.pitches>0}.count
+            }
+        }
+        let byStart=Dictionary(grouping:matches,by:{$0.npcReadiness!.date}),allIDs=Set(matches.flatMap {$0.npcReadiness!.players.map(\.id)})
+        var expected=Dictionary(uniqueKeysWithValues:allIDs.map {($0,0.0)}),checked=0
+        var date=try GameDate(String(format:"%04d-04-01",year))
+        let end=try GameDate(XCTUnwrap(daily.keys.max())).adding(days:1)
+        while date <= end {
+            for m in byStart[date.description] ?? [] {
+                for row in m.npcReadiness!.players {
+                    XCTAssertEqual(row.fatigue,expected[row.id,default:0],accuracy:0.00011,"\(m.playerRecords!.fixtureID)/\(row.id)")
+                    checked+=1
+                }
+            }
+            for id in allIDs {
+                let load=daily[date.description]?[id] ?? 0
+                expected[id]=rounded(max(0,min(100,expected[id,default:0]+load)-4-(load == 0 ? 18:0)))
+            }
+            date=date.adding(days:1)
+        }
+        let data:[String:Any]=["year":year,"matches":matches.count,"datePostings":posts,"readinessChecks":checked,"relief2Appearances":relief2,"relief3Appearances":relief3,"carried":carried,"scope":"actual stored seasons; independent dated count-cost/recovery oracle, fixed pregame readiness"]
+        print("NPC_SEASON_REPORT "+String(decoding:try JSONSerialization.data(withJSONObject:data,options:[.sortedKeys]),as:UTF8.self))
+    }
+    func testNaturalNPCSeasonKBOBatter() throws {
+        try WeatherSeasonValidationTests().natural("domestic-first-team",cohort:0,audit:auditSeason)
+    }
+    func testNaturalNPCSeasonNPBPitcher() throws {
+        try WeatherSeasonValidationTests().natural("npb-first-team",cohort:1,audit:auditSeason)
+    }
+    func testNaturalNPCSeasonMLBPitcher() throws {
+        try WeatherSeasonValidationTests().natural("mlb-first-team",cohort:1,audit:auditSeason)
+    }
+}
+
+@MainActor extension NPCWorkloadTests {
+    func testHeldGameOtherCompletedGameAndLaterResumeUseActualPitchDates() throws {
+        let (db,p,s)=try CareerCalendarTests().p14FirstTeamFixture(.batter),c=db.mainContext
+        let day=try GameDate(p.gameDate),plan=try s.competition(for:p,year:day.year),level=plan.membership!.level
+        let f=try XCTUnwrap(plan.fixtures.first {$0.date==day && !$0.includes(plan.teamID) && MatchWeatherVenues.isOutdoor($0.homeID)})
+        func readiness(_ fixture:SeasonFixture) throws -> MatchNPCReadiness {
+            let field=MatchNPCFielders.make(year:day.year,competition:level,homeID:fixture.homeID,awayID:fixture.awayID),attack=MatchNPCAttack.makeComplete(roster:field)
+            return try NPCSelectionStore.readiness(playerID:p.id,attack:attack,bench:MatchBenchState.make(field:field,attack:attack),date:fixture.date,in:c)
+        }
+        let w=MatchWeather(version:2,fixtureID:f.id,date:day.description,homeID:f.homeID,kind:.rain,onsetHalf:9,windows:[.init(half:9,pitch:1)],unavailableOnLast:true)
+        var original=try AutomaticLeagueStore.simulate(playerID:p.id,fixture:f,competition:level,readiness:readiness(f),weather:w)
+        _ = try original.holdWeather(fixture:f,date:day.description,fatigue:0)
+        let known=original.eligibility;original.eligibility=nil
+        let held=try CareerLeagueGameRecord(playerID:p.id,fixture:f,competition:level,match:original);c.insert(held);try c.save()
+        let later=try XCTUnwrap(plan.fixtures.first {$0.date>day && $0.includes(f.homeID) && MatchWeatherVenues.isOutdoor($0.homeID)})
+        let dry=MatchWeather(version:2,fixtureID:later.id,date:later.date.description,homeID:later.homeID,kind:nil,windows:[])
+        let other=try AutomaticLeagueStore.simulate(playerID:p.id,fixture:later,competition:level,readiness:readiness(later),weather:dry)
+        XCTAssertTrue(other.completed);c.insert(try CareerLeagueGameRecord(playerID:p.id,fixture:later,competition:level,match:other));try c.save()
+        var resumed=try held.snapshot();resumed.eligibility=known;held.payload=try JSONEncoder().encode(resumed);try c.save()
+        try AutomaticLeagueStore.scheduleWeatherGames(player:p,state:s,date:later.date.adding(days:1),in:c);try c.save()
+        let resume=try GameDate(XCTUnwrap(held.snapshot().continuation?.resumeDate))
+        try AutomaticLeagueStore.continueWeatherGames(player:p,state:s,date:resume,in:c);try c.save()
+        let final=try held.snapshot(),posts=try XCTUnwrap(final.npcWorkload),previous=posts[0]
+        let pitcher=try XCTUnwrap(posts.last!.players.first {row in
+            row.id.hasPrefix("npc-v1/\(level)/\(day.year)/\(f.homeID)/P/") && row.pitches > (previous.players.first {$0.id==row.id}?.pitches ?? 0)
+        })
+        let profile=try XCTUnwrap(final.npcReadiness!.pitcher(pitcher.id,match:final)?.profile)
+        func raw(_ count:NPCWorkloadCount) -> Double {Double(count.plateAppearances)+Double(count.pitches)*(0.3+0.002*(100-profile.stamina))}
+        var loads:[String:Double]=[:],before=0.0
+        for post in posts {
+            let value=raw(try XCTUnwrap(post.players.first {$0.id==pitcher.id}))
+            loads[post.date,default:0]+=value-before;before=value
+        }
+        if let count=other.npcWorkload!.last!.players.first(where:{$0.id==pitcher.id}) {loads[later.date.description,default:0]+=raw(count)}
+        var expected=0.0,date=day
+        let end=resume.adding(days:1)
+        while date<end {
+            let cost=loads[date.description,default:0]
+            expected=TrainingRules.round(max(0,min(100,expected+cost)-4-(cost == 0 ? 18:0)));date=date.adding(days:1)
+        }
+        let result=try NPCSelectionStore.evidence(playerID:p.id,rivalID:pitcher.id,teamID:f.homeID,position:"P",level:level,date:end,in:c)
+        XCTAssertEqual(result.fatigue,expected,accuracy:0.00011);XCTAssertEqual(result.lastWorkloadDate,resume.description)
+        XCTAssertEqual(final.npcReadiness,original.npcReadiness)
+        XCTAssertEqual(posts.map(\.date),[day.description,resume.description])
+        XCTAssertFalse(try AutomaticLeagueStore.records(playerID:p.id,includePending:true,in:c).contains {try !$0.snapshot().completed})
     }
 }

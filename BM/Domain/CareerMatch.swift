@@ -97,6 +97,7 @@ struct CareerMatch: Codable, Equatable {
     var npcFielders:MatchNPCFielders?
     var npcAttack:MatchNPCAttack? = nil
     var npcReadiness: MatchNPCReadiness? = nil
+    var npcWorkload: [NPCWorkloadPosting]? = nil
     var playerRecords:MatchPlayerRecords? = nil
     var lineupSeasons: [MatchOpponentSeason]? = nil
     var battingOrder: MatchBattingOrder? = nil
@@ -220,6 +221,7 @@ struct CareerMatch: Codable, Equatable {
             try control.validate(for: input, role: role)
             controlVersion = 2
         }
+        defer { observeNPCWorkloadAtActiveDate() }
         if input != .automatic { scoutingPerformance?.manual = true }
         if input == .automatic {
             bench?.waiting = false; bench?.waitRequested = false
@@ -234,6 +236,7 @@ struct CareerMatch: Codable, Equatable {
     mutating func advanceToNextAppearance() throws -> AutomaticSegmentStop {
         guard !completed else { throw MatchError.finished }
         guard canAdvanceToNextAppearance else { throw MatchError.invalidInput }
+        defer { observeNPCWorkloadAtActiveDate() }
         let startingHalf = half
         let startingOrder = isHome ? homeOrder : awayOrder
 

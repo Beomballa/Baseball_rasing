@@ -754,43 +754,132 @@ struct ClubOpportunitySummary: Codable, Equatable {
 }
 
 
-// Workload observes completed official counts; it never changes match execution or rewards.
+// 실제 투구·타석의 날짜별 부담만 관측하며 경기 승부나 보상은 바꾸지 않는다.
 struct MatchNPCReadiness: Codable, Equatable {
     var version = 1
     let date: String
     let players: [NPCReadinessPlayer]
+    static func ids(attack: MatchNPCAttack, bench: MatchBenchState?) -> Set<String> {
+        var result=Set<String>()
+        for team in [attack.home,attack.away] {
+            result.formUnion(team.batters.map(\.id));result.insert(team.starter.id);result.insert(team.relief.id)
+        }
+        for team in [bench?.home,bench?.away].compactMap({$0}) {
+            result.formUnion(team.fielders.map(\.id));result.formUnion(team.pitchers.map(\.id))
+        }
+        return result
+    }
     func validate(match: CareerMatch, date: String) throws {
-        guard version == 1, self.date == date, let attack=match.npcAttack, attack.version == 2,
+        guard [1,2].contains(version), self.date == date, let attack=match.npcAttack, attack.version == 2,
               match.playerRecords != nil, match.controlVersion == 2, match.detailedFieldVersion == 5,
               match.battedBallVersion == 1 else {throw MatchError.invalidRecord}
         _ = try GameDate(date)
-        let expected=Set([attack.home,attack.away].flatMap {team in
-            team.batters.map(\.id)+[team.starter.id,team.relief.id]
-        })
+        let expected=Self.ids(attack:attack,bench:version == 2 ? match.bench:nil)
         guard Set(players.map(\.id)) == expected, players.count == expected.count else {throw MatchError.invalidRecord}
         for player in players {
             guard player.fatigue.isFinite,(0...100).contains(player.fatigue) else {throw MatchError.invalidRecord}
         }
+        if version == 1 { guard match.npcWorkload == nil else {throw MatchError.invalidRecord}; return }
+        guard let workloads=match.npcWorkload else {throw MatchError.invalidRecord}
+        var previous: [String:NPCWorkloadCount] = [:], lastDate = ""
+        let end = match.continuation?.activeDate ?? date
+        for posting in workloads {
+            _ = try GameDate(posting.date)
+            guard posting.date >= date, posting.date <= end, posting.date > lastDate,
+                  posting.players.map(\.id) == expected.sorted() else {throw MatchError.invalidRecord}
+            for row in posting.players {
+                guard row.pitches >= (previous[row.id]?.pitches ?? 0), row.plateAppearances >= (previous[row.id]?.plateAppearances ?? 0)
+                else {throw MatchError.invalidRecord}
+                previous[row.id] = row
+            }
+            lastDate = posting.date
+        }
+        guard workloads.last?.players == observedCounts(match:match) || workloads.isEmpty && observedCounts(match:match).allSatisfy({$0.pitches == 0 && $0.plateAppearances == 0})
+        else {throw MatchError.invalidRecord}
+    }
+    func observedCounts(match: CareerMatch) -> [NPCWorkloadCount] {
+        players.map { player in
+            let teams=[match.playerRecords?.home,match.playerRecords?.away].compactMap {$0}
+            return NPCWorkloadCount(id:player.id,
+                pitches:teams.reduce(0) {$0+($1.pitching.first {$0.id == player.id}?.counts.pitches ?? 0)},
+                plateAppearances:teams.reduce(0) {$0+($1.batting.first {$0.id == player.id}?.counts.plateAppearances ?? 0)})
+        }.sorted {$0.id < $1.id}
+    }
+    func pitcher(_ id: String, match: CareerMatch) -> MatchNPCPitcher? {
+        guard let attack=match.npcAttack else {return nil}
+        return ([attack.home.starter,attack.home.relief,attack.away.starter,attack.away.relief]
+            + (match.bench?.home.pitchers ?? []) + (match.bench?.away.pitchers ?? [])).first {$0.id == id}
+    }
+    func cost(_ row: NPCWorkloadCount, match: CareerMatch) -> Double {
+        var pitchCost=0.0
+        if let pitcher=pitcher(row.id,match:match),let profile=pitcher.profile {
+            pitchCost=MatchAbilityStats(mental:profile.mental,velocity:pitcher.velocity,control:pitcher.control,stuff:profile.stuff,stamina:profile.stamina,fatigue:0).pitchCost
+        }
+        return TrainingRules.round(Double(row.plateAppearances)+Double(row.pitches)*pitchCost)
     }
     func cost(for id: String, match: CareerMatch) -> Double {
-        guard match.completed, let attack=match.npcAttack,let records=match.playerRecords else {return 0}
-        var cost=0.0
-        for (team,counts) in [(attack.home,records.home),(attack.away,records.away)] {
-            cost += Double(counts.batting.first {$0.id == id}?.counts.plateAppearances ?? 0)
-            if let pitcher=[team.starter,team.relief].first(where:{$0.id == id}),let profile=pitcher.profile {
-                let pitchCost=MatchAbilityStats(mental:profile.mental,velocity:pitcher.velocity,control:pitcher.control,stuff:profile.stuff,stamina:profile.stamina,fatigue:0).pitchCost
-                cost += Double(counts.pitching.first {$0.id == id}?.counts.pitches ?? 0)*pitchCost
-            }
+        guard let records=match.playerRecords else {return 0}
+        let teams=[records.home,records.away]
+        return cost(NPCWorkloadCount(id:id,pitches:teams.reduce(0) {$0+($1.pitching.first {$0.id == id}?.counts.pitches ?? 0)},
+            plateAppearances:teams.reduce(0) {$0+($1.batting.first {$0.id == id}?.counts.plateAppearances ?? 0)}),match:match)
+    }
+    /// 실제 출전일은 수면만, 무부담일은 기존 휴식+수면으로 회복한다. 조회 날짜의 미래 투구는 포함하지 않는다.
+    static func recoveredFatigue(_ initial:Double,from start:GameDate,costs:[String:Double],on date:GameDate) -> Double {
+        var fatigue=initial,cursor=start
+        while cursor < date {
+            let cost=costs[cursor.description,default:0]
+            fatigue=TrainingRules.round(max(0,min(100,fatigue+cost)-Double(DailyRecovery.sleep+(cost == 0 ? DailyRecovery.rest:0))))
+            cursor=cursor.adding(days:1)
         }
-        return TrainingRules.round(cost)
+        return fatigue
     }
     func fatigue(for id:String, match:CareerMatch, on date:GameDate) throws -> Double {
         guard let before=players.first(where:{$0.id == id}),date >= (try GameDate(self.date)) else {throw MatchError.invalidRecord}
+        if version == 2 {
+            var costs:[String:Double]=[:],previous=0.0
+            for posting in match.npcWorkload ?? [] {
+                guard let row=posting.players.first(where:{$0.id == id}) else {throw MatchError.invalidRecord}
+                let total=cost(row,match:match)
+                if posting.date < date.description {costs[posting.date,default:0] += TrainingRules.round(total-previous)}
+                previous=total
+            }
+            return Self.recoveredFatigue(before.fatigue,from:try GameDate(self.date),costs:costs,on:date)
+        }
         let days=try GameDate(self.date).days(to:date),load=cost(for:id,match:match)
         let after=min(100,before.fatigue+load)
         guard days > 0 else {return after}
         let firstRecovery=Double(DailyRecovery.sleep+(load == 0 ? DailyRecovery.rest:0))
         return TrainingRules.round(max(0,after-firstRecovery-Double(days-1)*Double(DailyRecovery.sleep+DailyRecovery.rest)))
+    }
+}
+/// 그날 실제로 도달한 누적 구수·타석을 남겨 재개분이 과거 날짜에 섞이지 않게 한다.
+struct NPCWorkloadPosting: Codable, Equatable {
+    let date: String
+    let players: [NPCWorkloadCount]
+}
+struct NPCWorkloadCount: Codable, Equatable {
+    let id: String
+    let pitches: Int
+    let plateAppearances: Int
+}
+extension CareerMatch {
+    /// 같은 날 재저장은 덮어쓰고, 재개일의 추가 투구는 별도 날짜로 관측한다.
+    mutating func observeNPCWorkload(on date: String) throws {
+        guard let value=npcReadiness, value.version == 2 else {return}
+        _ = try GameDate(date)
+        guard date >= value.date, npcWorkload?.last.map({$0.date <= date}) ?? true else {throw MatchError.invalidRecord}
+        recordNPCWorkload(on:date,readiness:value)
+    }
+    /// 도메인의 직접 입력·자동 구간도 저장 경로와 같은 관측값을 만든다.
+    mutating func observeNPCWorkloadAtActiveDate() {
+        guard let value=npcReadiness,value.version == 2 else {return}
+        recordNPCWorkload(on:continuation?.activeDate ?? value.date,readiness:value)
+    }
+    private mutating func recordNPCWorkload(on date:String,readiness:MatchNPCReadiness) {
+        let posting=NPCWorkloadPosting(date:date,players:readiness.observedCounts(match:self))
+        var postings=npcWorkload ?? []
+        if postings.last?.date == date {postings.removeLast()}
+        postings.append(posting);npcWorkload=postings
     }
 }
 struct NPCReadinessPlayer: Codable, Equatable {

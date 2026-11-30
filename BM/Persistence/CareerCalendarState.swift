@@ -598,6 +598,7 @@ typealias CareerLeagueGameRecord=CareerSchemaV14.LeagueGameRecord
             match.eligibility = MatchEligibilityJournal.make(match:match,fixtureID:fixture.id,date:fixture.date.description)
         }
         try match.advance(.automatic)
+        try match.observeNPCWorkload(on:fixture.date.description)
         try match.validatePitching();try match.validateDetailedField();try match.playerRecords?.validate(match:match);try match.pitchLog?.validate(match:match)
         // Automatic games retain their result/rosters/counters, not unused replay geometry.
         try match.validatePitchEvents();try match.validateRunning()
@@ -618,7 +619,8 @@ typealias CareerLeagueGameRecord=CareerSchemaV14.LeagueGameRecord
                 continue
             }
             let roster=MatchNPCFielders.make(year:date.year,competition:level,homeID:fixture.homeID,awayID:fixture.awayID)
-            let readiness=try NPCSelectionStore.readiness(playerID:player.id,attack:MatchNPCAttack.makeComplete(roster:roster),date:date,in:context)
+            let attack=MatchNPCAttack.makeComplete(roster:roster)
+            let readiness=try NPCSelectionStore.readiness(playerID:player.id,attack:attack,bench:MatchBenchState.make(field:roster,attack:attack),date:date,in:context)
             var match=try simulate(playerID:player.id,fixture:fixture,competition:level,readiness:readiness)
             if !match.completed { _ = try match.holdWeather(fixture:fixture,date:date.description,fatigue:0) }
             let row=try CareerLeagueGameRecord(playerID:player.id,fixture:fixture,competition:level,match:match)

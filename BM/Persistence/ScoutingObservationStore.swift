@@ -1997,10 +1997,10 @@ enum GoalSpecialError:LocalizedError {
         let date:GameDate
         let match:CareerMatch
     }
-    // The same completed fixture is one workload/performance event, not another mutable cumulative total.
-    static func games(playerID:UUID,level:String,date:GameDate,in context:ModelContext) throws -> [Game] {
-        let official=try context.fetch(FetchDescriptor<CareerMatchRecord>(predicate:#Predicate {$0.playerID == playerID && $0.completed}))
-        let automatic=try AutomaticLeagueStore.records(playerID:playerID,year:date.year,in:context)
+    /// 성과는 완료일, 부담은 실제 관측일로 읽는다. 같은 원 경기의 중복 원장은 한 번만 사용한다.
+    private static func recordedGames(playerID:UUID,level:String,date:GameDate,in context:ModelContext) throws -> [Game] {
+        let official=try context.fetch(FetchDescriptor<CareerMatchRecord>(predicate:#Predicate {$0.playerID == playerID}))
+        let automatic=try AutomaticLeagueStore.records(playerID:playerID,year:date.year,includePending:true,in:context)
         var seen:[String:Data]=[:],result:[Game]=[]
         func add(fixture:String,day:String,payload:Data,snapshot:() throws -> CareerMatch) throws {
             let parsed=try GameDate(day)
@@ -2010,25 +2010,59 @@ enum GoalSpecialError:LocalizedError {
             let key=CareerMatchRecord.key(playerID,fixture)
             if let old=seen[key] {guard old == payload else {throw MatchError.invalidRecord};return}
             seen[key]=payload
-            guard match.completed else {throw MatchError.invalidRecord}
             result.append(Game(key:key,date:parsed,match:match))
         }
         for row in official {try add(fixture:row.fixtureID,day:row.gameDate,payload:row.payload,snapshot:{try row.snapshot()})}
         for row in automatic {try add(fixture:row.fixtureID,day:row.gameDate,payload:row.payload,snapshot:{try row.snapshot()})}
         return result.sorted {$0.date == $1.date ? $0.key<$1.key:$0.date<$1.date}
     }
-    private static func tracked(_ games:[Game],id:String) -> [Game] {
-        games.filter {$0.match.npcReadiness?.players.contains(where:{$0.id == id}) == true}
-    }
-    static func readiness(playerID:UUID,attack:MatchNPCAttack,date:GameDate,in context:ModelContext) throws -> MatchNPCReadiness {
-        let history=try games(playerID:playerID,level:attack.competition,date:date,in:context)
-        let ids=Set([attack.home,attack.away].flatMap {$0.batters.map(\.id)+[$0.starter.id,$0.relief.id]})
-        let players=try ids.sorted().map {id in
-            let last=tracked(history,id:id).last
-            let fatigue=try last.map {try $0.match.npcReadiness!.fatigue(for:id,match:$0.match,on:date)} ?? 0
-            return NPCReadinessPlayer(id:id,fatigue:fatigue)
+    static func games(playerID:UUID,level:String,date:GameDate,in context:ModelContext) throws -> [Game] {
+        try recordedGames(playerID:playerID,level:level,date:date,in:context).filter {
+            $0.match.completed && ($0.match.completionSettlement?.date ?? $0.match.continuation?.activeDate ?? $0.date.description) < date.description
         }
-        return MatchNPCReadiness(date:date.description,players:players)
+    }
+    struct Workload {
+        let fatigue: Double
+        let trackingSince: String?
+        let lastKey: String?
+        let lastDate: String?
+        let lastCost: Double?
+    }
+    /// 누적 관측의 차액만 실제 날짜에 합산한다. 타 경기와 섞여도 구간 회복·부담을 두 번 계산하지 않는다.
+    static func workload(games:[Game],id:String,on date:GameDate) throws -> Workload {
+        var anchor: (date:GameDate,fatigue:Double)?
+        var events: [(key:String,date:String,cost:Double)] = []
+        for game in games.sorted(by: {($0.date.description,$0.key)<($1.date.description,$1.key)}) {
+            guard let readiness=game.match.npcReadiness, let before=readiness.players.first(where:{$0.id == id}),
+                  try GameDate(readiness.date)<date else {continue}
+            // 옛 이월 저장에는 NPC별 날짜 증빙이 없다. 완료일에 전체 구수를 추정 배분하지 않는다.
+            if readiness.version == 1 && (!game.match.completed || game.match.continuation != nil) {continue}
+            if anchor == nil {anchor=(try GameDate(readiness.date),before.fatigue)}
+            if readiness.version == 1 {
+                events.append((game.key,game.date.description,readiness.cost(for:id,match:game.match)))
+            } else {
+                var previous=0.0
+                for posting in game.match.npcWorkload ?? [] {
+                    guard let row=posting.players.first(where:{$0.id == id}) else {throw MatchError.invalidRecord}
+                    let total=readiness.cost(row,match:game.match)
+                    guard total >= previous else {throw MatchError.invalidRecord}
+                    if posting.date < date.description {events.append((game.key,posting.date,TrainingRules.round(total-previous)))}
+                    previous=total
+                }
+            }
+        }
+        guard let anchor else {return Workload(fatigue:0,trackingSince:nil,lastKey:nil,lastDate:nil,lastCost:nil)}
+        let costs=Dictionary(grouping:events,by:{$0.date}).mapValues {$0.reduce(0) {$0+$1.cost}}
+        let fatigue=MatchNPCReadiness.recoveredFatigue(anchor.fatigue,from:anchor.date,costs:costs,on:date)
+        let last=events.sorted {($0.date,$0.key)<($1.date,$1.key)}.last
+        return Workload(fatigue:fatigue,trackingSince:last == nil ? nil:anchor.date.description,lastKey:last?.key,lastDate:last?.date,lastCost:last?.cost)
+    }
+    static func readiness(playerID:UUID,attack:MatchNPCAttack,bench:MatchBenchState?,date:GameDate,in context:ModelContext) throws -> MatchNPCReadiness {
+        let history=try recordedGames(playerID:playerID,level:attack.competition,date:date,in:context)
+        let players=try MatchNPCReadiness.ids(attack:attack,bench:bench).sorted().map {id in
+            NPCReadinessPlayer(id:id,fatigue:try workload(games:history,id:id,on:date).fatigue)
+        }
+        return MatchNPCReadiness(version:2,date:date.description,players:players)
     }
     private struct Counts {
         var games=0
@@ -2077,11 +2111,12 @@ enum GoalSpecialError:LocalizedError {
     static func evidence(playerID:UUID,rivalID:String,teamID:String,position:String,level:String,date:GameDate,in context:ModelContext) throws -> NPCSelectionEvidence {
         guard rivalID.hasPrefix("npc-v1/\(level)/\(date.year)/\(teamID)/") else {throw ContractRegistrationError.invalid}
         let history=try games(playerID:playerID,level:level,date:date,in:context)
-        let workloads=tracked(history,id:rivalID),last=workloads.last
-        let fatigue=try last.map {try $0.match.npcReadiness!.fatigue(for:rivalID,match:$0.match,on:date)} ?? 0
-        return NPCSelectionEvidence(through:date.adding(days:-1).description,performance:try performance(games:history,rivalID:rivalID,teamID:teamID,position:position,level:level),fatigue:fatigue,
-            trackingSince:workloads.first?.date.description,lastWorkloadKey:last?.key,lastWorkloadDate:last?.date.description,lastCost:last.map {$0.match.npcReadiness!.cost(for:rivalID,match:$0.match)})
+        let all=try recordedGames(playerID:playerID,level:level,date:date,in:context)
+        let load=try workload(games:all,id:rivalID,on:date)
+        return NPCSelectionEvidence(through:date.adding(days:-1).description,performance:try performance(games:history,rivalID:rivalID,teamID:teamID,position:position,level:level),fatigue:load.fatigue,
+            trackingSince:load.trackingSince,lastWorkloadKey:load.lastKey,lastWorkloadDate:load.lastDate,lastCost:load.lastCost)
     }
+
     static func note(_ evidence:NPCSelectionEvidence) -> String {
         let performance=evidence.performance
         let result=performance?.enough == true ? "같은 수준·포지션·조작 환경의 실제 NPC 성과":"동일 환경 실제 표본 부족 · P0 중립"

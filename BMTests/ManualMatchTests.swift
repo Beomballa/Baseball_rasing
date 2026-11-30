@@ -290,6 +290,10 @@ extension ManualMatchTests {
                 let input:MatchInput=role == .batter ? .swing:.pitch
                 let control=role == .batter ? ManualMatchInput(x:delivery.x,y:delivery.y,timing:MatchDelivery.contactPhase):ManualMatchInput(release:ManualMatchRules.releaseCenter)
                 var expected=before;try expected.advance(input,pitchCode:"four-seam",control:control)
+                // 경기 종료 입력은 저장 계층의 기존 결과 피드백까지 함께 확정한다.
+                if expected.completed {
+                    expected.projectFeedback=MatchProjectFeedback(version:1,activityKey:record.key,date:record.gameDate,project:nil,clubName:nil,before:nil,after:nil)
+                }
                 let prepared=try await CareerMatchStore.prepareManual(player:player,state:calendar,record:record,
                     revision:record.revision,input:input,pitchCode:"four-seam",control:control)
                 XCTAssertFalse(prepared.preparedOnMainThread)
