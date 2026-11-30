@@ -275,6 +275,7 @@ struct CareerCommittedManualInput {
         match.enableAppeals()
         match.enableOfficialReviews()
         match.enableExtraInnings()
+        match.enableMercyRule(competition: plan.membership?.level ?? "highschool")
         match.eligibility = MatchEligibilityJournal.make(match: match, fixtureID: fixture.id, date: fixture.date.description)
         if match.appearance { match.settle() }
         if var ledger = match.eligibility {

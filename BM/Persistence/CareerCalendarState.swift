@@ -566,6 +566,7 @@ typealias CareerLeagueGameRecord=CareerSchemaV14.LeagueGameRecord
         match.enableAppeals()
         match.enableOfficialReviews()
         match.enableExtraInnings()
+        match.enableMercyRule(competition: competition)
         try match.advance(.automatic)
         try match.validatePitching();try match.validateDetailedField();try match.playerRecords?.validate(match:match);try match.pitchLog?.validate(match:match)
         // Automatic games retain their result/rosters/counters, not unused replay geometry.

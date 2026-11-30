@@ -73,6 +73,7 @@ struct CareerMatch: Codable, Equatable {
     var preparation:MatchPreparation? = nil
     var competition:String?
     var extraInnings: MatchExtraInnings? = nil
+    var mercyRule: MatchMercyRule? = nil
     var continuationVersion: Int? = nil
     var eligibility: MatchEligibilityJournal? = nil
     var continuation: MatchContinuation? = nil
@@ -122,7 +123,7 @@ struct CareerMatch: Codable, Equatable {
     }
     var teamScore: Int { isHome ? homeScore : awayScore }
     var opponentScore: Int { isHome ? awayScore : homeScore }
-    var inningLabel: String { completed ? (extraInnings != nil && half == 24 && homeScore == awayScore ? "경기 종료 · 12회 무승부" : "경기 종료") : "\(half / 2 + 1)회 \(half % 2 == 0 ? "초" : "말")" }
+    var inningLabel: String { completed ? (mercyRule?.endedHalf.map { "경기 종료 · \($0 / 2)회 콜드" } ?? (extraInnings != nil && half == 24 && homeScore == awayScore ? "경기 종료 · 12회 무승부" : "경기 종료")) : "\(half / 2 + 1)회 \(half % 2 == 0 ? "초" : "말")" }
 
     var npcDefenders:[MatchNPCPlayer]? {
         guard let players=npcFielders?.team(home:half % 2 == 0).players else {return nil}
@@ -690,7 +691,7 @@ struct CareerMatch: Codable, Equatable {
             playerRecords?.runners=[nil,nil,nil]
             let nextHalf=half
             if playerRecords?.earned != nil {playerRecords?.earned=MatchEarnedState(half:nextHalf)}
-            if shouldFinish { completed = true }
+            finishMercyHalf()
             if shouldFinish { completed = true }
             if !completed { inningScores?.enter(half: half) }
         }
@@ -1629,6 +1630,7 @@ struct EarnedView:Codable,Equatable {
             var frame = CareerMatch(random:0,isHome:false,role:"league",appearance:false,contact:60,power:60,discipline:60,mastery:[:])
             frame.half = context.half; frame.outs = outs; frame.runnerProfiles = runners.map { $0?.profile }
             frame.extraInnings = appeal.context.before.extraInningsVersion == 1 ? MatchExtraInnings() : nil
+            frame.mercyRule = appeal.context.before.mercyRuleVersion == 1 ? MatchMercyRule() : nil
             frame.homeOrder = appeal.context.before.homeOrder; frame.awayOrder = appeal.context.before.awayOrder
             let input = MatchSpecialContext(before: MatchPitchState(frame), ball: appeal.context.ball, batter: batter.profile,
                 stats: context.stats, npc: context.npc, defending: context.defending, ownBatter: batter.profile.own,

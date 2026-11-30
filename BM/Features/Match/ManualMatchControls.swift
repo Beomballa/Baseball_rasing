@@ -163,7 +163,10 @@ struct PitchingTargetMarker: View {
 
 // Broadcast values come only from the match snapshot currently being presented.
 enum MatchBroadcastData {
-    static func extraNotice(_ match: CareerMatch) -> String? {
+    static func extraNotice(_ match: CareerMatch, homeName: String = "홈 팀", awayName: String = "원정 팀") -> String? {
+        if match.completed, let ended = match.mercyRule?.endedHalf {
+            return "\(ended / 2)회 말 종료 · 점수 차 콜드 · \(match.homeScore > match.awayScore ? homeName : awayName) 승리 · \(abs(match.homeScore - match.awayScore))점 차"
+        }
         guard match.extraInnings != nil else { return nil }
         if match.completed, match.half == 24, match.homeScore == match.awayScore { return "12회 말 종료 · 최대 12회 · 무승부" }
         guard !match.completed, match.half >= 18, match.outs == 0, match.balls == 0, match.strikes == 0,
@@ -174,8 +177,9 @@ enum MatchBroadcastData {
         return "\(match.half / 2 + 1)회 \(home ? "말":"초") 준비 · " + (match.half >= 22 ? "무사 2루 · ":"") + club + " \(order % 9 + 1)번"
     }
     static func inningMark(_ match: CareerMatch, home: Bool, inning: Int) -> String {
+        if match.completed, let ended = match.mercyRule?.endedHalf, (inning - 1) * 2 >= ended { return "" }
         guard (1...match.displayedInnings).contains(inning), let scores = match.inningScores else { return match.extraInnings == nil ? "—" : "?" }
-        if match.extraInnings != nil {
+        if match.extraInnings != nil || match.mercyRule != nil {
             let half = (inning - 1) * 2 + (home ? 1 : 0), values = home ? scores.home : scores.away
             guard values.indices.contains(inning - 1) else { return "?" }
             if home, match.completed, half == match.half, values[inning - 1] == nil { return "X" }
@@ -204,7 +208,7 @@ enum MatchBroadcastData {
     }
     static func inningDescription(_ match: CareerMatch, home: Bool, inning: Int) -> String {
         let mark = inningMark(match, home: home, inning: inning)
-        return "\(inning)회 " + (["—","?"].contains(mark) ? "미기록" : ["·","–"].contains(mark) ? "미시작" : mark == "X" ? "미실시" : mark + "점")
+        return "\(inning)회 " + (["—","?"].contains(mark) ? "미기록" : mark.isEmpty ? "미진행" : ["·","–"].contains(mark) ? "미시작" : mark == "X" ? "미실시" : mark + "점")
     }
     static func inningSummary(_ match: CareerMatch, home: Bool) -> String {
         guard match.inningScores != nil else { return "이닝별 득점 미기록" }
@@ -247,6 +251,7 @@ struct MatchBroadcastBoard: View, @MainActor Equatable {
     let homeName: String
     let awayName: String
     let date: String
+    var schools: [School] = []
     let pulse: String?
     let pulseAt: Date
     var stadium: StadiumIdentity = .legacy
@@ -257,7 +262,7 @@ struct MatchBroadcastBoard: View, @MainActor Equatable {
     static func ==(lhs:Self,rhs:Self)->Bool {
         lhs.match == rhs.match && lhs.homeName == rhs.homeName && lhs.awayName == rhs.awayName
             && lhs.date == rhs.date && lhs.pulse == rhs.pulse && lhs.pulseAt == rhs.pulseAt
-            && lhs.stadium == rhs.stadium && lhs.inplay == rhs.inplay
+            && lhs.stadium == rhs.stadium && lhs.inplay == rhs.inplay && lhs.schools == rhs.schools
             && (lhs.onRunners != nil) == (rhs.onRunners != nil) && lhs.runnersEnabled == rhs.runnersEnabled
             && (lhs.onResumeRoster != nil) == (rhs.onResumeRoster != nil)
     }
@@ -279,7 +284,13 @@ struct MatchBroadcastBoard: View, @MainActor Equatable {
         return parts.count == 3 ? "\(parts[0])년 \(parts[1])월 \(parts[2])일" : date
     }
     var body: some View {
-        VStack(spacing: match.extraInnings == nil ? 5 : 1) {
+        VStack(spacing: match.extraInnings == nil && match.mercyRule == nil ? 5 : 1) {
+            if match.completed, match.mercyRule?.endedHalf != nil,
+               let notice = MatchBroadcastData.extraNotice(match, homeName: homeName, awayName: awayName) {
+                Text(notice).font(.subheadline.bold()).foregroundStyle(GameTheme.gold)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 8)
+                    .accessibilityIdentifier("gameEndRule")
+            }
             if inplay == nil {
                 if typeSize.isAccessibilitySize {
                     VStack(alignment: .leading, spacing: 4) {
@@ -298,7 +309,7 @@ struct MatchBroadcastBoard: View, @MainActor Equatable {
                         .overlay { resumeRosterButton }
                 }
             }
-            if match.extraInnings != nil {
+            if match.extraInnings != nil || match.mercyRule != nil {
                 extendedInnings
             } else if typeSize.isAccessibilitySize {
                 VStack(spacing: 4) {
@@ -348,7 +359,7 @@ struct MatchBroadcastBoard: View, @MainActor Equatable {
                 ForEach([false,true], id: \.self) { home in
                     HStack(spacing:4) {
                         MatchTeamCrest(teamID: home ? match.playerRecords?.home.teamID : match.playerRecords?.away.teamID,
-                            name: home ? homeName : awayName, schools: []).frame(width:large ? 22:16,height:large ? 22:16)
+                            name: home ? homeName : awayName, schools: schools).frame(width:large ? 22:16,height:large ? 22:16)
                         VStack(alignment:.leading,spacing:0) {
                             Text(home ? homeName : awayName).fixedSize(horizontal:false,vertical:true)
                             Text("H \(MatchBroadcastData.hits(match,home:home).map(String.init) ?? "?") · E \(MatchBroadcastData.errors(match,home:home).map(String.init) ?? "?")")

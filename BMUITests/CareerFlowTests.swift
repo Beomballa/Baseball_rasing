@@ -4457,3 +4457,32 @@ extension CareerFlowTests {
         XCTAssertTrue(Scenario.element(app,"gameResultSaved").waitForExistence(timeout:20))
     }
 }
+
+@MainActor extension CareerFlowTests {
+    func testMercyBatterCompletesFromOrdinaryEntryAndReopensSavedResult() throws { try verifyMercyEntry(1) }
+    func testMercyPitcherCompletesFromOrdinaryEntryAndReopensSavedResult() throws { try verifyMercyEntry(2) }
+    private func verifyMercyEntry(_ index: Int) throws {
+        continueAfterFailure = false
+        typealias Scenario = V161CareerIntegrationScenario
+        let app = XCUIApplication(bundleIdentifier: Scenario.bundleID)
+        defer { app.terminate() }
+        app.launchArguments = Scenario.gameArguments(session: String(format: "B277B277-2026-4130-8000-%012d", index), pitcher: index == 2) + ["-qa-full-career-root"]
+        app.launch(); Scenario.waitHome(app); Scenario.openGame(app)
+        XCTAssertFalse(Scenario.element(app, "gameEndRule").exists)
+        XCTAssertTrue(Scenario.element(app, "careerGameInning").label.contains("7회"))
+        Scenario.capture(app, name: "P14 콜드 \(index) · 마지막 아웃 전", test: self)
+        Scenario.tap(app, "gameAutomatic"); Scenario.tap(app, "진행하고 결과 저장")
+        XCTAssertTrue(Scenario.element(app, "gameResultSaved").waitForExistence(timeout: 45))
+        let notice = Scenario.element(app, "gameEndRule")
+        XCTAssertTrue(notice.label.contains("점수 차 콜드")); XCTAssertTrue(notice.label.contains("승리"))
+        XCTAssertLessThanOrEqual(notice.frame.maxY,Scenario.element(app,"careerGameInning").frame.minY)
+        if index == 1 { XCTAssertTrue(Scenario.element(app, "gameMercyPlateSummary").exists) }
+        Scenario.capture(app, name: "P14 콜드 \(index) · 종료 안내·실제 개인 기록", test: self)
+        let scroller = app.scrollViews["boardInningScroll"]
+        scroller.swipeLeft(); scroller.swipeLeft()
+        Scenario.capture(app, name: "P14 콜드 \(index) · 미진행 이닝", test: self)
+        app.terminate(); app.launch(); Scenario.waitHome(app); Scenario.openGame(app, completed: true)
+        XCTAssertTrue(Scenario.element(app, "gameEndRule").label.contains("점수 차 콜드"))
+        XCTAssertTrue(Scenario.element(app, "gameResultSaved").exists)
+    }
+}

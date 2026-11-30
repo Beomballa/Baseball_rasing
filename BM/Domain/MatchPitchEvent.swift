@@ -14,6 +14,8 @@ struct MatchPitchState: Codable, Equatable {
     let awayOrder: Int
     let completed: Bool
     var extraInningsVersion: Int? = nil
+    var mercyRuleVersion: Int? = nil
+    var mercyEndedHalf: Int? = nil
     init(_ match: CareerMatch) {
         half = match.half; order = half.isMultiple(of: 2) ? match.awayOrder : match.homeOrder
         outs = match.outs; balls = match.balls; strikes = match.strikes
@@ -21,14 +23,22 @@ struct MatchPitchState: Codable, Equatable {
         runners = match.runnerProfiles ?? [nil, nil, nil]
         homeOrder = match.homeOrder; awayOrder = match.awayOrder; completed = match.completed
         extraInningsVersion = match.extraInnings?.version
+        mercyRuleVersion = match.mercyRule?.version
+        mercyEndedHalf = match.mercyRule?.endedHalf
     }
     var maximumHalf: Int { extraInningsVersion == 1 ? 24 : 18 }
-    func expectedCompletion(endedHalf: Bool = false) -> Bool { MatchExtraInnings.finished(half: half, home: home, away: away, maximum: maximumHalf, endedHalf: endedHalf) }
+    func expectedCompletion(endedHalf: Bool = false) -> Bool {
+        MatchExtraInnings.finished(half: half, home: home, away: away, maximum: maximumHalf, endedHalf: endedHalf)
+            || mercyRuleVersion == 1 && (endedHalf || mercyEndedHalf == half) && MatchMercyRule.qualifies(half: half, home: home, away: away)
+    }
     var ids: [String?] { runners.map { $0?.id } }
     var valid: Bool {
         let counts = (0...2).contains(outs) && (0...3).contains(balls) && (0...2).contains(strikes)
         let score = home >= 0 && away >= 0
-        return (extraInningsVersion == nil || extraInningsVersion == 1) && (0...maximumHalf).contains(half) && counts && score && runners.count == 3 && homeOrder >= 0 && awayOrder >= 0
+        return (extraInningsVersion == nil || extraInningsVersion == 1)
+            && (mercyRuleVersion == nil || mercyRuleVersion == 1 && extraInningsVersion == nil)
+            && (mercyEndedHalf == nil || mercyRuleVersion == 1 && mercyEndedHalf == half && completed && MatchMercyRule.qualifies(half: half, home: home, away: away))
+            && (0...maximumHalf).contains(half) && counts && score && runners.count == 3 && homeOrder >= 0 && awayOrder >= 0
             && order == (half.isMultiple(of: 2) ? awayOrder : homeOrder)
     }
     var occupied: String {

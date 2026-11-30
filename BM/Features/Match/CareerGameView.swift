@@ -724,7 +724,7 @@ struct CareerGameView: View {
     }
     private func broadcast(_ match: CareerMatch, record: CareerMatchRecord, inplay: MatchBroadcastBoard.Inplay? = nil) -> some View {
         let (home, away) = teamNames(match, record: record)
-        return MatchBroadcastBoard(match: match, homeName: home, awayName: away, date: record.gameDate,
+        return MatchBroadcastBoard(match: match, homeName: home, awayName: away, date: record.gameDate, schools: schools,
                                    pulse: pulse, pulseAt: pulseAt, stadium: stadium, inplay: inplay,
                                    onRunners: inplay == nil ? {
                                        guard !inputLocked, !fieldCoversArena else { return }
@@ -970,7 +970,8 @@ struct CareerGameView: View {
         let result = match.lastManual
         let fieldPlay = match.fieldPlays?.last
         let homeRun = match.homeRuns?.last
-        let notice = MatchBroadcastData.extraNotice(match)
+        let names = record.map { teamNames(match, record: $0) }
+        let notice = MatchBroadcastData.extraNotice(match, homeName: names?.home ?? "홈 팀", awayName: names?.away ?? "원정 팀")
         return MatchLastPlayStrip(title: notice == nil ? "직전 판정" : "경기 안내", summary: notice ?? result.map(lastPitchSummary) ?? "저장된 판정 없음") {
             if result != nil || fieldPlay != nil || homeRun != nil {
                 Menu {
@@ -1434,9 +1435,12 @@ struct CareerGameView: View {
 
     private func playerReport(_ summary: MatchResultSummary, home: String, away: String, saved: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let notice = MatchBroadcastData.extraNotice(summary.match) {
+            if summary.match.mercyRule == nil, let notice = MatchBroadcastData.extraNotice(summary.match, homeName: home, awayName: away) {
                 Text(notice).font(.subheadline.bold()).foregroundStyle(GameTheme.gold)
                     .accessibilityIdentifier("gameEndRule")
+            }
+            if summary.match.mercyRule?.endedHalf != nil, summary.match.role == "batter", summary.match.appearance {
+                MatchMercyPlateSummary(match: summary.match, name: player.name, teamName: summary.match.isHome ? home : away, schools: schools)
             }
             MatchPlayerReport(data: MatchPlayerReportData(summary: summary), name: player.name, number: player.jerseyNumber,
                               ownTeam: summary.match.isHome ? home : away, opponent: summary.match.isHome ? away : home, showsSaved: saved) {

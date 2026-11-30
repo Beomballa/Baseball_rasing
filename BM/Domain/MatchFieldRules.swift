@@ -873,6 +873,7 @@ extension CareerMatch {
         try validateHomeRuns()
         try validateFieldReviews()
         try validateExtraInnings()
+        try validateMercyRule()
         try validateSpecialPlays()
         try validateAppeals()
         try validateOfficialReviews()

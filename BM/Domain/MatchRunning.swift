@@ -314,6 +314,7 @@ extension CareerMatch {
             half += 1; outs = 0; balls = 0; strikes = 0
             runnerProfiles = [nil, nil, nil]; bases = [false, false, false]; playerRecords?.runners = [nil, nil, nil]
             if playerRecords?.earned != nil { playerRecords?.earned = MatchEarnedState(half: half) }
+            finishMercyHalf()
             if shouldFinish { completed = true }
             if !completed { inningScores?.enter(half: half) }
         }

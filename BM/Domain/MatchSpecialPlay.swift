@@ -454,6 +454,7 @@ enum MatchSpecialRules {
         var projected = CareerMatch(random: 0, isHome: false, role: "league", appearance: false, contact: 60, power: 60, discipline: 60, mastery: [:])
         projected.half = context.before.half; projected.outs = outs; projected.runnerProfiles = runners
         projected.extraInnings = context.before.extraInningsVersion == 1 ? MatchExtraInnings() : nil
+        projected.mercyRule = context.before.mercyRuleVersion == 1 ? MatchMercyRule() : nil
         projected.homeOrder = context.before.homeOrder; projected.awayOrder = context.before.awayOrder
         let revised = MatchSpecialContext(before: MatchPitchState(projected), ball: ball, batter: batter,
             stats: context.stats, npc: context.npc, defending: context.defending, ownBatter: context.ownBatter, discipline: context.discipline)
