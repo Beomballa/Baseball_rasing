@@ -99,6 +99,11 @@ struct CareerMatchReadSnapshot: Sendable, Equatable {
             if match.lineupSeasons != nil {
                 _ = try match.validatedLineupSeasons(on: GameDate(gameDate), fixtureID: fixtureID)
             }
+            if let weather = match.weather {
+                guard weather.fixtureID == fixtureID, weather.date == gameDate,
+                      weather.homeID == match.playerRecords?.home.teamID,
+                      MatchWeatherVenues.isOutdoor(weather.homeID), MatchExtraInnings.competitions.contains(match.competition ?? "") else { throw MatchError.invalidRecord }
+            }
             try match.npcReadiness?.validate(match:match,date:gameDate)
             try match.clubSelection?.validate(fixtureID:fixtureID,playerID:playerID,date:gameDate,competition:match.competition,appearance:match.appearance,role:match.role)
             if let selection=match.clubSelection {
@@ -276,6 +281,7 @@ struct CareerCommittedManualInput {
         match.enableOfficialReviews()
         match.enableExtraInnings()
         match.enableMercyRule(competition: plan.membership?.level ?? "highschool")
+        match.enableWeather(fixture: fixture)
         match.eligibility = MatchEligibilityJournal.make(match: match, fixtureID: fixture.id, date: fixture.date.description)
         if match.appearance { match.settle() }
         if var ledger = match.eligibility {
@@ -350,6 +356,15 @@ struct CareerCommittedManualInput {
             try match.pitchLog?.validate(match: match)
             return stop
         }.result
+    }
+
+    /// 중단되었던 CPU 구간만 명시적으로 이어간다. 내 타석/등판 입력을 대신 소비하지 않는다.
+    static func continueWeatherCPU(player: CareerPlayer, state: CareerCalendarState, record: CareerMatchRecord,
+                                   revision: Int, in context: ModelContext,
+                                   save: CalendarProgression.Save = { try $0.save() }) throws {
+        _ = try applyAdvance(player: player, state: state, record: record, revision: revision, in: context, save: save) {
+            try $0.continueWeatherCPU()
+        }
     }
 
     /// 투구 준비 중에는 현재 원장을 읽기만 한다. 입력 확정 시 같은 원문인지 다시 확인한다.

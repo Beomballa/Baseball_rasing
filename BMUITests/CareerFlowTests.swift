@@ -4486,3 +4486,39 @@ extension CareerFlowTests {
         XCTAssertTrue(Scenario.element(app, "gameResultSaved").exists)
     }
 }
+
+@MainActor extension CareerFlowTests {
+    func testWeatherBatterRainNoticeManualResumeAndReopen() throws { try verifyWeatherEntry(1) }
+    func testWeatherPitcherSnowNoticeManualResumeAndReopen() throws { try verifyWeatherEntry(2) }
+    private func verifyWeatherEntry(_ index: Int) throws {
+        continueAfterFailure = false
+        typealias Scenario = V161CareerIntegrationScenario
+        let app = XCUIApplication(bundleIdentifier: Scenario.bundleID)
+        defer { app.terminate() }
+        app.launchArguments = Scenario.gameArguments(session: String(format:"B278B278-2026-4130-8000-%012d",index),pitcher:index == 2) + ["-qa-full-career-root"]
+        app.launch(); Scenario.waitHome(app); Scenario.openGame(app)
+        XCTAssertTrue(Scenario.element(app,"weatherNotice").waitForExistence(timeout:20))
+        Scenario.capture(app,name:"P14 날씨 \(index) · 중단 공지",test:self)
+        Scenario.tap(app,"weatherNoticeConfirm")
+        let skip = app.buttons["weatherSkip"]
+        if skip.waitForExistence(timeout:3), skip.isEnabled { skip.tap() }
+        let resume = app.buttons["weatherResume"]
+        XCTAssertTrue(resume.waitForExistence(timeout:10)); XCTAssertFalse(app.buttons["gameAutomatic"].isEnabled)
+        XCTAssertGreaterThanOrEqual(app.buttons["weatherNoticeReplay"].frame.height,44)
+        XCTAssertGreaterThanOrEqual(resume.frame.height,44)
+        Scenario.capture(app,name:"P14 날씨 \(index) · 정비 뒤 직접 재개 대기",test:self)
+        app.terminate(); app.launch(); Scenario.waitHome(app); Scenario.openGame(app)
+        XCTAssertFalse(Scenario.element(app,"weatherNotice").exists)
+        XCTAssertTrue(resume.waitForExistence(timeout:15))
+        let before = Scenario.element(app,"boardPitchCount").label
+        resume.tap()
+        XCTAssertEqual(Scenario.element(app,"boardPitchCount").label,before)
+        Scenario.capture(app,name:"P14 날씨 \(index) · 같은 타석 준비·투구 없음",test:self)
+        if app.buttons["weatherContinueTeam"].exists { Scenario.tap(app,"weatherContinueTeam") }
+        Scenario.waitEnabled(app.buttons["gameAutomatic"],app:app)
+        Scenario.tap(app,"gameAutomatic"); Scenario.tap(app,"진행하고 결과 저장")
+        XCTAssertTrue(Scenario.element(app,"gameResultSaved").waitForExistence(timeout:60))
+        app.terminate(); app.launch(); Scenario.waitHome(app); Scenario.openGame(app,completed:true)
+        XCTAssertTrue(Scenario.element(app,"gameResultSaved").waitForExistence(timeout:20))
+    }
+}

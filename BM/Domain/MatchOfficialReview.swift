@@ -96,20 +96,12 @@ extension CareerMatch {
         let defense = context.half % 2 == 0 ? records.home : records.away
         let relief = pitching?.change(home: context.half % 2 == 0) != nil
         let pitcherID = defense.pitching[defense.pitcherIndex(relief:relief)].id
-        let fielderID: String?
-        if let index = play?.misplay?.fielder {
-            let position = DetailedFieldRules.names[index], replacement = defense.slotChanges?.last(where: {$0.position == position})?.incoming ?? defense.runnerChanges?.last(where: { $0.position == position })?.replacement
-            fielderID = defense.fielding?.first(where: {
-                $0.position == position && (position == "P" ? $0.id == pitcherID : replacement == nil || $0.id == replacement)
-            })?.id
-        } else { fielderID = nil }
+        let fielderID = (play?.misplay?.fielder).flatMap { defense.reviewFielderID(at: $0, pitcherID: pitcherID) }
         // 실책이 있어야 성립하는 보살은 안타 잠정 기록과 함께 보류하고 당시 선수 ID를 고정한다.
         let finalCredit = MatchFieldingCredits.make(result: result, play: play, clean: context.clean, outsAdded: play?.outsAdded ?? 0)
         let initialCredit = MatchFieldingCredits.make(result: result, play: play, clean: context.clean, outsAdded: play?.outsAdded ?? 0, deferError: true)
-        let assists = deferred ? (finalCredit?.assists ?? []).subtracting(initialCredit?.assists ?? []).sorted().compactMap { index -> String? in
-            let position = DetailedFieldRules.names[index]
-            let replacement = defense.slotChanges?.last(where: {$0.position == position})?.incoming ?? defense.runnerChanges?.last(where: { $0.position == position })?.replacement
-            return defense.fielding?.first(where: { $0.position == position && (position == "P" ? $0.id == pitcherID : replacement == nil || $0.id == replacement) })?.id
+        let assists = deferred ? (finalCredit?.assists ?? []).subtracting(initialCredit?.assists ?? []).sorted().compactMap {
+            defense.reviewFielderID(at: $0, pitcherID: pitcherID)
         } : []
         let activeTag = bench == nil ? nil:currentPitcherTag(home:context.half.isMultiple(of:2))
         officialReview?.pending?.inputs.append(.plate(.init(context: context, play: play, finalResult: result,
@@ -205,7 +197,7 @@ extension CareerMatch {
                 let positions = (finalCredit?.assists ?? []).subtracting(initialCredit?.assists ?? []).map { DetailedFieldRules.names[$0] }.sorted()
                 let defense = value.context.half % 2 == 0 ? playerRecords?.home : playerRecords?.away
                 guard Set(value.deferredAssists).count == value.deferredAssists.count,
-                      value.deferredAssists.compactMap({ id in defense?.fielding?.first(where: { $0.id == id })?.position }).sorted() == positions else { throw MatchError.invalidRecord }
+                      value.deferredAssists.compactMap({ defense?.reviewPosition(of: $0) }).sorted() == positions else { throw MatchError.invalidRecord }
             }
         }
         for change in review.changes {
@@ -238,6 +230,23 @@ extension CareerMatch {
             let (expected,totals) = pending.rebuilt(final: false), defense = half % 2 == 0 ? playerRecords?.home : playerRecords?.away
             guard playerRecords?.earned == expected, defense?.pitching.map({ $0.counts.earnedRuns ?? 0 }) == totals else { throw MatchError.invalidRecord }
         }
+    }
+}
+
+private extension MatchTeamRecords {
+    /// 수비 성적이 미기록이어도 확정 타순·교체 명단의 선수 신원은 유지한다.
+    func reviewFielderID(at index: Int, pitcherID: String) -> String? {
+        guard DetailedFieldRules.names.indices.contains(index) else { return nil }
+        let position = DetailedFieldRules.names[index]
+        if position == "P" { return pitcherID }
+        return slotChanges?.last(where: { $0.position == position })?.incoming
+            ?? runnerChanges?.last(where: { $0.position == position })?.replacement
+            ?? batting.prefix(9).first(where: { $0.position == position })?.id
+    }
+    func reviewPosition(of id: String) -> String? {
+        fielding?.first(where: { $0.id == id })?.position
+            ?? batting.first(where: { $0.id == id })?.position
+            ?? (pitching.contains(where: { $0.id == id }) ? "P" : nil)
     }
 }
 

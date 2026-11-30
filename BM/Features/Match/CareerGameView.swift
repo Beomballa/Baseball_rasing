@@ -104,6 +104,13 @@ struct CareerGameView: View {
     private var fieldPlaybackMode: FieldPlaybackMode { FieldPlaybackMode(rawValue:fieldPlaybackRaw) ?? .system }
     @State private var error: String?
     @State private var pitchCode = ""
+    @State private var weatherNotice = false
+    @State private var weatherNoticeEvent: MatchWeather.Stop?
+    @State private var weatherSessionKey: String?
+    @State private var weatherWait = MatchWeatherWait()
+    @State private var weatherSaving = false
+    @State private var weatherAnnounced: String?
+    @AccessibilityFocusState private var weatherInputFocused: Bool
     @State private var confirmAutomatic = false
     @State private var automaticBoundary: String?
     @State private var scene = BallparkScene(size: CGSize(width: 320, height: 400))
@@ -260,7 +267,7 @@ struct CareerGameView: View {
         #endif
     }
     private var fieldCoversArena:Bool {replay != nil || homeRunReplay != nil}
-    private var inputLocked: Bool { displaySnapshot.match?.continuationInputAllowed == false || !fieldAssetsReady || clock.running || presenting || committing || retrySave != nil || runningSaving || runningRetry != nil }
+    private var inputLocked: Bool { displaySnapshot.match?.canContinueWeatherCPU == true || displaySnapshot.match?.weatherInputAllowed == false || weatherSaving || displaySnapshot.match?.continuationInputAllowed == false || !fieldAssetsReady || clock.running || presenting || committing || retrySave != nil || runningSaving || runningRetry != nil }
     private var opponentSide: OpponentBatterSide { (visualSnapshot ?? displaySnapshot.match)?.opponentBatterSide ?? .right }
     private var displayedBatterTurn: String? {
         guard let match=visualSnapshot ?? displaySnapshot.match else {return nil}
@@ -344,6 +351,47 @@ struct CareerGameView: View {
             _ = try displaySnapshot.refresh(record);cancelInput();scene.cancelDelivery();automaticBoundary=nil
         } catch {self.error=error.localizedDescription}
     }
+    private var weatherReadsOpen: Bool {
+        weatherNotice || runnerDetails != nil || gameDetailsSnapshot != nil || gameHistory != nil || substitutionJournal != nil
+            || catchComparison != nil || showingResumeRoster || showingBench || showControlGuide || confirmAutomatic || lastPitchReceipt != nil
+    }
+    private var weatherEntryKey: String? {
+        guard historyRecordKey == nil, assessmentID == nil, scenePhase == .active, !presenting, !fieldCoversArena,
+              let record, let stop = displaySnapshot.match?.weather?.pending else { return nil }
+        return record.key + "/weather/" + String(stop.id)
+    }
+    private var weatherTimerKey: String? {
+        guard let key = weatherEntryKey, !weatherReadsOpen, !weatherSaving, fieldAssetsReady,
+              displaySnapshot.match?.weather?.pending?.noticeSeen == true, !reduced, !runningVoiceOver else { return nil }
+        return key
+    }
+    private func prepareWeatherPresentation() {
+        guard let key = weatherEntryKey, key != weatherSessionKey, let stop = displaySnapshot.match?.weather?.pending else { return }
+        weatherSessionKey = key; weatherWait = MatchWeatherWait()
+        if stop.noticeSeen || reduced || runningVoiceOver { weatherWait.skip() }
+        if stop.noticeSeen { weatherAnnounced = key }
+        else { weatherNoticeEvent = stop; weatherNotice = true }
+    }
+    private func announceWeatherReady() {
+        guard let key = weatherEntryKey, key != weatherAnnounced, weatherWait.remaining <= 0 else { return }
+        weatherAnnounced = key
+        UIAccessibility.post(notification: .announcement, argument: "재개 가능 · 경기 재개 버튼을 눌러 주세요.")
+    }
+    private func performWeather(resume: Bool) {
+        guard !weatherSaving, let record, let match = displaySnapshot.match else { return }
+        if !resume, weatherNoticeEvent?.resumed == true { return }
+        guard let stop = match.weather?.pending else { return }
+        guard !resume || weatherWait.remaining <= 0 || reduced || runningVoiceOver else { return }
+        weatherSaving = true
+        defer { weatherSaving = false }
+        do {
+            try CareerMatchStore.weatherAction(player: player, state: calendar, record: record,
+                revision: record.revision, event: stop.id, resume: resume, in: context)
+            _ = try displaySnapshot.refresh(record); error = nil
+            if resume { runningCountdown = 5; weatherInputFocused = runningVoiceOver }
+            else if weatherWait.remaining <= 0 { announceWeatherReady() }
+        } catch { self.error = error.localizedDescription }
+    }
     private func selectPitch(_ next: String) {
         guard !inputLocked, let match = displaySnapshot.match, !match.benchWindow, match.ownBenchExit == nil, match.mastery[next] != nil else { return }
         do {
@@ -398,7 +446,7 @@ struct CareerGameView: View {
         #if DEBUG
         if livePerformanceQA {MatchRenderMetrics.mark(player.role == .pitcher ? "career.input.pitch":"career.input."+battingAction.rawValue)}
         #endif
-        guard !presenting, !committing, attempt == nil, retrySave == nil, let record, let match = try? displaySnapshot.refresh(record), !match.completed, !match.benchWindow, match.ownBenchExit == nil, match.continuationInputAllowed, player.role != .pitcher || match.ownPitcherActive else { return }
+        guard !presenting, !committing, attempt == nil, retrySave == nil, let record, let match = try? displaySnapshot.refresh(record), !match.completed, !match.benchWindow, match.ownBenchExit == nil, match.continuationInputAllowed, match.weatherInputAllowed, player.role != .pitcher || match.ownPitcherActive else { return }
         if match.canPrepareRunning { return }
         if match.coachPickoff { performRunning(pickoff: true); return }
         automaticBoundary = nil
@@ -645,7 +693,22 @@ struct CareerGameView: View {
         if !fieldAssetsReady {
             Text("경기장 준비 중…").font(.caption).accessibilityIdentifier("gameFieldAssetsPreparing")
         }
-        if let continuation = match.continuation, !match.continuationInputAllowed {
+        if let stop = match.weather?.pending {
+            MatchWeatherResumeControls(ready: weatherWait.remaining <= 0 || reduced || runningVoiceOver,
+                nextPitch: stop.nextPitch, saving: weatherSaving || !fieldAssetsReady, acknowledged: stop.noticeSeen,
+                notice: { weatherNoticeEvent = stop; weatherNotice = true },
+                skip: { weatherWait.skip(); announceWeatherReady() }, resume: { performWeather(resume: true) })
+        } else if match.canContinueWeatherCPU {
+            Button("팀 경기 계속") {
+                guard let record, !presenting, !committing, !weatherSaving else { return }
+                do {
+                    try CareerMatchStore.continueWeatherCPU(player: player, state: calendar, record: record,
+                        revision: record.revision, in: context)
+                    _ = try displaySnapshot.refresh(record); weatherInputFocused = runningVoiceOver
+                } catch { self.error = error.localizedDescription }
+            }.buttonStyle(MatchPixelButtonStyle(primary: true)).disabled(!fieldAssetsReady || committing || weatherSaving).accessibilityIdentifier("weatherContinueTeam")
+                .accessibilityHint("동료·상대의 경기를 이어가고 내 조작 기회에서 기다립니다.")
+        } else if let continuation = match.continuation, !match.continuationInputAllowed {
             Text(continuation.phase == .held ? "경기 보류 저장 완료" : match.ownBenchExit != nil ? "교체 완료 · 남은 경기 자동 진행 준비" : "당일 준비 확인 후 경기 재개")
                 .font(.subheadline.bold()).foregroundStyle(GameTheme.gold)
             if continuation.phase == .scheduled {
@@ -699,6 +762,7 @@ struct CareerGameView: View {
                         .frame(width: compactPitcher ? 136 : nil)
                         .disabled(!fieldAssetsReady || presenting || committing)
                         .accessibilityIdentifier(clock.running ? "gameRelease" : "gamePitch")
+                        .accessibilityFocused($weatherInputFocused)
                 }
             } else {
                 CareerMatchClockGauge(clock: clock, center: MatchDelivery.contactPhase,
@@ -710,6 +774,7 @@ struct CareerGameView: View {
                         tapBattingField()
                     }.buttonStyle(MatchPixelButtonStyle(primary: true)).disabled(battingTouchLocked)
                         .accessibilityIdentifier("accessibleBattingInput")
+                        .accessibilityFocused($weatherInputFocused)
                 }
             }
         }
@@ -727,15 +792,15 @@ struct CareerGameView: View {
         return MatchBroadcastBoard(match: match, homeName: home, awayName: away, date: record.gameDate, schools: schools,
                                    pulse: pulse, pulseAt: pulseAt, stadium: stadium, inplay: inplay,
                                    onRunners: inplay == nil ? {
-                                       guard !inputLocked, !fieldCoversArena else { return }
+                                       guard (!inputLocked || match.weather?.pending != nil), !presenting, !weatherSaving, !fieldCoversArena else { return }
                                        runnerDetails = MatchRunnerDetails.current(match, careerName: player.name, homeName: home, awayName: away)
                                    } : nil,
-                                   runnersEnabled: !inputLocked && !fieldCoversArena,
+                                   runnersEnabled: (!inputLocked || match.weather?.pending != nil) && !presenting && !weatherSaving && !fieldCoversArena,
                                    onResumeRoster: match.continuation != nil && !match.completed && inplay == nil
                                        && historyRecordKey == nil && assessmentID == nil && !presenting && !committing && !clock.running
                                        ? { showingResumeRoster = true } : nil).equatable()
     }
-    private var battingTouchLocked: Bool { displaySnapshot.match?.benchWindow == true || displaySnapshot.match?.ownBenchExit != nil || !fieldAssetsReady || retrySave != nil || presenting || record?.completed != false || record?.appearance != true }
+    private var battingTouchLocked: Bool { displaySnapshot.match?.weatherInputAllowed == false || displaySnapshot.match?.benchWindow == true || displaySnapshot.match?.ownBenchExit != nil || !fieldAssetsReady || retrySave != nil || presenting || record?.completed != false || record?.appearance != true }
     private func tapBattingField() {
         guard !battingTouchLocked else { return }
         if clock.running {
@@ -1224,6 +1289,10 @@ struct CareerGameView: View {
             ZStack {
                 MatchArenaSurface(scene: scene, covered: fieldCoversArena && preparesFieldMotion, role: player.role)
                     .equatable()
+                if let plan = (visualSnapshot ?? match).weather, plan.precipitation, let kind = plan.kind, !fieldCoversArena {
+                    MatchWeatherOverlay(kind: kind, stopped: plan.pending != nil && (plan.pending?.noticeSeen != true || weatherWait.remaining > 0), working: plan.pending?.noticeSeen == true && weatherWait.remaining > 0,
+                        role: player.role, paused: reduced || runningVoiceOver || scenePhase != .active || weatherReadsOpen)
+                }
                 if let opponentID = liveOpponentID(match) {
                     OpponentStarCallout(id: opponentID, name: liveOpponentName(match), honors: match.preparation?.season?.honors?.filter { $0.playerID == opponentID } ?? [])
                         .frame(maxWidth: min(200, field.width * 0.55), alignment: .trailing)
@@ -1633,6 +1702,10 @@ struct CareerGameView: View {
                                 }.accessibilityIdentifier("replayLastHomeRun")
                             }
                         }
+                        if let stop = displaySnapshot.match?.weather?.stops.last {
+                            Button("중단 안내 다시 보기") { weatherNoticeEvent = stop; weatherNotice = true }
+                                .accessibilityIdentifier("weatherNoticeReplay")
+                        }
                         Picker("인플레이 재생",selection:Binding(get:{fieldPlaybackMode.menuValue},set:{fieldPlaybackRaw=$0})) {
                             ForEach(FieldPlaybackMode.allCases,id:\.rawValue) { mode in Text(mode.label).tag(mode.rawValue) }
                         }
@@ -1654,6 +1727,33 @@ struct CareerGameView: View {
         let _ = MatchRenderMetrics.bodyEvaluated("career")
         #endif
         gameSurface
+        .managementAlert("경기 공지", isPresented: $weatherNotice, identifier: "weatherNotice") {
+            Button("확인") { performWeather(resume: false) }.accessibilityIdentifier("weatherNoticeConfirm")
+        } message: {
+            if let match = displaySnapshot.match, let event = weatherNoticeEvent {
+                Text(match.weather?.kind == .snow ? "강설로 경기 중단" : "우천으로 경기 중단").font(.headline)
+                if event.resumed {
+                    Text("지난 중단 안내 · \(event.nextPitch-1)구 이후 중단, 같은 타석에서 재개했습니다.")
+                } else {
+                    MatchWeatherSituation(match: match)
+                    Text("다음 \(event.nextPitch)구 · 같은 타석에서 이어갑니다. 확인은 안내만 닫습니다.")
+                }
+            }
+        }
+        .task(id: weatherEntryKey) { prepareWeatherPresentation() }
+        .task(id: weatherTimerKey) {
+            guard let key = weatherTimerKey else { return }
+            do {
+                while weatherWait.remaining > 0 {
+                    try await Task.sleep(for: .milliseconds(100))
+                    guard !Task.isCancelled, key == weatherTimerKey else { return }
+                    weatherWait.advance(0.1, active: true)
+                }
+                announceWeatherReady()
+            } catch { }
+        }
+        .onChange(of: reduced) { _, value in if value { weatherWait.skip() } }
+        .onChange(of: runningVoiceOver) { _, value in if value { weatherWait.skip() } }
         .sheet(isPresented: Binding(get: { lastPitchReceipt != nil }, set: { if !$0 { lastPitchReceipt = nil } })) {
             NavigationStack {
                 ScrollView {
@@ -1683,7 +1783,7 @@ struct CareerGameView: View {
                             Text("구종 선택 버튼에서 구종을 고릅니다. 포수 추천을 기본으로 쓰고 목표를 변경할 수 있습니다. 준비 후 릴리스 구간에서 놓으면 투구합니다.")
                             Text("파란 마름모는 추천, 금색 십자는 목표, 야구공은 실제 도착입니다. 준비·비행 중 선택은 잠깁니다.")
                         }
-                        Text("전광판 날씨는 고정 예시이며 경기 판정에 반영되지 않습니다.").font(.subheadline)
+                        Text("날씨 계획이 있는 경기는 비·눈과 중단 상태를 표시합니다. 과거 경기의 예시 날씨는 경기 판정에 반영되지 않습니다.").font(.subheadline)
                     }.padding(16)
                 }.background(GameTheme.board).foregroundStyle(GameTheme.paper).navigationTitle("경기 조작 안내")
                     .toolbar {ToolbarItem(placement:.topBarTrailing) {Button("닫기") {showControlGuide=false;battingGuideSeen=true}.frame(minWidth:44,minHeight:44)}}

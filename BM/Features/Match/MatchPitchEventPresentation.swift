@@ -247,6 +247,7 @@ extension MatchPitchState {
         match.homeScore = home; match.awayScore = away; match.homeOrder = homeOrder; match.awayOrder = awayOrder
         match.runnerProfiles = runners; match.bases = runners.map { $0 != nil }; match.completed = completed
         match.mercyRule = mercyRuleVersion == 1 ? MatchMercyRule(endedHalf: mercyEndedHalf) : nil
+        match.weather = weather
         return match
     }
 }

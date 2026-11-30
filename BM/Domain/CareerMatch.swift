@@ -74,6 +74,7 @@ struct CareerMatch: Codable, Equatable {
     var competition:String?
     var extraInnings: MatchExtraInnings? = nil
     var mercyRule: MatchMercyRule? = nil
+    var weather: MatchWeather? = nil
     var continuationVersion: Int? = nil
     var eligibility: MatchEligibilityJournal? = nil
     var continuation: MatchContinuation? = nil
@@ -208,6 +209,7 @@ struct CareerMatch: Codable, Equatable {
 
     mutating func advance(_ input: MatchInput, pitchCode: String? = nil, control: ManualMatchInput? = nil) throws {
         guard !completed else { throw MatchError.finished }
+        guard input == .automatic || weatherInputAllowed && !canContinueWeatherCPU else { throw MatchError.invalidInput }
         if input != .automatic, bench?.waiting == true { throw MatchError.invalidInput }
         if input != .automatic, canPrepareRunning { throw MatchError.invalidInput }
         if role == "pitcher", input == .pitch, mastery[pitchCode ?? ""] == nil { throw MatchError.invalidInput }
@@ -221,10 +223,10 @@ struct CareerMatch: Codable, Equatable {
         if input != .automatic { scoutingPerformance?.manual = true }
         if input == .automatic {
             bench?.waiting = false; bench?.waitRequested = false
-            while !completed { advanceAutomaticPitch() }
+            while !completed { try automaticallyResumeWeather(); advanceAutomaticPitch() }
         } else {
             settle()
-            if !completed { step(input, pitchCode: pitchCode, control: control, direct: true); settle() }
+            if !completed && weatherInputAllowed { step(input, pitchCode: pitchCode, control: control, direct: true); settle() }
         }
         finalizeAbilityExperience()
     }
@@ -236,7 +238,9 @@ struct CareerMatch: Codable, Equatable {
         let startingOrder = isHome ? homeOrder : awayOrder
 
         while !completed {
+            try automaticallyResumeWeather()
             advanceAutomaticPitch()
+            try automaticallyResumeWeather()
             if completed { break }
             if bench?.waiting == true { return .benchWindow }
             if ownPitcherChange != nil { return .pitcherReplaced }
@@ -256,7 +260,7 @@ struct CareerMatch: Codable, Equatable {
     private mutating func advanceAutomaticPitch() {
         guard bench?.waiting != true else { return }
         step(role == "batter" ? .swing : .pitch, pitchCode: mastery.keys.sorted().first)
-        settle()
+        settle(automaticWeather: true)
     }
 
     mutating func finalizeAbilityExperience() {
@@ -270,17 +274,24 @@ struct CareerMatch: Codable, Equatable {
         }
     }
 
-    mutating func settle() {
+    mutating func settle(automaticWeather: Bool = false) {
+        // 맡긴 자동 구간은 같은 CPU 투구 경로를 유지한다. 중단 뒤 개인 투구 경로로 갈아타지 않는다.
+        if automaticWeather, weatherSameDayEligible { try? automaticallyResumeWeather() }
         while !completed && (!appearance || (role == "batter" ? !ownAtBat : offense && ownPitcherActive)) {
-            if bench?.waiting == true || bench?.ownExit != nil { break }
+            if !weatherInputAllowed || bench?.waiting == true || bench?.ownExit != nil { break }
             if canPrepareRunning { break }
             step(.swing, pitchCode: nil)
+            if automaticWeather, weatherSameDayEligible { try? automaticallyResumeWeather() }
         }
     }
 
     mutating func step(_ input: MatchInput, pitchCode: String?, control: ManualMatchInput? = nil, direct: Bool = false) {
         let previousHalf = half, previousOrder = homeOrder + awayOrder
-        defer { closeOfficialReview(); prepareAutomaticRunner(); observeBenchBoundary(previousHalf: previousHalf, previousOrder: previousOrder) }
+        let previousPitches = pitchLog?.pitches.count ?? 0
+        defer {
+            closeOfficialReview(); prepareAutomaticRunner(); observeBenchBoundary(previousHalf: previousHalf, previousOrder: previousOrder)
+            observeWeather(previousHalf: previousHalf, previousPitches: previousPitches)
+        }
         prepareAutomaticRunner()
         applyCoachRunnerChange()
         if resolveRunningPickoff() { return }

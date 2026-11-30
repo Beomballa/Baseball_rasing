@@ -119,7 +119,7 @@ extension CareerMatch {
         bench = roster; pitching?.version = 2; pitching?.active = [0,0]; pitching?.counts = [:]; pitching?.exits = []
     }
     mutating func reserveBenchOpportunity() throws {
-        guard bench != nil, appearance, !completed, bench?.ownExit == nil else { throw MatchError.invalidInput }
+        guard weatherInputAllowed, bench != nil, appearance, !completed, bench?.ownExit == nil else { throw MatchError.invalidInput }
         if balls == 0 && strikes == 0 { bench?.waiting = true; bench?.waitRequested = false }
         else { bench?.waitRequested = true }
     }

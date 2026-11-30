@@ -449,7 +449,7 @@ struct MatchBroadcastBoard: View, @MainActor Equatable {
                     }.font(.system(.caption2, design: .monospaced, weight: .bold))
                     if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
                     VStack(alignment: .trailing, spacing: 3) {
-                        Text("맑음 22° · 예시").font(.caption2)
+                        Text(match.weather.map { $0.precipitation ? ($0.kind == .snow ? "눈" : "비") + ($0.pending == nil ? " · 약한 강수" : " · 경기 중단") : "강수 없음" } ?? "맑음 22° · 예시").font(.caption2)
                         Text("P \(pitchCount.map(String.init) ?? "—")").font(.system(.caption2, design: .monospaced, weight: .bold))
                             .accessibilityLabel(pitchCount.map { "내 투구 수 \($0)" } ?? "투구 수 미집계").accessibilityIdentifier("boardPitchCount")
                     }.foregroundStyle(muted)

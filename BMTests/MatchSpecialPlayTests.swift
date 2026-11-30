@@ -304,3 +304,26 @@ final class MatchSpecialPlayTests: XCTestCase {
         }
     }
 }
+
+@MainActor extension MatchSpecialPlayTests {
+    func testPassingThirdOutDiscardsLaterTagAndRunFromFrozenAutomaticGame() throws {
+        // 실제 정체 입력의 신원만 합성 이름으로 축약했다. 능력·좌표·시각은 동일하다.
+        let data = #"{"ball":{"angle":42.436693638952505,"contact":60.933600000000006,"direction":8.278321217981928,"distance":105.84335530674326,"firstBounceAt":5.017177403466253,"firstBounceDistance":97.23025601913206,"flight":5.961847290490372,"kind":"fly","power":63.8352,"quality":0.8155781329800909,"speed":36.47030314364748,"version":2},"batter":{"id":"B","own":false,"responsiblePitcher":"away-starter","speed":70,"traits":[]},"before":{"away":0,"awayOrder":6,"balls":0,"completed":false,"half":3,"home":0,"homeOrder":9,"mercyRuleVersion":1,"order":9,"outs":2,"runners":[{"id":"R1","own":false,"responsiblePitcher":"away-starter","speed":45,"traits":[]},{"id":"R2","own":false,"responsiblePitcher":"away-starter","speed":61,"traits":[]},null],"strikes":1},"defending":false,"discipline":{"B":61,"R1":58,"R2":56},"npc":[{"arm":52,"defense":51,"id":"D-P","position":"P","positionMastery":50,"speed":45},{"arm":60,"defense":54,"id":"D-C","position":"C","positionMastery":47,"speed":40},{"arm":49,"defense":51,"id":"D-1B","position":"1B","positionMastery":47,"speed":50},{"arm":51,"defense":51,"id":"D-2B","position":"2B","positionMastery":59,"speed":53},{"arm":62,"defense":54,"id":"D-3B","position":"3B","positionMastery":56,"speed":42},{"arm":62,"defense":52,"id":"D-SS","position":"SS","positionMastery":44,"speed":52},{"arm":45,"defense":52,"id":"D-LF","position":"LF","positionMastery":50,"speed":53},{"arm":46,"defense":62,"id":"D-CF","position":"CF","positionMastery":48,"speed":67},{"arm":58,"defense":52,"id":"D-RF","position":"RF","positionMastery":42,"speed":48}],"ownBatter":false}"#.data(using: .utf8)!
+        let context = try JSONDecoder().decode(MatchSpecialContext.self, from: data)
+        let play = try XCTUnwrap(MatchSpecialRules.field(context))
+        XCTAssertEqual(play.special?.kind,.passing); XCTAssertEqual(play.outsBefore,2)
+        XCTAssertEqual(play.outsAdded,1); XCTAssertEqual(play.special?.retirements.map(\.from),[0])
+        XCTAssertEqual(play.runners.filter(\.out).map(\.from),[0]); XCTAssertEqual(play.runs,0)
+        XCTAssertTrue(play.afterRunners.allSatisfy { $0 == nil })
+        XCTAssertEqual(play.special?.settledAt,6.995239907611887)
+        try play.validate()
+    }
+    func testFrozenAutomaticSchoolFixtureFinishesWithThreeOutBoundary() throws {
+        let playerID = UUID(uuidString:"5D935E72-25E9-4EDB-B747-A05314E54769")!
+        let fixture = SeasonFixture(number:1,date:try GameDate("2026-04-01"),homeID:"hs-ref-050",awayID:"hs-ref-051")
+        let m = try AutomaticLeagueStore.simulate(playerID:playerID,fixture:fixture,competition:"highschool")
+        XCTAssertTrue(m.completed); XCTAssertLessThanOrEqual(m.half,18)
+        XCTAssertTrue(m.fieldPlays?.allSatisfy { ($0.outsBefore ?? 0)+$0.outsAdded <= 3 } ?? true)
+        try m.validateDetailedField(); try m.playerRecords?.validate(match:m)
+    }
+}

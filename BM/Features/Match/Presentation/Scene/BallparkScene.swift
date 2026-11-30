@@ -423,7 +423,12 @@ import SwiftUI
         let a = arrivalPoint(x: 0.2, y: 0.2)
         let b = arrivalPoint(x: 0.8, y: 0.8)
         let path = CGMutablePath()
-        path.addRect(CGRect(x: a.x, y: b.y, width: b.x - a.x, height: a.y - b.y))
+        // V266은 타자 외곽선만 바꾼다. 내부 격자와 투수 조준선은 기존 색을 유지한다.
+        let border = SKShapeNode(rect: CGRect(x: a.x, y: b.y, width: b.x - a.x, height: a.y - b.y))
+        border.name = "pitchStrikeZoneBorder"; border.zPosition = 5
+        border.strokeColor = role == .batter ? UIColor(red: 82/255, green: 96/255, blue: 93/255, alpha: 1) : strikeZone.strokeColor
+        border.lineWidth = strikeZone.lineWidth; border.fillColor = .clear
+        addChild(border)
         for value in [0.4, 0.6] {
             let v = arrivalPoint(x: value, y: value)
             path.move(to: CGPoint(x: v.x, y: a.y))

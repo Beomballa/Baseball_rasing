@@ -261,6 +261,10 @@ enum MatchSpecialRules {
 
     private static func passing(_ source: MatchDetailedPlay, intents: [DetailedRunner], runner: DetailedRunner,
                                 at: Double, context: MatchSpecialContext) -> MatchDetailedPlay {
+        // 기존 타구의 세 번째 아웃 뒤에 일어난 추월은 새 아웃 사건으로 만들지 않는다.
+        let available = 3 - context.before.outs
+        let previousOuts = source.runners.filter(\.out).map { $0.retiredAt ?? source.controlAt }.sorted()
+        if previousOuts.count >= available, previousOuts[available-1] < at { return source }
         var moves = source.runners
         let subject = moves.firstIndex { $0.from == runner.from }!
         moves[subject] = stopped(runner, at: at); moves[subject].out = true; moves[subject].retiredAt = at
@@ -319,13 +323,22 @@ enum MatchSpecialRules {
 
     private static func rebuilt(_ source: MatchDetailedPlay, runners: [DetailedRunner], event: MatchSpecialField,
                                 hitBases: Int, deadAt: Double?) -> MatchDetailedPlay {
-        var moves = runners
+        var moves = runners, settled = event
+        let available = 3 - event.context.before.outs
+        if event.retirements.count > available {
+            // 추월이 먼저 세 번째 아웃이면 이후 태그를 주자·수비 기록에도 더하지 않는다.
+            settled.retirements = Array(event.retirements.sorted { $0.at < $1.at }.prefix(available))
+            let retired = Set(settled.retirements.map(\.from))
+            for index in moves.indices where moves[index].out && !retired.contains(moves[index].from) {
+                moves[index].out = false; moves[index].retiredAt = nil
+            }
+        }
         let outs = moves.filter(\.out).count, third = event.context.before.outs + outs == 3
-        let thirdAt = event.retirements.sorted { $0.at < $1.at }.last?.at ?? event.at
+        let thirdAt = settled.retirements.sorted { $0.at < $1.at }.last?.at ?? event.at
         let sharedForce = event.kind == .sharedBase && event.context.ball != nil
             && (0..<source.targetBase).allSatisfy { $0 == 0 || event.context.before.runners[$0 - 1] != nil }
         let forceThird = third && (sharedForce
-            || source.force && event.subject != source.targetRunner && event.retirements.last?.from == source.targetRunner)
+            || source.force && event.subject != source.targetRunner && settled.retirements.last?.from == source.targetRunner)
         var after: [FieldRunnerProfile?] = [nil,nil,nil], runs = 0
         for move in moves where !move.out {
             if move.destination == 4 {
@@ -336,12 +349,11 @@ enum MatchSpecialRules {
             after = [nil,nil,nil]
             for index in moves.indices where moves[index].arrival > thirdAt { moves[index] = stopped(moves[index], at: thirdAt) }
         }
-        var settled = event
         if third { settled.settledAt = min(event.settledAt, thirdAt) }
         var result = MatchDetailedPlay(version: 5, half: source.half, order: source.order, landing: source.landing, flight: source.flight,
             fielder: source.fielder, receiver: source.receiver, ownDefense: source.ownDefense, ownBatter: source.ownBatter,
             appliedTraits: source.appliedTraits, positionDelay: source.positionDelay,
-            pickupAt: source.pickupAt, releaseAt: source.releaseAt, ballAt: source.ballAt, controlAt: event.retirements.map(\.at).max() ?? event.at,
+            pickupAt: source.pickupAt, releaseAt: source.releaseAt, ballAt: source.ballAt, controlAt: settled.retirements.map(\.at).max() ?? event.at,
             targetBase: source.targetBase, targetRunner: event.subject, force: false, out: outs > 0, runnerAt: nil,
             runners: moves, ball: deadAt.map { clipped(source.ball, at: $0) } ?? source.ball,
             fielders: deadAt.map { at in source.fielders.map { clipped($0, at: at) } } ?? source.fielders,
@@ -436,6 +448,7 @@ enum MatchSpecialRules {
         guard let event = play.special else { throw MatchError.invalidRecord }
         let context = event.context
         try validateContext(context)
+        guard (0...(3-context.before.outs)).contains(play.outsAdded) else { throw MatchError.invalidRecord }
         guard let expected = context.ball == nil ? sharedPitch(context) : field(context), expected.special != nil else { throw MatchError.invalidRecord }
         var comparison = expected
         if play.runningEvent == nil {

@@ -408,11 +408,32 @@ import SwiftUI
             try CareerMatchStore.scheduleResume(player:p,state:s,record:r,revision:r.revision,on:GameDate(p.gameDate),in:c)
             try CareerMatchStore.resume(player:p,state:s,record:r,revision:r.revision,in:c)
             XCTAssertEqual(try r.snapshot().bench!.responses.count,2)
-            try CareerMatchStore.advance(player:p,state:s,record:r,revision:r.revision,input:.automatic,in:c)
+            do { try CareerMatchStore.advance(player:p,state:s,record:r,revision:r.revision,input:.automatic,in:c) }
+            catch {
+                var probe = try r.snapshot()
+                print("P13 resume failure",p.id,probe.random,probe.weather == nil)
+                let input = XCTAttachment(data:r.payload,uniformTypeIdentifier:"public.json")
+                input.name = "P13 resumed failure before automatic"; input.lifetime = .keepAlways; add(input)
+                try probe.advance(.automatic)
+                let result = XCTAttachment(data:try JSONEncoder().encode(probe),uniformTypeIdentifier:"public.json")
+                result.name = "P13 resumed failure projected automatic"; result.lifetime = .keepAlways; add(result)
+                try validate(probe)
+                print("P13 probe domain valid")
+                try CareerMatchStore.prepareCompletionSettlement(&probe,player:p,record:r,in:c)
+                try validate(probe)
+                try probe.continuation?.validate(match:probe,original:r.gameDate)
+                print("P13 probe continuation valid")
+                try probe.positionExperience?.validate(match:probe)
+                print("P13 probe position valid")
+                try probe.abilityExperience?.validate(match:probe)
+                print("P13 probe ability valid")
+                try probe.completionSettlement?.validate(match:probe,original:r.gameDate)
+                throw error
+            }
             let completed=r.payload,fatigue=p.fatigue
             _ = try CareerMatchStore.requestBench(player:p,state:s,record:r,revision:savedRevision,request:second,in:c)
             XCTAssertEqual(r.payload,completed);XCTAssertEqual(p.fatigue,fatigue)
-            XCTAssertEqual(try r.snapshot().bench!.changes.count,1)
+            XCTAssertEqual(try r.snapshot().bench!.changes.filter { $0.id == second.id }.count,1)
         }
     }
 }

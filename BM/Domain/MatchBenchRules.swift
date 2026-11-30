@@ -53,7 +53,7 @@ extension CareerMatch {
     mutating func requestBench(_ request: MatchBenchRequest) throws -> MatchBenchResponse {
         guard bench != nil else { throw MatchError.invalidInput }
         if let saved=try savedBenchResponse(for:request) {return saved}
-        guard benchWindow, request.half == half, request.order == benchOrder, bench?.ownExit == nil,
+        guard weatherInputAllowed, benchWindow, request.half == half, request.order == benchOrder, bench?.ownExit == nil,
               let records = playerRecords else { throw MatchError.stale }
         guard benchProposalIssue(role:request.role,outgoing:request.outgoing,preferred:request.preferred) == nil else {throw MatchError.invalidInput}
         let home = isHome, team = home ? records.home:records.away

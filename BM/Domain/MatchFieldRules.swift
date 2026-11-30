@@ -874,6 +874,10 @@ extension CareerMatch {
         try validateFieldReviews()
         try validateExtraInnings()
         try validateMercyRule()
+        try weather?.validate()
+        if let pending = weather?.pending {
+            guard !completed, pending.half == half, pending.pitchCount == pitchLog?.pitches.count else { throw MatchError.invalidRecord }
+        }
         try validateSpecialPlays()
         try validateAppeals()
         try validateOfficialReviews()

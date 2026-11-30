@@ -16,6 +16,7 @@ struct MatchPitchState: Codable, Equatable {
     var extraInningsVersion: Int? = nil
     var mercyRuleVersion: Int? = nil
     var mercyEndedHalf: Int? = nil
+    var weather: MatchWeather? = nil
     init(_ match: CareerMatch) {
         half = match.half; order = half.isMultiple(of: 2) ? match.awayOrder : match.homeOrder
         outs = match.outs; balls = match.balls; strikes = match.strikes
@@ -25,6 +26,7 @@ struct MatchPitchState: Codable, Equatable {
         extraInningsVersion = match.extraInnings?.version
         mercyRuleVersion = match.mercyRule?.version
         mercyEndedHalf = match.mercyRule?.endedHalf
+        weather = match.weather
     }
     var maximumHalf: Int { extraInningsVersion == 1 ? 24 : 18 }
     func expectedCompletion(endedHalf: Bool = false) -> Bool {
@@ -35,7 +37,8 @@ struct MatchPitchState: Codable, Equatable {
     var valid: Bool {
         let counts = (0...2).contains(outs) && (0...3).contains(balls) && (0...2).contains(strikes)
         let score = home >= 0 && away >= 0
-        return (extraInningsVersion == nil || extraInningsVersion == 1)
+        let weatherValid = weather.map { (try? $0.validate()) != nil } ?? true
+        return weatherValid && (extraInningsVersion == nil || extraInningsVersion == 1)
             && (mercyRuleVersion == nil || mercyRuleVersion == 1 && extraInningsVersion == nil)
             && (mercyEndedHalf == nil || mercyRuleVersion == 1 && mercyEndedHalf == half && completed && MatchMercyRule.qualifies(half: half, home: home, away: away))
             && (0...maximumHalf).contains(half) && counts && score && runners.count == 3 && homeOrder >= 0 && awayOrder >= 0

@@ -181,7 +181,7 @@ enum MatchRunningRules {
 
 extension CareerMatch {
     var canPrepareRunning: Bool {
-        guard running != nil, !completed, bench?.ownExit == nil, bench?.waiting != true, outs < 3, appearance, role == "batter", offense, !ownAtBat,
+        guard weatherInputAllowed, running != nil, !completed, bench?.ownExit == nil, bench?.waiting != true, outs < 3, appearance, role == "batter", offense, !ownAtBat,
               let first = runnerProfiles?.first ?? nil, first.own, let id = first.id,
               playerRecords?.careerID.uuidString == id, runnerProfiles?[1] == nil else { return false }
         return true
@@ -217,7 +217,7 @@ extension CareerMatch {
     }
     var runningEligible: Bool {
         // 마지막 아웃 뒤 공수교대 전의 임시 점유로 견제·도루를 새로 만들지 않는다.
-        running != nil && !completed && outs < 3 && runnerProfiles?[0]?.id != nil && runnerProfiles?[1] == nil
+        weatherInputAllowed && running != nil && !completed && outs < 3 && runnerProfiles?[0]?.id != nil && runnerProfiles?[1] == nil
     }
     var coachPickoff: Bool {
         guard runningEligible else { return false }

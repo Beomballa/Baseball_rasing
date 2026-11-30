@@ -60,6 +60,28 @@ import SwiftUI
             try value.playerRecords?.validate(match:value);try value.validateDetailedField()
         }
     }
+    func testUnscoredFieldingKeepsConfirmedIdentityAndOfficialCorrection() throws {
+        for role in PlayerRole.allCases {
+            var value = match(role)
+            value.playerRecords?.home.fielding = nil
+            try errorPlate(&value)
+            let proof = try XCTUnwrap(value.officialReview?.pending?.inputs.compactMap { input -> MatchReviewPlate? in
+                if case .plate(let plate) = input, plate.deferred { return plate }
+                return nil
+            }.first)
+            let index = try XCTUnwrap(proof.play?.misplay?.fielder)
+            let defense = try XCTUnwrap(value.playerRecords?.home)
+            let position = DetailedFieldRules.names[index]
+            let expected = position == "P" ? proof.pitcherID : defense.batting.first(where: { $0.position == position })?.id
+            XCTAssertEqual(proof.fielderID,expected)
+            try value.validateOfficialReviews()
+            for _ in 0..<3 { InplayIntegrationTests().plate("삼진",in:&value) }
+            XCTAssertEqual(value.officialReview?.changes.count,1)
+            XCTAssertNil(value.playerRecords?.home.fielding)
+            XCTAssertEqual(value.playerRecords?.plateTrace?.first?.result,"실책 출루")
+            try value.validateOfficialReviews(); try value.playerRecords?.validate(match:value)
+        }
+    }
     func testGeneralGamesBothRolesKeepFinalCountersAndOldNil() throws {
         var corrected = 0, appealed = 0
         for role in PlayerRole.allCases {
