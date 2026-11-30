@@ -52,6 +52,7 @@ import SwiftData
         guard continuation.rosterCheck == nil else { throw MatchError.preparation }
         let plan = try state.competition(for: player, year: date.year)
         guard !plan.fixtures.contains(where: { $0.date == date && ($0.includes(continuation.homeID) || $0.includes(continuation.awayID)) }) else { throw MatchError.preparation }
+        guard try !AutomaticLeagueStore.weatherReservations(playerID:player.id,teams:[continuation.homeID,continuation.awayID],in:context).contains(date.description) else { throw MatchError.preparation }
         for other in try continuationRecords(playerID: player.id, in: context) where other.key != record.key {
             if let reserved = try other.snapshot().continuation,
                (reserved.resumeDate ?? reserved.activeDate) == date.description,
@@ -113,13 +114,14 @@ import SwiftData
         }.sorted { (rows[$0]!.gameDate, $0) < (rows[$1]!.gameDate, $1) }
         for key in pending {
             guard var match = matches[key], var continuation = match.continuation else { throw MatchError.invalidRecord }
-            let occupied = Set(matches.filter { $0.key != key }.values.compactMap { other -> String? in
+            var occupied = Set(matches.filter { $0.key != key }.values.compactMap { other -> String? in
                 guard let reserved = other.continuation, reserved.phase != .held,
                       [reserved.homeID, reserved.awayID].contains(where: {
                           $0 == continuation.homeID || $0 == continuation.awayID
                       }) else { return nil }
                 return reserved.resumeDate ?? reserved.activeDate
             })
+            occupied.formUnion(try AutomaticLeagueStore.weatherReservations(playerID:player.id,teams:[continuation.homeID,continuation.awayID],in:context))
             let assigned = try MatchResumeScheduling.firstFreeDate(for: continuation, confirmedOn: today,
                 occupied: occupied, fixtures: { year in
                     if let level = match.competition {
@@ -221,6 +223,7 @@ import SwiftData
         continuation.sessionFatigue = player.fatigue; continuation.sessionRawCost = match.fatigueCost
         continuation.sessionPostedCost = continuation.postedCost
         match.continuation = continuation
+        match.resumeCarriedWeather()
         try continuation.validate(match: match, original: record.gameDate)
         record.payload = try JSONEncoder().encode(match); record.revision += 1; state.revision += 1
         do { try save(context) } catch { context.rollback(); throw error }

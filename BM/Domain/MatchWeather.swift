@@ -2,20 +2,23 @@ import Foundation
 
 /// 경기 판정 RNG와 분리한 날씨 계획이다. 화면 시간·저장 재시도로 추첨하지 않는다.
 struct MatchWeather: Codable, Equatable, Sendable {
-    // 기상 종료·이월 처리기를 인수한 다음 버전에서만 자연 발생을 켠다.
-    static let naturalEventsEnabled = false
+    // 새 경기의 v2 계획만 자연 발생한다. 기존 nil·v1 저장은 다시 추첨하지 않는다.
+    static let naturalEventsEnabled = true
     enum Kind: String, Codable, Sendable { case rain, snow }
     struct Window: Codable, Equatable, Sendable {
         let half: Int
         let pitch: Int
     }
     struct Stop: Codable, Equatable, Sendable, Identifiable {
+        enum Disposition: String, Codable, Sendable { case carry, ended }
         let index: Int
         let half: Int
         let pitchCount: Int
         let nextPitch: Int
         var noticeSeen = false
         var resumed = false
+        var disposition: Disposition? = nil
+        var completedHalf: Int? = nil
         var id: Int { index }
     }
     var version = 1
@@ -29,7 +32,9 @@ struct MatchWeather: Codable, Equatable, Sendable {
     var stops: [Stop] = []
     var observedHalf = 0
     var pitchesInHalf = 0
-    var pending: Stop? { stops.last.flatMap { $0.resumed ? nil : $0 } }
+    var endedHalf: Int? = nil
+    var pending: Stop? { stops.last.flatMap { $0.resumed || $0.disposition == .ended ? nil : $0 } }
+    var needsCarry: Bool { pending?.disposition == .carry }
     var precipitation: Bool { kind != nil && observedHalf >= onsetHalf }
 
     static func make(fixture: SeasonFixture) -> Self {
@@ -40,19 +45,23 @@ struct MatchWeather: Codable, Equatable, Sendable {
         }
         let scenario = draw(100)
         let parts = fixture.date.description.split(separator: "-")
-        let snow = parts[1] == "04" && Int(parts[2])! <= 15 && draw(10) == 0
+        let winter = [11,12,1,2,3].contains(Int(parts[1])!)
+        let snow = winter && draw(10) == 0
         let count = scenario < 95 ? 0 : scenario < 99 ? 1 : 2
         let unavailable = count > 0 && draw(10) == 0
         let first = Window(half: 2 + draw(8), pitch: 1 + draw(5))
         let second = Window(half: 12 + draw(6), pitch: 1 + draw(5))
-        return Self(fixtureID: fixture.id, date: fixture.date.description, homeID: fixture.homeID,
+        return Self(version: 2, fixtureID: fixture.id, date: fixture.date.description, homeID: fixture.homeID,
             kind: scenario < 80 ? nil : snow ? .snow : .rain,
             onsetHalf: first.half, windows: count == 0 ? [] : count == 1 ? [first] : [first, second], unavailableOnLast: unavailable)
     }
 
     func validate() throws {
         _ = try GameDate(date)
-        guard version == 1, !fixtureID.isEmpty, !homeID.isEmpty, windows.count <= 2,
+        if version == 2, kind == .snow {
+            guard [11,12,1,2,3].contains(Int(date.split(separator:"-")[1])!) else { throw MatchError.invalidRecord }
+        }
+        guard [1,2].contains(version), !fixtureID.isEmpty, !homeID.isEmpty, windows.count <= 2,
               kind != nil || windows.isEmpty, (2...9).contains(onsetHalf), (0...24).contains(observedHalf), pitchesInHalf >= 0,
               stops.count <= windows.count else { throw MatchError.invalidRecord }
         for (i, window) in windows.enumerated() {
@@ -62,7 +71,17 @@ struct MatchWeather: Codable, Equatable, Sendable {
             guard stop.index == i, stop.pitchCount > 0, stop.nextPitch > 0, (windows[i].half...windows[i].half+1).contains(stop.half),
                   i == stops.count-1 || stop.resumed, !stop.resumed || stop.noticeSeen,
                   i == 0 || stop.half >= stops[i-1].half+2 else { throw MatchError.invalidRecord }
+            if stop.disposition != nil {
+                guard version == 2, unavailableOnLast, i == windows.count-1 else { throw MatchError.invalidRecord }
+            }
+            if let completedHalf = stop.completedHalf {
+                guard completedHalf == stop.half, completedHalf.isMultiple(of:2) else { throw MatchError.invalidRecord }
+            }
         }
+        if let endedHalf {
+            guard version == 2, [12,14,16,18].contains(endedHalf),
+                  stops.last?.disposition == .ended, stops.last?.completedHalf == endedHalf else { throw MatchError.invalidRecord }
+        } else if stops.last?.disposition == .ended { throw MatchError.invalidRecord }
     }
 }
 
@@ -99,7 +118,24 @@ extension CareerMatch {
                index == 0 || previousHalf >= (plan.stops.last?.half ?? 0) + 1 {
                 let team = half.isMultiple(of: 2) ? playerRecords?.home : playerRecords?.away
                 let next = team.map { $0.pitching[$0.pitcherIndex()].counts.pitches + 1 } ?? 1
-                plan.stops.append(.init(index: index, half: half, pitchCount: pitchCount, nextPitch: next))
+                var stop = MatchWeather.Stop(index: index, half: half, pitchCount: pitchCount, nextPitch: next)
+                if previousHalf != half, half.isMultiple(of:2) { stop.completedHalf = half }
+                if plan.version == 2, plan.unavailableOnLast, index == plan.windows.count-1 {
+                    let canEnd = stop.completedHalf != nil && half >= 12 && (homeScore != awayScore || half >= 18)
+                    stop.disposition = canEnd ? .ended : .carry
+                    if canEnd {
+                        plan.endedHalf = half; completed = true
+                        // 다음 회 준비로 넣은 0점을 지우고 미진행 공격은 빈칸으로 남긴다.
+                        if inningScores?.away.indices.contains(half/2) == true { inningScores?.away[half/2] = nil }
+                        while let count = inningScores?.away.count, count > max(9,half/2) {
+                            inningScores?.away.removeLast(); inningScores?.home.removeLast()
+                        }
+                        if var records = playerRecords, var decisions = records.decisions {
+                            decisions.finish(records: records); records.decisions = decisions; playerRecords = records
+                        }
+                    }
+                }
+                plan.stops.append(stop)
             }
         }
         weather = plan
@@ -114,9 +150,29 @@ extension CareerMatch {
         weather?.stops[id].resumed = true
     }
     mutating func automaticallyResumeWeather() throws {
+        guard weather?.needsCarry != true else { return }
         guard let id = weather?.pending?.id else { return }
         try acknowledgeWeather(id: id)
         try resumeWeather(id: id)
+    }
+
+    /// 재개일 배정과 함께 보류한다. 원 경기·실제 부담·기록은 그대로 이어진다.
+    mutating func holdWeather(fixture: SeasonFixture, date: String, fatigue: Int) throws -> Int {
+        guard weather?.needsCarry == true, continuationVersion == 1 else { throw MatchError.invalidRecord }
+        if continuation?.phase == .held || continuation?.phase == .scheduled { return 0 }
+        if continuation == nil {
+            continuation = MatchContinuation(originalDate: fixture.date.description, fixtureNumber: fixture.number,
+                homeID: fixture.homeID, awayID: fixture.awayID, activeDate: date, sessionRawCost: 0, sessionFatigue: fatigue)
+        }
+        guard var value = continuation, value.activeDate == date else { throw MatchError.stale }
+        let delta = try value.post(total: appliedFatigueCost, on: date)
+        value.phase = .held; value.resumeDate = nil; continuation = value
+        return delta
+    }
+
+    mutating func resumeCarriedWeather() {
+        guard let stop = weather?.pending, stop.disposition == .carry else { return }
+        weather?.stops[stop.id].noticeSeen = true; weather?.stops[stop.id].resumed = true
     }
 }
 

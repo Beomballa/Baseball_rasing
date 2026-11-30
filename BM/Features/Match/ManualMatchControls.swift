@@ -164,6 +164,10 @@ struct PitchingTargetMarker: View {
 // Broadcast values come only from the match snapshot currently being presented.
 enum MatchBroadcastData {
     static func extraNotice(_ match: CareerMatch, homeName: String = "홈 팀", awayName: String = "원정 팀") -> String? {
+        if match.completed, let ended = match.weather?.endedHalf {
+            let result = match.homeScore == match.awayScore ? "무승부" : (match.homeScore > match.awayScore ? homeName : awayName) + " 승리"
+            return "\(ended / 2)회 말 종료 · 기상 종료 · " + result
+        }
         if match.completed, let ended = match.mercyRule?.endedHalf {
             return "\(ended / 2)회 말 종료 · 점수 차 콜드 · \(match.homeScore > match.awayScore ? homeName : awayName) 승리 · \(abs(match.homeScore - match.awayScore))점 차"
         }
@@ -177,6 +181,7 @@ enum MatchBroadcastData {
         return "\(match.half / 2 + 1)회 \(home ? "말":"초") 준비 · " + (match.half >= 22 ? "무사 2루 · ":"") + club + " \(order % 9 + 1)번"
     }
     static func inningMark(_ match: CareerMatch, home: Bool, inning: Int) -> String {
+        if match.completed, let ended = match.weather?.endedHalf, (inning-1)*2 >= ended { return "" }
         if match.completed, let ended = match.mercyRule?.endedHalf, (inning - 1) * 2 >= ended { return "" }
         guard (1...match.displayedInnings).contains(inning), let scores = match.inningScores else { return match.extraInnings == nil ? "—" : "?" }
         if match.extraInnings != nil || match.mercyRule != nil {

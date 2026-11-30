@@ -31,6 +31,7 @@ struct MatchPitchState: Codable, Equatable {
     var maximumHalf: Int { extraInningsVersion == 1 ? 24 : 18 }
     func expectedCompletion(endedHalf: Bool = false) -> Bool {
         MatchExtraInnings.finished(half: half, home: home, away: away, maximum: maximumHalf, endedHalf: endedHalf)
+            || weather?.endedHalf == half
             || mercyRuleVersion == 1 && (endedHalf || mercyEndedHalf == half) && MatchMercyRule.qualifies(half: half, home: home, away: away)
     }
     var ids: [String?] { runners.map { $0?.id } }

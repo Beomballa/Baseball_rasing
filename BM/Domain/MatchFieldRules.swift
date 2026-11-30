@@ -875,6 +875,13 @@ extension CareerMatch {
         try validateExtraInnings()
         try validateMercyRule()
         try weather?.validate()
+        if let ended = weather?.endedHalf {
+            guard completed, half == ended, outs == 0, balls == 0, strikes == 0, bases == [false,false,false],
+                  officialReview?.pending == nil, weather?.observedHalf == ended-1,
+                  pitchLog?.pitches.last?.home == false,
+                  homeScore != awayScore || ended >= 18,
+                  weather?.stops.last?.pitchCount == pitchLog?.pitches.count else { throw MatchError.invalidRecord }
+        }
         if let pending = weather?.pending {
             guard !completed, pending.half == half, pending.pitchCount == pitchLog?.pitches.count else { throw MatchError.invalidRecord }
         }

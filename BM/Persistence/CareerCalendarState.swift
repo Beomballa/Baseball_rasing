@@ -214,7 +214,7 @@ typealias CareerCalendarState = CareerSchemaV2.CalendarState
         let today=try GameDate(player.gameDate),origin=try GameDate(state.originDate)
         let plan=try state.competition(for:player,year:year),fixtures=plan.fixtures
         let byID=Dictionary(uniqueKeysWithValues:fixtures.map {($0.id,$0)})
-        var official:[LeagueOfficialResult]=[],pending:Set<String>=[]
+        var official:[LeagueOfficialResult]=[],pending:Set<String>=[],deferred:Set<String>=[]
         var seen:Set<String>=[],matches:[ValidatedMatch]=[]
         for record in records where record.playerID == player.id {
             guard try GameDate(record.gameDate).year == year else {continue}
@@ -233,10 +233,19 @@ typealias CareerCalendarState = CareerSchemaV2.CalendarState
             }
             if record.completed {
                 official.append(LeagueOfficialResult(fixtureID:fixture.id,homeScore:match.homeScore,awayScore:match.awayScore))
-            } else {pending.insert(fixture.id)}
+            } else {
+                pending.insert(fixture.id)
+                if match.continuation != nil { deferred.insert(fixture.id) }
+            }
         }
         let automatic=try state.modelContext.map {try AutomaticLeagueStore.scores(player:player,state:state,year:year,in:$0)} ?? []
-        let league=try AnnualLeague.make(playerID:player.id,schoolIDs:plan.teamIDs,origin:origin,startAge:player.startAge,today:today,year:year,official:official,pending:pending,competitionFixtures:fixtures,automatic:automatic)
+        if let context = state.modelContext {
+            for row in try AutomaticLeagueStore.records(playerID:player.id,year:year,includePending:true,in:context)
+                where row.rulesVersion == "native-league-weather-v2" {
+                if !(try row.snapshot()).completed { pending.insert(row.fixtureID); deferred.insert(row.fixtureID) }
+            }
+        }
+        let league=try AnnualLeague.make(playerID:player.id,schoolIDs:plan.teamIDs,origin:origin,startAge:player.startAge,today:today,year:year,official:official,pending:pending,competitionFixtures:fixtures,automatic:automatic,deferred:deferred)
         // Reuse is confined to this read, after every league validation has succeeded.
         return ValidatedSnapshot(league:league,matches:matches,teamID:plan.teamID)
     }
@@ -513,15 +522,15 @@ enum CareerSchemaV14:VersionedSchema {
         var payload:Data
         init(playerID:UUID,fixture:SeasonFixture,competition:String,match:CareerMatch) throws {
             key=Self.key(playerID,fixture.id);self.playerID=playerID;fixtureID=fixture.id;gameDate=fixture.date.description
-            self.competition=competition;rulesVersion="native-league-player-records-v1";payload=try JSONEncoder().encode(match)
+            self.competition=competition;rulesVersion=match.completed ? "native-league-player-records-v1":"native-league-weather-v2";payload=try JSONEncoder().encode(match)
             _ = try snapshot()
         }
         static func key(_ playerID:UUID,_ fixtureID:String) -> String {"league/"+CareerMatchRecord.key(playerID,fixtureID)}
         func snapshot() throws -> CareerMatch {
             let match=try JSONDecoder().decode(CareerMatch.self,from:payload)
-            guard rulesVersion == "native-league-player-records-v1",key == Self.key(playerID,fixtureID),
-                  match.completed,match.role == "league",!match.appearance,match.isHome,
-                  match.shouldFinish,
+            guard ["native-league-player-records-v1","native-league-weather-v2"].contains(rulesVersion),key == Self.key(playerID,fixtureID),
+                  match.completed || rulesVersion == "native-league-weather-v2" && match.weather?.needsCarry == true && match.continuation != nil,
+                  match.role == "league",!match.appearance,match.isHome,match.completed == match.shouldFinish,
                   match.line == MatchLine(),match.fatigueCost == 0,match.abilityExperience == nil,match.positionExperience == nil,
                   match.abilityStats == nil,match.fieldStats == nil,match.preparation == nil,match.scoutingPerformance == nil,
                   match.controlVersion == 2,match.trainingEffectsVersion == nil,
@@ -530,7 +539,18 @@ enum CareerSchemaV14:VersionedSchema {
                   records.careerID == playerID,records.fixtureID == fixtureID,
                   records.year == (try GameDate(gameDate)).year,roster.year == records.year,
                   fixtureID == gameDate+"-"+roster.home.teamID+"-"+roster.away.teamID,
-                  match.fieldPlays?.isEmpty == true,match.homeRuns == nil else {throw LeagueError.invalidRecord}
+                  !match.completed || match.fieldPlays?.isEmpty == true && match.homeRuns == nil else {throw LeagueError.invalidRecord}
+            try match.continuation?.validate(match:match,original:gameDate)
+            if let weather = match.weather {
+                guard weather.fixtureID == fixtureID, weather.date == gameDate, weather.homeID == roster.home.teamID,
+                      MatchWeatherVenues.isOutdoor(weather.homeID), MatchExtraInnings.competitions.contains(competition) else { throw LeagueError.invalidRecord }
+            }
+            if !match.completed {
+                guard match.continuationVersion == 1,
+                      match.continuation?.phase == .held || match.continuation?.phase == .scheduled else { throw LeagueError.invalidRecord }
+                try match.eligibility?.validate(match:match,fixture:fixtureID,date:gameDate)
+                try match.validatePitchEvents(); try match.validateResumeCandidates()
+            }
             try match.npcReadiness?.validate(match:match,date:gameDate)
             try attack.validate(roster:roster);try match.validatePitching();try match.validateDetailedField();try records.validate(match:match);try match.pitchLog?.validate(match:match);try match.validateRunning()
             return match
@@ -540,14 +560,18 @@ enum CareerSchemaV14:VersionedSchema {
 typealias CareerLeagueGameRecord=CareerSchemaV14.LeagueGameRecord
 
 @MainActor enum AutomaticLeagueStore {
-    static func records(playerID:UUID,year:Int?=nil,in context:ModelContext) throws -> [CareerLeagueGameRecord] {
+    static func records(playerID:UUID,year:Int?=nil,includePending:Bool=false,in context:ModelContext) throws -> [CareerLeagueGameRecord] {
         guard context.container.schema.entities.contains(where:{$0.name == "LeagueGameRecord"}) else {return []}
         let first=year.map {String(format:"%04d-01-01",$0)} ?? "0001-01-01",last=year.map {String(format:"%04d-12-31",$0)} ?? "9999-12-31"
         let rows=try context.fetch(FetchDescriptor<CareerLeagueGameRecord>(predicate:#Predicate {$0.playerID == playerID && $0.gameDate >= first && $0.gameDate <= last}))
         guard Set(rows.map(\.key)).count == rows.count else {throw LeagueError.invalidRecord}
-        return rows
+        if includePending { return rows }
+        return try rows.filter {
+            if $0.rulesVersion != "native-league-weather-v2" { return true }
+            return try $0.snapshot().completed
+        }
     }
-    static func simulate(playerID:UUID,fixture:SeasonFixture,competition:String,readiness:MatchNPCReadiness?=nil) throws -> CareerMatch {
+    static func simulate(playerID:UUID,fixture:SeasonFixture,competition:String,readiness:MatchNPCReadiness?=nil,weather:MatchWeather?=nil) throws -> CareerMatch {
         let seed=("native-league-player-records-v1/"+playerID.uuidString+"/"+competition+"/"+fixture.id).utf8.reduce(UInt64(14695981039346656037)){($0 ^ UInt64($1)) &* 1099511628211}
         var match=CareerMatch(random:seed,isHome:true,role:"league",appearance:false,contact:60,power:60,discipline:60,mastery:[:])
         match.competition=competition == "highschool" ? nil:competition
@@ -568,12 +592,16 @@ typealias CareerLeagueGameRecord=CareerSchemaV14.LeagueGameRecord
         match.enableExtraInnings()
         match.enableMercyRule(competition: competition)
         match.enableWeather(fixture: fixture)
+        if let weather { match.weather = weather }
+        if match.weather?.version == 2 {
+            match.continuationVersion = 1
+            match.eligibility = MatchEligibilityJournal.make(match:match,fixtureID:fixture.id,date:fixture.date.description)
+        }
         try match.advance(.automatic)
         try match.validatePitching();try match.validateDetailedField();try match.playerRecords?.validate(match:match);try match.pitchLog?.validate(match:match)
         // Automatic games retain their result/rosters/counters, not unused replay geometry.
         try match.validatePitchEvents();try match.validateRunning()
-        match.fieldPlays=[];match.homeRuns=nil;match.pitchEvents=nil
-        match.playerRecords?.plateTrace=nil;match.officialReview=nil
+        if match.completed { discardReplay(&match) }
         return match
     }
     // Stages only today's other-team games; the caller commits these with the date transition in one save.
@@ -581,7 +609,8 @@ typealias CareerLeagueGameRecord=CareerSchemaV14.LeagueGameRecord
         guard context.container.schema.entities.contains(where:{$0.name == "LeagueGameRecord"}) else {return}
         guard player.id == state.playerID,date.description == player.gameDate,date >= (try GameDate(state.originDate)) else {throw CalendarError.staleState}
         let plan=try state.competition(for:player,year:date.year),level=plan.membership?.level ?? "highschool"
-        let existing=try records(playerID:player.id,year:date.year,in:context)
+        try continueWeatherGames(player:player,state:state,date:date,in:context)
+        let existing=try records(playerID:player.id,year:date.year,includePending:true,in:context)
         for fixture in plan.fixtures where fixture.date == date && !fixture.includes(plan.teamID) {
             if let row=existing.first(where:{$0.fixtureID == fixture.id}) {
                 let saved=try row.snapshot()
@@ -590,9 +619,12 @@ typealias CareerLeagueGameRecord=CareerSchemaV14.LeagueGameRecord
             }
             let roster=MatchNPCFielders.make(year:date.year,competition:level,homeID:fixture.homeID,awayID:fixture.awayID)
             let readiness=try NPCSelectionStore.readiness(playerID:player.id,attack:MatchNPCAttack.makeComplete(roster:roster),date:date,in:context)
-            let match=try simulate(playerID:player.id,fixture:fixture,competition:level,readiness:readiness)
-            context.insert(try CareerLeagueGameRecord(playerID:player.id,fixture:fixture,competition:level,match:match))
+            var match=try simulate(playerID:player.id,fixture:fixture,competition:level,readiness:readiness)
+            if !match.completed { _ = try match.holdWeather(fixture:fixture,date:date.description,fatigue:0) }
+            let row=try CareerLeagueGameRecord(playerID:player.id,fixture:fixture,competition:level,match:match)
+            context.insert(row)
         }
+        try scheduleWeatherGames(player:player,state:state,date:date,in:context)
     }
     static func scores(player:CareerPlayer,state:CareerCalendarState,year:Int,in context:ModelContext) throws -> [LeagueOfficialResult] {
         let plan=try state.competition(for:player,year:year),today=try GameDate(player.gameDate),level=plan.membership?.level ?? "highschool"

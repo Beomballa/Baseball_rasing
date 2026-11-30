@@ -4522,3 +4522,44 @@ extension CareerFlowTests {
         XCTAssertTrue(Scenario.element(app,"gameResultSaved").waitForExistence(timeout:20))
     }
 }
+
+@MainActor extension CareerFlowTests {
+    func testWeatherCarryBatterOrdinaryRosterNoticeAndReopen() throws {try verifyWeatherTerminal(1,ending:false)}
+    func testWeatherCarryPitcherOrdinaryRosterNoticeAndReopen() throws {try verifyWeatherTerminal(2,ending:false)}
+    func testWeatherEndingBatterOrdinaryResultAndReopen() throws {try verifyWeatherTerminal(1,ending:true)}
+    func testWeatherEndingPitcherOrdinaryResultAndReopen() throws {try verifyWeatherTerminal(2,ending:true)}
+    private func verifyWeatherTerminal(_ index:Int,ending:Bool) throws {
+        continueAfterFailure=false
+        typealias S=V161CareerIntegrationScenario
+        let app=XCUIApplication(bundleIdentifier:S.bundleID);defer {app.terminate()}
+        let session=String(format:ending ? "B280B280-2026-4130-8000-%012d":"B279B279-2026-4130-8000-%012d",index)
+        app.launchArguments=S.gameArguments(session:session,pitcher:index == 2)+["-qa-full-career-root"]
+        app.launch();S.waitHome(app);S.openGame(app)
+        if ending {
+            if app.buttons["weatherContinueTeam"].exists {S.tap(app,"weatherContinueTeam")} else {
+                S.tap(app,"gameAutomatic");S.tap(app,"진행하고 결과 저장")
+            }
+            XCTAssertTrue(S.element(app,"gameResultSaved").waitForExistence(timeout:45))
+            XCTAssertTrue(S.element(app,"gameEndRule").label.contains("기상 종료"))
+            S.capture(app,name:"P14 기상 종료 \(index) · 확정 결과",test:self)
+        } else {
+            XCTAssertTrue(S.element(app,"weatherNotice").waitForExistence(timeout:20))
+            S.capture(app,name:"P14 기상 이월 \(index) · 중단 공지",test:self)
+            S.tap(app,"weatherNoticeConfirm")
+            XCTAssertTrue(S.element(app,"weatherCarryStatus").waitForExistence(timeout:15))
+            XCTAssertFalse(app.buttons["gameAutomatic"].isEnabled)
+            S.tap(app,"weatherCarryRoster")
+            XCTAssertTrue(S.element(app,"resumeRosterSheet").waitForExistence(timeout:15))
+            S.capture(app,name:"P14 기상 이월 \(index) · 명단과 예정일",test:self)
+            S.tap(app,"closeResumeRoster")
+        }
+        app.terminate();app.launch();S.waitHome(app);S.openGame(app,completed:ending)
+        if ending {
+            XCTAssertTrue(S.element(app,"gameEndRule").label.contains("기상 종료"))
+            XCTAssertTrue(S.element(app,"gameResultSaved").exists)
+        } else {
+            XCTAssertFalse(S.element(app,"weatherNotice").exists)
+            XCTAssertTrue(S.element(app,"weatherCarryStatus").exists)
+        }
+    }
+}

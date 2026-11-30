@@ -31,7 +31,7 @@ extension CareerMatch {
     var shouldFinish: Bool {
         let index = half / 2
         let ended = half.isMultiple(of: 2) && (inningScores.map { !$0.away.indices.contains(index) || $0.away[index] == nil } ?? true)
-        return mercyRule?.endedHalf == half || MatchExtraInnings.finished(half: half, home: homeScore, away: awayScore, maximum: maximumHalf, endedHalf: ended)
+        return weather?.endedHalf == half || mercyRule?.endedHalf == half || MatchExtraInnings.finished(half: half, home: homeScore, away: awayScore, maximum: maximumHalf, endedHalf: ended)
     }
     var displayedInnings: Int { max(9, min(maximumHalf / 2, half / 2 + (completed && half.isMultiple(of: 2) ? 0 : 1))) }
 

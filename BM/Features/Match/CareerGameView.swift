@@ -362,7 +362,8 @@ struct CareerGameView: View {
     }
     private var weatherTimerKey: String? {
         guard let key = weatherEntryKey, !weatherReadsOpen, !weatherSaving, fieldAssetsReady,
-              displaySnapshot.match?.weather?.pending?.noticeSeen == true, !reduced, !runningVoiceOver else { return nil }
+              displaySnapshot.match?.weather?.pending?.noticeSeen == true,
+              displaySnapshot.match?.weatherSameDayEligible == true, !reduced, !runningVoiceOver else { return nil }
         return key
     }
     private func prepareWeatherPresentation() {
@@ -680,6 +681,8 @@ struct CareerGameView: View {
                     ? "\(match.inningLabel) · 첫 투구 대기" : "\(match.inningLabel) · 내 타석 대기"
             case .benchWindow:
                 automaticBoundary = "교체 요청 기회 · 다음 공 대기"
+            case .weatherSuspended:
+                automaticBoundary = "기상 중단 · 재개 명단 확인"
             case .pitcherReplaced, .gameCompleted:
                 automaticBoundary = nil
             }
@@ -693,7 +696,7 @@ struct CareerGameView: View {
         if !fieldAssetsReady {
             Text("경기장 준비 중…").font(.caption).accessibilityIdentifier("gameFieldAssetsPreparing")
         }
-        if let stop = match.weather?.pending {
+        if let stop = match.weather?.pending, match.weather?.needsCarry != true {
             MatchWeatherResumeControls(ready: weatherWait.remaining <= 0 || reduced || runningVoiceOver,
                 nextPitch: stop.nextPitch, saving: weatherSaving || !fieldAssetsReady, acknowledged: stop.noticeSeen,
                 notice: { weatherNoticeEvent = stop; weatherNotice = true },
@@ -711,6 +714,12 @@ struct CareerGameView: View {
         } else if let continuation = match.continuation, !match.continuationInputAllowed {
             Text(continuation.phase == .held ? "경기 보류 저장 완료" : match.ownBenchExit != nil ? "교체 완료 · 남은 경기 자동 진행 준비" : "당일 준비 확인 후 경기 재개")
                 .font(.subheadline.bold()).foregroundStyle(GameTheme.gold)
+            if match.weather?.needsCarry == true {
+                Text(continuation.resumeDate.map { "재개 예정 · " + $0 } ?? "적격자 확인 후 공통 빈 날 배정")
+                    .font(.subheadline).accessibilityIdentifier("weatherCarryStatus")
+                Button("재개 명단 확인") { showingResumeRoster = true }
+                    .buttonStyle(MatchPixelButtonStyle(primary:true)).accessibilityIdentifier("weatherCarryRoster")
+            }
             if continuation.phase == .scheduled {
                 Button("경기 재개") {
                     guard let record else { return }
@@ -720,7 +729,7 @@ struct CareerGameView: View {
                         _ = try displaySnapshot.refresh(record)
                     } catch { self.error = error.localizedDescription }
                 }.buttonStyle(MatchPixelButtonStyle(primary: true))
-                    .disabled((match.requiresResumePreparation && !calendar.hasAction(on: player.gameDate)) || committing || presenting)
+                    .disabled(continuation.resumeDate != player.gameDate || (match.requiresResumePreparation && !calendar.hasAction(on: player.gameDate)) || committing || presenting)
                     .accessibilityIdentifier("resumeDeferredGame")
             }
         } else if let exit=match.ownBenchExit {
@@ -1736,7 +1745,9 @@ struct CareerGameView: View {
                     Text("지난 중단 안내 · \(event.nextPitch-1)구 이후 중단, 같은 타석에서 재개했습니다.")
                 } else {
                     MatchWeatherSituation(match: match)
-                    Text("다음 \(event.nextPitch)구 · 같은 타석에서 이어갑니다. 확인은 안내만 닫습니다.")
+                    Text(event.disposition == .carry
+                        ? "원 경기일에는 재개할 수 없어 같은 경기를 이월합니다. 재개 명단과 예정일을 확인해 주세요. 확인은 안내만 닫습니다."
+                        : "다음 \(event.nextPitch)구 · 같은 타석에서 이어갑니다. 확인은 안내만 닫습니다.")
                 }
             }
         }

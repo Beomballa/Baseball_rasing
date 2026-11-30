@@ -167,6 +167,7 @@ struct CalendarScoutNotice: Identifiable {
                 _ = try ClubSelectionStore.capture(player:player,calendar:state,in:context)
             }
             CareerSeasonAwardStore.freezeIfDue(player: player, state: state, closingDate: today, in: context)
+            try AutomaticLeagueStore.freezeWeatherSeasons(player:player,state:state,in:context)
             try save(context)
         } catch { context.rollback(); throw error }
     }

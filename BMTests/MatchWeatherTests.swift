@@ -26,7 +26,7 @@ import UIKit
     func testFrozenPlanBalancedDistributionSnowDatesAndNoGameplayRNG() throws {
         var buckets = [0,0,0,0], unavailable = 0, snow = 0
         for i in 0..<10000 {
-            let f = SeasonFixture(number: i+1, date: try GameDate("2026-04-07"), homeID: "kbo-1", awayID: "sample-\(i)")
+            let f = SeasonFixture(number: i+1, date: try GameDate("2026-01-07"), homeID: "kbo-1", awayID: "sample-\(i)")
             let plan = MatchWeather.make(fixture: f)
             XCTAssertEqual(plan, MatchWeather.make(fixture: f)); try plan.validate()
             buckets[plan.kind == nil ? 0 : plan.windows.isEmpty ? 1 : plan.windows.count+1] += 1
@@ -40,10 +40,10 @@ import UIKit
         }
     }
     func testNaturalActivationGateAndLegacyIndoorOtherLevels() throws {
-        XCTAssertFalse(MatchWeather.naturalEventsEnabled)
+        XCTAssertTrue(MatchWeather.naturalEventsEnabled)
         let f = SeasonFixture(number: 1, date: try GameDate("2026-04-07"), homeID: "pro-comets", awayID: "pro-tides")
         var m = fresh(); let random = m.random
-        m.enableWeather(fixture: f); XCTAssertNil(m.weather)
+        m.enableWeather(fixture: f, enabled: false); XCTAssertNil(m.weather)
         m.enableWeather(fixture: f, enabled: true); XCTAssertNotNil(m.weather); XCTAssertEqual(m.random, random)
         var old = fresh(); old.half = 1; old.enableWeather(fixture: f, enabled: true); XCTAssertNil(old.weather)
         var school = fresh(); school.competition = nil; school.enableWeather(fixture: f, enabled: true); XCTAssertNil(school.weather)
@@ -214,6 +214,235 @@ import UIKit
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("live-career-"+session+".store")
             for suffix in ["","-wal","-shm"] { try? FileManager.default.removeItem(atPath: url.path+suffix) }
             _ = try fixture(role,url:url,kind:role == .batter ? .rain : .snow)
+        }
+    }
+}
+
+@MainActor final class MatchWeatherTerminationTests: XCTestCase {
+    enum Failure: Error { case save }
+    func secondWindow(_ half: Int) throws -> CareerMatch {
+        var m = MatchExtraInningsTests().fresh()
+        m.continuationVersion = 1
+        m.weather = MatchWeather(version:2,fixtureID:m.playerRecords!.fixtureID,date:"2026-04-07",homeID:"kbo-1",
+            kind:.rain,onsetHalf:2,windows:[.init(half:2,pitch:1),.init(half:half,pitch:1)],unavailableOnLast:true)
+        MatchWeatherTests().runToStop(&m)
+        try m.acknowledgeWeather(id:0);try m.resumeWeather(id:0)
+        MatchExtraInningsTests().reach(4,in:&m)
+        while m.awayScore < m.homeScore { MatchExtraInningsTests().plate("홈런",in:&m) }
+        MatchExtraInningsTests().reach(5,in:&m)
+        while m.homeScore < m.awayScore { MatchExtraInningsTests().plate("홈런",in:&m) }
+        MatchExtraInningsTests().reach(half,in:&m)
+        return m
+    }
+    func testWeatherClosesOnlyCompletedBothTeamAttacksAndKeepsFutureInningsBlank() throws {
+        for half in [13,15] {
+            var m = try secondWindow(half)
+            MatchExtraInningsTests().plate("홈런",in:&m)
+            for _ in 0..<2 {MatchExtraInningsTests().plate(in:&m)}
+            let before = m.pitchLog!.pitches.count
+            MatchExtraInningsTests().plate(in:&m)
+            m.observeWeather(previousHalf:half,previousPitches:before)
+            XCTAssertTrue(m.completed);XCTAssertEqual(m.weather?.endedHalf,half+1)
+            XCTAssertNil(m.weather?.pending);XCTAssertEqual(m.inningScores?.away[(half+1)/2],nil)
+            try MatchExtraInningsTests().validate(m)
+        }
+    }
+    func testNineCompleteTieEndsBeforeTenButMidInningAndEightTieCarry() throws {
+        for half in [15,17] {
+            var m = try secondWindow(half)
+            for _ in 0..<2 {MatchExtraInningsTests().plate(in:&m)}
+            let before=m.pitchLog!.pitches.count
+            MatchExtraInningsTests().plate(in:&m);m.observeWeather(previousHalf:half,previousPitches:before)
+            XCTAssertEqual(m.completed,half == 17)
+            XCTAssertEqual(m.weather?.needsCarry,half == 15)
+            if half == 17 { XCTAssertEqual(m.displayedInnings,9);XCTAssertEqual(m.inningScores?.away.count,9) }
+            try MatchExtraInningsTests().validate(m)
+        }
+        var m = try secondWindow(13)
+        MatchExtraInningsTests().plate("홈런",in:&m)
+        let before=m.pitchLog!.pitches.count
+        MatchExtraInningsTests().plate(in:&m);m.observeWeather(previousHalf:13,previousPitches:before)
+        XCTAssertFalse(m.completed);XCTAssertTrue(m.weather!.needsCarry)
+        let count=m.pitchLog!.pitches.count,random=m.random
+        try m.advance(.automatic)
+        XCTAssertEqual(m.pitchLog!.pitches.count,count);XCTAssertEqual(m.random,random)
+    }
+    func testNormalWalkoffWinsBeforeWeatherAndV1DoesNotAcquireTerminalRules() throws {
+        var m = try secondWindow(17)
+        let before=m.pitchLog!.pitches.count
+        MatchExtraInningsTests().plate("홈런",in:&m);m.observeWeather(previousHalf:17,previousPitches:before)
+        XCTAssertTrue(m.completed);XCTAssertNil(m.weather?.endedHalf);XCTAssertEqual(m.weather?.stops.count,1)
+        var old = try secondWindow(13);old.weather?.version=1
+        let data=try JSONEncoder().encode(old);XCTAssertEqual(try JSONDecoder().decode(CareerMatch.self,from:data),old)
+    }
+    func testWinterSnowOnlyAndRainRemainsPossibleEveryMonth() throws {
+        for month in 1...12 {
+            var rain=0,snow=0
+            for i in 0..<500 {
+                let f=SeasonFixture(number:i+1,date:try GameDate(String(format:"2026-%02d-07",month)),homeID:"kbo-1",awayID:"winter-\(i)")
+                let p=MatchWeather.make(fixture:f)
+                rain += p.kind == .rain ? 1:0;snow += p.kind == .snow ? 1:0
+                XCTAssertEqual(p,MatchWeather.make(fixture:f))
+            }
+            XCTAssertGreaterThan(rain,0)
+            if [11,12,1,2,3].contains(month) {XCTAssertGreaterThan(snow,0)} else {XCTAssertEqual(snow,0)}
+        }
+    }
+    func carryFixture(_ role: PlayerRole, url: URL? = nil) throws -> (ModelContainer,CareerPlayer,CareerCalendarState,CareerMatchRecord) {
+        let (store,p,s,r)=try MatchWeatherTests().fixture(role,url:url)
+        var m=try r.snapshot();m.weather?.version=2;m.weather?.unavailableOnLast=true
+        m.weather?.stops[0].disposition = .carry
+        r.payload=try JSONEncoder().encode(m);try store.mainContext.save()
+        return (store,p,s,r)
+    }
+    func testPersonalCarryRollbackScheduleRecoveryReopenAndRewardOnce() throws {
+        let dir=FileManager.default.temporaryDirectory.appendingPathComponent("terminal-"+UUID().uuidString)
+        try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
+        defer {try? FileManager.default.removeItem(at:dir)}
+        let url=dir.appendingPathComponent("career.store");var saved=Data();var resume=""
+        try autoreleasepool {
+            let (store,p,s,r)=try carryFixture(.pitcher,url:url),c=store.mainContext
+            let old=r.payload,fatigue=p.fatigue,revision=r.revision
+            XCTAssertThrowsError(try CareerMatchStore.advance(player:p,state:s,record:r,revision:revision,input:.automatic,in:c,save:{_ in throw Failure.save}))
+            XCTAssertEqual(r.payload,old);XCTAssertEqual(p.fatigue,fatigue)
+            try CareerMatchStore.advance(player:p,state:s,record:r,revision:r.revision,input:.automatic,in:c)
+            let m=try r.snapshot();XCTAssertFalse(r.completed);XCTAssertEqual(m.continuation?.phase,.scheduled)
+            resume=try XCTUnwrap(m.continuation?.resumeDate);saved=r.payload
+            XCTAssertTrue(try CareerMatchStore.daySettled(r,on:p.gameDate))
+            XCTAssertEqual(m.weather?.pending?.disposition,.carry)
+        }
+        try autoreleasepool {
+            let store=try CareerStore.makeContainer(url:url),c=store.mainContext
+            let p=try XCTUnwrap(c.fetch(FetchDescriptor<CareerPlayer>()).first)
+            let s=try XCTUnwrap(c.fetch(FetchDescriptor<CareerCalendarState>()).first)
+            let r=try XCTUnwrap(c.fetch(FetchDescriptor<CareerMatchRecord>()).first {!$0.completed})
+            XCTAssertEqual(r.payload,saved)
+            while p.gameDate < resume {try CalendarProgression.advanceDay(player:p,state:s,revision:s.revision,automaticRest:true,in:c)}
+            _ = try CareerMatchStore.recheckResumeEligibility(player:p,state:s,record:r,revision:r.revision,in:c)
+            XCTAssertThrowsError(try CareerMatchStore.resume(player:p,state:s,record:r,revision:r.revision,in:c))
+            try CalendarProgression.rest(player:p,state:s,revision:s.revision,in:c)
+            let before=try r.snapshot(),cost=p.fatigue
+            XCTAssertThrowsError(try CareerMatchStore.resume(player:p,state:s,record:r,revision:r.revision,in:c,save:{_ in throw Failure.save}))
+            XCTAssertEqual(try r.snapshot(),before);XCTAssertEqual(p.fatigue,cost)
+            try CareerMatchStore.resume(player:p,state:s,record:r,revision:r.revision,in:c)
+            XCTAssertEqual(try r.snapshot().pitchLog,before.pitchLog);XCTAssertEqual(try r.snapshot().random,before.random)
+            XCTAssertNil(try r.snapshot().weather?.pending)
+            try CareerMatchStore.advance(player:p,state:s,record:r,revision:r.revision,input:.automatic,in:c)
+            XCTAssertTrue(r.completed)
+            let result=r.payload,fatigue=p.fatigue,contact=p.contact
+            XCTAssertThrowsError(try CareerMatchStore.advance(player:p,state:s,record:r,revision:r.revision,input:.automatic,in:c))
+            XCTAssertEqual(r.payload,result);XCTAssertEqual(p.fatigue,fatigue);XCTAssertEqual(p.contact,contact)
+        }
+    }
+}
+
+@MainActor extension MatchWeatherTerminationTests {
+    func testAutomaticCarryIsPendingWithoutInventedScoreAndDaySaveRollsBack() throws {
+        let (store,p,s,r)=try MatchWeatherTests().fixture(.batter),c=store.mainContext
+        var own=try r.snapshot();own.weather=nil;r.payload=try JSONEncoder().encode(own);try c.save()
+        try CareerMatchStore.advance(player:p,state:s,record:r,revision:r.revision,input:.automatic,in:c)
+        let date=try GameDate(p.gameDate),plan=try s.competition(for:p,year:date.year)
+        let fixture=try XCTUnwrap(plan.fixtures.first {$0.date == date && !$0.includes(plan.teamID) && MatchWeatherVenues.isOutdoor($0.homeID)})
+        let weather=MatchWeather(version:2,fixtureID:fixture.id,date:fixture.date.description,homeID:fixture.homeID,
+            kind:.rain,onsetHalf:2,windows:[.init(half:2,pitch:1)],unavailableOnLast:true)
+        var m=try AutomaticLeagueStore.simulate(playerID:p.id,fixture:fixture,competition:plan.membership!.level,weather:weather)
+        XCTAssertFalse(m.completed);XCTAssertTrue(m.weather!.needsCarry)
+        _ = try m.holdWeather(fixture:fixture,date:p.gameDate,fatigue:0)
+        let row=try CareerLeagueGameRecord(playerID:p.id,fixture:fixture,competition:plan.membership!.level,match:m)
+        c.insert(row);try AutomaticLeagueStore.scheduleWeatherGames(player:p,state:s,date:date,in:c);try c.save()
+        let scheduled=try row.snapshot(),resume=try XCTUnwrap(scheduled.continuation?.resumeDate)
+        XCTAssertFalse(try AutomaticLeagueStore.records(playerID:p.id,in:c).contains {$0.key == row.key})
+        while p.gameDate < resume {try CalendarProgression.advanceDay(player:p,state:s,revision:s.revision,automaticRest:true,in:c)}
+        let league=try AnnualLeagueStore.load(player:p,state:s,year:date.year,in:c)
+        XCTAssertTrue(league.pendingIDs.contains(fixture.id));XCTAssertFalse(league.results.contains {$0.fixture.id == fixture.id})
+        let old=row.payload,oldDate=p.gameDate,fatigue=p.fatigue,revision=s.revision,contact=p.contact
+        XCTAssertThrowsError(try CalendarProgression.advanceDay(player:p,state:s,revision:revision,automaticRest:true,in:c,save:{_ in throw Failure.save}))
+        XCTAssertEqual(row.payload,old);XCTAssertEqual(p.gameDate,oldDate);XCTAssertEqual(p.fatigue,fatigue);XCTAssertEqual(s.revision,revision)
+        try CalendarProgression.advanceDay(player:p,state:s,revision:s.revision,automaticRest:true,in:c)
+        XCTAssertTrue(try row.snapshot().completed);XCTAssertEqual(row.gameDate,date.description);XCTAssertEqual(row.fixtureID,fixture.id)
+        XCTAssertEqual(p.contact,contact)
+        let finished=try AnnualLeagueStore.load(player:p,state:s,year:date.year,in:c)
+        XCTAssertFalse(finished.pendingIDs.contains(fixture.id));XCTAssertEqual(finished.results.filter {$0.fixture.id == fixture.id}.count,1)
+        XCTAssertEqual(try AutomaticLeagueStore.records(playerID:p.id,in:c).filter {$0.key == row.key}.count,1)
+    }
+    func testSavedVersionOneSnowRemainsReadableWithoutChangingNewSeasonRules() throws {
+        var old=MatchWeather(fixtureID:"old",date:"2026-06-01",homeID:"kbo-1",kind:.snow,windows:[])
+        try old.validate()
+        old.version=2;XCTAssertThrowsError(try old.validate())
+    }
+}
+
+@MainActor extension MatchWeatherTerminationTests {
+    func endingFixture(_ role: PlayerRole, url: URL) throws {
+        let (store,p,s,r)=try MatchWeatherTests().fixture(role,url:url),c=store.mainContext
+        var m=try r.snapshot(),first=m.weather!.stops[0]
+        first.noticeSeen=true;first.resumed=true
+        let firstWindow=m.weather!.windows[0]
+        m.weather=nil;MatchExtraInningsTests().reach(13,in:&m)
+        if m.homeScore == m.awayScore {MatchExtraInningsTests().plate("홈런",in:&m)}
+        for _ in 0..<2 {MatchExtraInningsTests().plate(in:&m)}
+        m.weather=MatchWeather(version:2,fixtureID:r.fixtureID,date:r.gameDate,homeID:m.playerRecords!.home.teamID,
+            kind:.rain,onsetHalf:firstWindow.half,windows:[firstWindow,.init(half:13,pitch:1)],unavailableOnLast:true,stops:[first])
+        var selected: UInt64?
+        for seed in UInt64(1)...200 {
+            var probe=m;probe.random=seed
+            if probe.canContinueWeatherCPU {try probe.continueWeatherCPU()} else {try probe.advance(.automatic)}
+            if probe.weather?.endedHalf == 14 {selected=seed;break}
+        }
+        m.random=try XCTUnwrap(selected);m.finalizeAbilityExperience()
+        r.payload=try JSONEncoder().encode(m);r.revision += 1;try c.save();_ = try r.snapshot()
+        XCTAssertFalse(r.completed);XCTAssertTrue(s.hasAction(on:p.gameDate))
+    }
+    func testPrepareWeatherTerminalOrdinaryFixtures() throws {
+        for (i,role) in PlayerRole.allCases.enumerated() {
+            for ending in [false,true] {
+                let session=String(format:ending ? "B280B280-2026-4130-8000-%012d":"B279B279-2026-4130-8000-%012d",i+1)
+                let url=FileManager.default.temporaryDirectory.appendingPathComponent("live-career-"+session+".store")
+                for suffix in ["","-wal","-shm"] {try? FileManager.default.removeItem(atPath:url.path+suffix)}
+                if ending {try endingFixture(role,url:url)} else {
+                    let (store,p,s,r)=try carryFixture(role,url:url)
+                    try CareerMatchStore.advance(player:p,state:s,record:r,revision:r.revision,input:.automatic,in:store.mainContext)
+                    XCTAssertNotNil(try r.snapshot().continuation?.resumeDate)
+                }
+            }
+        }
+    }
+}
+
+@MainActor extension MatchWeatherTerminationTests {
+    func testAutomaticCarryResumeKeepsSameGameplayRandomStream() throws {
+        for role in PlayerRole.allCases {
+            var weather=MatchExtraInningsTests().fresh(role:role,home:true),control=weather
+            weather.weather=MatchWeather(version:2,fixtureID:weather.playerRecords!.fixtureID,date:"2026-04-07",homeID:"kbo-1",kind:.rain,
+                onsetHalf:2,windows:[.init(half:2,pitch:1)],unavailableOnLast:true)
+            try weather.advance(.automatic);XCTAssertTrue(weather.weather!.needsCarry)
+            weather.resumeCarriedWeather();try weather.advance(.automatic);try control.advance(.automatic)
+            XCTAssertEqual(weather.random,control.random);XCTAssertEqual(weather.line,control.line)
+            XCTAssertEqual(weather.homeScore,control.homeScore);XCTAssertEqual(weather.awayScore,control.awayScore)
+        }
+    }
+    func testAutomaticAssignmentsProtectExistingReservationsAndOriginalDateOrder() throws {
+        let (store,p,s)=try CareerCalendarTests().p14FirstTeamFixture(.batter),c=store.mainContext
+        let day=try GameDate(p.gameDate),plan=try s.competition(for:p,year:day.year)
+        let original=try XCTUnwrap(plan.fixtures.first {$0.date == day && !$0.includes(plan.teamID) && MatchWeatherVenues.isOutdoor($0.homeID)})
+        var rows:[CareerLeagueGameRecord]=[]
+        for offset in [0,6] {
+            let f=SeasonFixture(number:offset+1,date:day.adding(days:offset),homeID:original.homeID,awayID:original.awayID)
+            let weather=MatchWeather(version:2,fixtureID:f.id,date:f.date.description,homeID:f.homeID,kind:.rain,
+                onsetHalf:2,windows:[.init(half:2,pitch:1)],unavailableOnLast:true)
+            var m=try AutomaticLeagueStore.simulate(playerID:p.id,fixture:f,competition:plan.membership!.level,weather:weather)
+            _ = try m.holdWeather(fixture:f,date:f.date.description,fatigue:0)
+            let row=try CareerLeagueGameRecord(playerID:p.id,fixture:f,competition:plan.membership!.level,match:m);c.insert(row);rows.append(row)
+        }
+        let today=day.adding(days:7)
+        try AutomaticLeagueStore.scheduleWeatherGames(player:p,state:s,date:today,in:c)
+        let first=try XCTUnwrap(rows[0].snapshot().continuation?.resumeDate),second=try XCTUnwrap(rows[1].snapshot().continuation?.resumeDate)
+        XCTAssertLessThan(first,second)
+        let payloads=rows.map(\.payload)
+        try AutomaticLeagueStore.scheduleWeatherGames(player:p,state:s,date:today,in:c)
+        XCTAssertEqual(rows.map(\.payload),payloads)
+        for date in [first,second] {
+            XCTAssertFalse(plan.fixtures.contains {$0.date.description == date && ($0.includes(original.homeID) || $0.includes(original.awayID))})
         }
     }
 }

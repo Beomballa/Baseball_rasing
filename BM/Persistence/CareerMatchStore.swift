@@ -490,6 +490,8 @@ struct CareerCommittedManualInput {
         MatchRenderMetrics.mark("career.store.snapshotReady")
         #endif
         let result = try simulate(&match)
+        let carryingWeather = match.weather?.needsCarry == true
+        let weatherCost = carryingWeather ? try match.holdWeather(fixture:fixture,date:player.gameDate,fatigue:record.fatigueBefore) : 0
         #if DEBUG
         MatchRenderMetrics.mark("career.store.simulated")
         #endif
@@ -510,7 +512,7 @@ struct CareerCommittedManualInput {
             try loadout.validate()
             if match.completionSettlement != nil || experience.after != experience.before { positionReward = (profile, loadout) }
         }
-        if prepared == nil {try validateAdvanced(match)}
+        if prepared == nil || carryingWeather {try validateAdvanced(match)}
         var abilityReward: (PlayerAbilities, MatchAbilityGrowth)?
         if match.completed, let experience = match.abilityExperience, let result = experience.result {
             guard (match.completionSettlement != nil || player.fatigue == experience.fatigue),
@@ -527,7 +529,7 @@ struct CareerCommittedManualInput {
         MatchRenderMetrics.mark("career.store.validated")
         #endif
         let payload:Data
-        if let prepared,!match.completed {payload=prepared.payload} else {payload=try JSONEncoder().encode(match)}
+        if let prepared,!match.completed,!carryingWeather {payload=prepared.payload} else {payload=try JSONEncoder().encode(match)}
         let positionPayload = try positionReward.map { try JSONEncoder().encode($0.1) }
         #if DEBUG
         MatchRenderMetrics.mark("career.store.encoded")
@@ -535,6 +537,11 @@ struct CareerCommittedManualInput {
         record.payload = payload
         if match.controlVersion == 2 { record.rulesVersion = match.continuation == nil ? "native-match-v2" : "native-continuation-v1" }
         record.revision += 1
+        if carryingWeather {
+            player.fatigue = min(100,player.fatigue + weatherCost); record.fatigueAfter = player.fatigue
+            _ = try recheckResumeEligibility(player:player,state:state,record:record,revision:record.revision,in:context,save:{_ in})
+            match = try record.snapshot()
+        }
         if match.completed {
             record.completed = true
             player.fatigue = min(100, max(0, player.fatigue + match.appliedFatigueCost - (previous.continuation?.postedCost ?? 0)))

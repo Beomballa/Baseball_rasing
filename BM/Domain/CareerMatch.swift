@@ -56,7 +56,7 @@ struct MatchInningScores: Codable, Equatable {
 /// The saved RNG and complete field state make retry/resume use the same next pitch.
 struct CareerMatch: Codable, Equatable {
     enum AutomaticSegmentStop: Equatable {
-        case nextAppearance, pitcherReplaced, gameCompleted, benchWindow
+        case nextAppearance, pitcherReplaced, gameCompleted, benchWindow, weatherSuspended
     }
 
     var random: UInt64
@@ -223,7 +223,7 @@ struct CareerMatch: Codable, Equatable {
         if input != .automatic { scoutingPerformance?.manual = true }
         if input == .automatic {
             bench?.waiting = false; bench?.waitRequested = false
-            while !completed { try automaticallyResumeWeather(); advanceAutomaticPitch() }
+            while !completed && weather?.needsCarry != true { try automaticallyResumeWeather(); advanceAutomaticPitch() }
         } else {
             settle()
             if !completed && weatherInputAllowed { step(input, pitchCode: pitchCode, control: control, direct: true); settle() }
@@ -238,10 +238,12 @@ struct CareerMatch: Codable, Equatable {
         let startingOrder = isHome ? homeOrder : awayOrder
 
         while !completed {
+            if weather?.needsCarry == true { return .weatherSuspended }
             try automaticallyResumeWeather()
             advanceAutomaticPitch()
             try automaticallyResumeWeather()
             if completed { break }
+            if weather?.needsCarry == true { return .weatherSuspended }
             if bench?.waiting == true { return .benchWindow }
             if ownPitcherChange != nil { return .pitcherReplaced }
             guard balls == 0, strikes == 0 else { continue }
