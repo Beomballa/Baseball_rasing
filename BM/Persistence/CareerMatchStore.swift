@@ -186,6 +186,13 @@ struct CareerCommittedManualInput {
     }
     static func start(player: CareerPlayer, state: CareerCalendarState, planChoice:MatchPlanChoice? = nil, in context: ModelContext,
                       save: CalendarProgression.Save = { try $0.save() }) throws -> CareerMatchRecord {
+        try ContractRegistrationStore.withEvidenceReadScope {
+            try startInScope(player:player,state:state,planChoice:planChoice,in:context,save:save)
+        }
+    }
+
+    private static func startInScope(player: CareerPlayer, state: CareerCalendarState, planChoice: MatchPlanChoice?,
+                                     in context: ModelContext, save: CalendarProgression.Save) throws -> CareerMatchRecord {
         let fixture = try today(player: player, state: state)
         if let saved = try record(player: player, fixture: fixture, in: context) {
             let match = try saved.snapshot()
@@ -462,6 +469,16 @@ struct CareerCommittedManualInput {
 
     private static func applyAdvance<Result>(player: CareerPlayer, state: CareerCalendarState, record: CareerMatchRecord,
                                              revision: Int, prepared: CareerPreparedManualInput? = nil, in context: ModelContext,
+                                             save: CalendarProgression.Save, simulate: (inout CareerMatch) throws -> Result)
+        throws -> (committed: CareerCommittedManualInput, result: Result) {
+        try ContractRegistrationStore.withEvidenceReadScope {
+            try applyAdvanceInScope(player:player,state:state,record:record,revision:revision,prepared:prepared,
+                                    in:context,save:save,simulate:simulate)
+        }
+    }
+
+    private static func applyAdvanceInScope<Result>(player: CareerPlayer, state: CareerCalendarState, record: CareerMatchRecord,
+                                             revision: Int, prepared: CareerPreparedManualInput?, in context: ModelContext,
                                              save: CalendarProgression.Save, simulate: (inout CareerMatch) throws -> Result)
         throws -> (committed: CareerCommittedManualInput, result: Result) {
         #if DEBUG

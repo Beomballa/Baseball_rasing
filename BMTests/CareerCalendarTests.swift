@@ -9742,4 +9742,31 @@ extension CareerCalendarTests {
         p.gameDate="\(year+1)-04-01";s.actionDate=nil;try c.save()
         return (store,p,s)
     }
+
+    /// 입단 이력만 준비하고, 검증 대상 시즌은 실제 달력·경기 저장 경로로 진행한다.
+    func weatherSeasonFixture(level: String, role: PlayerRole, cohort: Int, url: URL) throws -> (ModelContainer,CareerPlayer,CareerCalendarState) {
+        let result: (ModelContainer,CareerPlayer,CareerCalendarState)
+        if level == "domestic-first-team" {
+            result = try p14FirstTeamFixture(role, url: url)
+        } else {
+            result = try proCareerFixture(role, seasons: level == "mlb-first-team" ? 7 : 1,
+                                          rating: 99, legacyURL: url, legacyVersion: 15)
+            let (store,p,s) = result
+            try s.adoptProfessionalExpansion(after: GameDate(p.gameDate)); try store.mainContext.save()
+            let route: OverseasRoute = level == "npb-first-team" ? .npbFirstTeam : .mlbFirstTeam
+            let offer = try XCTUnwrap(try professionalOffers(p,s,store.mainContext).first { $0.route == route })
+            try OverseasContractStore.decide(player:p,calendar:s,offerID:offer.id,accept:true,
+                date:p.gameDate,revision:s.revision,in:store.mainContext)
+            p.gameDate = offer.effective
+        }
+        let (store,p,s) = result
+        let openingYear = level == "mlb-first-team" ? 2040 : level == "npb-first-team" ? 2034 : 2033
+        let year = max(try GameDate(p.gameDate).year, openingYear + cohort)
+        try s.adoptProfessionalExpansion(after: GameDate(String(format: "%04d-03-31", year)))
+        p.gameDate = String(format: "%04d-04-01", year); s.actionDate = nil
+        try store.mainContext.save()
+        XCTAssertEqual(try s.competition(for:p,year:year).membership?.level,level)
+        XCTAssertEqual(try s.competition(for:p,year:year).fixtures.count,level == "domestic-first-team" ? 150:225)
+        return result
+    }
 }

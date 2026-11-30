@@ -597,12 +597,12 @@ struct MatchTraceBoundary {
             event.movementBefore.map { Movement(sequence: event.sequence, ordinal: 0, before: $0, after: event.after) }
         }
         let running = (match.running?.events ?? []).map { Movement(sequence: $0.pitch, ordinal: $0.index, before: $0.movementBefore, after: $0.after) }
-        try changes()
         for movement in (loose + running).sorted(by: { ($0.sequence, $0.ordinal) < ($1.sequence, $1.ordinal) }) {
             let before = movement.before
             let currentOrder = state.half % 2 == 1 ? state.homeOrder : state.awayOrder
             guard before.half == state.half, before.order == currentOrder else { continue }
-            try changes()
+            // 볼넷과 같은 공의 폭투는 교체 전 주자로 처리한다. 이후 투구의 변경 신원은 먼저 연결한다.
+            if before.ids != state.runners { try changes() }
             guard before.ids == state.runners, before.home == state.home, before.away == state.away,
                   before.outs == state.outs, before.homeOrder == state.homeOrder, before.awayOrder == state.awayOrder else { throw MatchError.invalidRecord }
             state.half = movement.after.half; state.outs = movement.after.outs

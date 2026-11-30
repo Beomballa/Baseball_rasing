@@ -327,3 +327,29 @@ final class MatchSpecialPlayTests: XCTestCase {
         try m.validateDetailedField(); try m.playerRecords?.validate(match:m)
     }
 }
+
+extension MatchSpecialPlayTests {
+    func testSavedSpecialGeometryAcceptsRoundoffButRejectsChangedRuling() throws {
+        let original = try XCTUnwrap(MatchSpecialRules.field(fieldInput(.interference)))
+        let data = try JSONEncoder().encode(original)
+        var restored = try JSONDecoder().decode(MatchDetailedPlay.self,from:data)
+        try restored.validate()
+        var nodes = restored.fielders[0]
+        let old = try XCTUnwrap(nodes.last)
+        nodes[nodes.count-1] = FieldNode(at:old.at,point:FieldPoint(x:old.point.x.nextUp,y:old.point.y))
+        restored.fielders[0] = nodes
+        try restored.validate()
+        let roundoff = restored
+        nodes[nodes.count-1] = FieldNode(at:old.at,point:FieldPoint(x:old.point.x+0.001,y:old.point.y))
+        restored.fielders[0] = nodes
+        XCTAssertThrowsError(try restored.validate())
+        for key in ["runs","outsAdded"] {
+            var object = try XCTUnwrap(JSONSerialization.jsonObject(with:data) as? [String:Any])
+            object[key] = (object[key] as! Int) + 1
+            let changed = try JSONDecoder().decode(MatchDetailedPlay.self,from:JSONSerialization.data(withJSONObject:object))
+            XCTAssertThrowsError(try changed.validate())
+        }
+        restored = roundoff;restored.runners[0].destination = 3
+        XCTAssertThrowsError(try restored.validate())
+    }
+}

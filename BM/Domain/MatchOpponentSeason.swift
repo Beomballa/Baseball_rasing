@@ -618,6 +618,8 @@ struct LeagueGoldGlove: Codable, Equatable {
 
     func validate(competition: String, teamIDs: [String]) throws {
         let winners = slots.compactMap(\.winner)
+        // 1군은 연장 12회까지의 실제 수비 아웃을 인정한다. 선정 기준과 과거 기록은 유지한다.
+        let maximumOuts = (MatchExtraInnings.competitions.contains(competition) ? MatchExtraInnings.maximumInnings : 9) * 3
         guard version == 1, (0...teamIDs.count * 15).contains(unscoredGames),
               slots.map(\.position) == LeagueBestNine.Position.allCases,
               Set(winners.map(\.playerID)).count == winners.count else { throw CareerPathError.invalid }
@@ -632,7 +634,7 @@ struct LeagueGoldGlove: Codable, Equatable {
                   !winner.playerID.isEmpty, teamIDs.contains(winner.teamID) else { throw CareerPathError.invalid }
             let sample = winner.evidence
             guard (1...30).contains(sample.games),
-                  sample.outs >= 3 * minimum.innings, sample.outs <= 27 * sample.games,
+                  sample.outs >= 3 * minimum.innings, sample.outs <= maximumOuts * sample.games,
                   (0...sample.outs).contains(sample.putouts),
                   (0...200_000 * sample.games).contains(sample.assists),
                   (0...200_000 * sample.games).contains(sample.errors),

@@ -360,9 +360,13 @@ extension CareerMatch {
             guard event.before.runners == event.movementBefore.runners,
                   event.before.home == event.movementBefore.home, event.before.away == event.movementBefore.away,
                   play.runners.allSatisfy({ runner in
-                      attack.batting.contains { $0.id == runner.profile.id }
+                      let personal = appearance && runner.profile.id == records.careerID.uuidString
+                      // 12회 자동주자로 배치된 내 투수도 개인 신원을 유지한다. 직접 주루 입력은 타자만 받는다.
+                      let placedPitcher = personal && role == "pitcher" && runner.profile.own
+                          && extraInnings?.placements.contains { $0.half == play.half && $0.runner == runner.profile } == true
+                      return attack.batting.contains { $0.id == runner.profile.id }
                         && runner.profile.responsiblePitcher.map(tags.contains) == true
-                        && runner.profile.own == (appearance && role == "batter" && runner.profile.id == records.careerID.uuidString)
+                        && (runner.profile.own == (personal && role == "batter") || placedPitcher)
                   }) else { throw MatchError.invalidRecord }
         }
         for team in [playerRecords!.home, playerRecords!.away] {

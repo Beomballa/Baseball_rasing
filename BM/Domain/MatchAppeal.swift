@@ -207,7 +207,10 @@ enum MatchAppealRules {
               play.special == nil, play.runningEvent == nil, play.pitchEvent == nil else { throw MatchError.invalidRecord }
         if let after = play.review?.after { try MatchSpecialRules.validateAfter(after, play: play, before: event.context.before) }
         expected.review?.after = play.review?.after
-        guard play == expected else { throw MatchError.invalidRecord }
+        if play != expected {
+            // 최적화 설정에 따른 연출 좌표·시각의 복원 오차만 허용하고 채택 어필·득점·아웃은 그대로 대조한다.
+            guard try MatchSpecialRules.matchesStoredGeometry(expected,play) else { throw MatchError.invalidRecord }
+        }
     }
 }
 

@@ -4,6 +4,7 @@ import Foundation
 struct MatchExtraInnings: Codable, Equatable {
     var version = 1
     var placements: [MatchAutomaticRunner] = []
+    static let maximumInnings = 12
     static let competitions = ["domestic-first-team", "npb-first-team", "mlb-first-team"]
     static func finished(half: Int, home: Int, away: Int, maximum: Int, endedHalf: Bool = false) -> Bool {
         half == maximum || (half >= 17 && !half.isMultiple(of: 2) && home > away)
@@ -26,7 +27,7 @@ struct MatchAutomaticRunner: Codable, Equatable, Identifiable {
 }
 
 extension CareerMatch {
-    var maximumHalf: Int { extraInnings == nil ? 18 : 24 }
+    var maximumHalf: Int { extraInnings == nil ? 18 : MatchExtraInnings.maximumInnings * 2 }
     var winningHalf: Bool { half >= 17 && !half.isMultiple(of: 2) }
     var shouldFinish: Bool {
         let index = half / 2

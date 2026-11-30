@@ -458,7 +458,30 @@ enum MatchSpecialRules {
             }
             comparison.review?.after = play.review?.after
         }
-        guard comparison == play else { throw MatchError.invalidRecord }
+        if comparison != play {
+            guard try matchesStoredGeometry(comparison,play) else { throw MatchError.invalidRecord }
+        }
+    }
+
+    /// 저장 복원·컴파일 최적화의 좌표/시각 오차만 허용한다. 선수·판정·득점·아웃은 정확히 대조한다.
+    static func matchesStoredGeometry(_ expected: MatchDetailedPlay, _ stored: MatchDetailedPlay) throws -> Bool {
+        let geometry: Set<String> = ["x","y","at","pickupAt","releaseAt","ballAt","controlAt","retiredAt",
+            "settledAt","awardedAt","resumeAt","runnerAt","positionDelay","flight","reachAt","distance"]
+        func same(_ left: Any, _ right: Any, key: String = "") -> Bool {
+            if let a = left as? [String:Any], let b = right as? [String:Any] {
+                return a.keys.count == b.keys.count && a.allSatisfy { k,v in b[k].map { same(v,$0,key:k) } ?? false }
+            }
+            if let a = left as? [Any], let b = right as? [Any] {
+                return a.count == b.count && zip(a,b).allSatisfy { same($0,$1,key:key) }
+            }
+            if geometry.contains(key), let a = left as? NSNumber, let b = right as? NSNumber {
+                return a.doubleValue.isFinite && b.doubleValue.isFinite && abs(a.doubleValue-b.doubleValue) <= 1e-10
+            }
+            return (left as? NSObject)?.isEqual(right) == true
+        }
+        let encoder = JSONEncoder()
+        return try same(JSONSerialization.jsonObject(with:encoder.encode(expected)),
+                        JSONSerialization.jsonObject(with:encoder.encode(stored)))
     }
 
     /// 실책 없는 가상 이닝에서도 같은 타구와 당시 능력을 사용한다. 난수를 다시 뽑지 않는다.

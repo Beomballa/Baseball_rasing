@@ -134,6 +134,15 @@ struct CalendarScoutNotice: Identifiable {
     static func advanceDay(player: CareerPlayer, state: CareerCalendarState, revision: Int,
                            automaticRest: Bool = false, confirmAnniversary: Bool = false,
                            in context: ModelContext, save: Save = { try $0.save() }) throws {
+        try ContractRegistrationStore.withEvidenceReadScope {
+            try advanceDayInScope(player:player,state:state,revision:revision,automaticRest:automaticRest,
+                                  confirmAnniversary:confirmAnniversary,in:context,save:save)
+        }
+    }
+
+    private static func advanceDayInScope(player: CareerPlayer, state: CareerCalendarState, revision: Int,
+                           automaticRest: Bool, confirmAnniversary: Bool,
+                           in context: ModelContext, save: Save) throws {
         try validate(player, state, revision: revision)
         try CareerTrainingStore.requireNoPending(player: player, in: context)
         if try ContractEvaluationStore.unread(player:player,calendar:state,in:context) != nil || OverseasContractStore.needsEvaluation(player:player,calendar:state,in:context) {throw ContractEvaluationError.unread}

@@ -560,6 +560,36 @@ enum CareerSchemaV12:VersionedSchema {
 typealias CareerContractRegistration=CareerSchemaV12.ContractRegistration
 
 @MainActor enum ContractRegistrationStore {
+    private struct ServiceProof {
+        let playerID: UUID
+        let role: PlayerRole
+        let year: Int
+        let registration: Data
+        let sources: [CareerMatchReadSnapshot]
+        let earned: [GameProSeasonEvidence]
+    }
+    private final class EvidenceScope { var service: ServiceProof? }
+    private static var evidenceScope: EvidenceScope?
+
+    /// 한 날짜 명령 안에서만 과거 경력의 검증 근거를 재사용하고, 성공·실패 모두 즉시 해제한다.
+    static func withEvidenceReadScope<T>(_ operation: () throws -> T) rethrows -> T {
+        let previous = evidenceScope
+        evidenceScope = EvidenceScope()
+        defer { evidenceScope = previous }
+        return try operation()
+    }
+
+    private static func serviceEvidence(player: CareerPlayer, owner: CareerContractJournal, registration: Data,
+                                        rows: [CareerMatchRecord]) throws -> [GameProSeasonEvidence] {
+        let today = try GameDate(player.gameDate)
+        let sources = rows.map(CareerMatchReadSnapshot.init).sorted { $0.key < $1.key }
+        if let proof = evidenceScope?.service, proof.playerID == player.id, proof.role == player.role,
+           proof.year == today.year, proof.registration == registration, proof.sources == sources { return proof.earned }
+        let earned = try GameProSeasonEvidence.collect(owner:owner,role:player.role,today:today,rows:rows)
+        evidenceScope?.service = ServiceProof(playerID:player.id,role:player.role,year:today.year,
+            registration:registration,sources:sources,earned:earned)
+        return earned
+    }
     static func row(player:CareerPlayer,in context:ModelContext) throws -> CareerContractRegistration? {
         guard context.container.schema.entities.contains(where:{$0.name == "ContractRegistration"}) else {return nil}
         let id=player.id,rows=try context.fetch(FetchDescriptor<CareerContractRegistration>(predicate:#Predicate {$0.playerID == id}))
@@ -583,7 +613,7 @@ typealias CareerContractRegistration=CareerSchemaV12.ContractRegistration
         try value.validate(player:player,calendar:calendar,offers:offers,reviews:Dictionary(uniqueKeysWithValues:try evaluations.compactMap {row in try row.snapshot(player:player,calendar:calendar).renewal.map {(row.key,$0)}}))
         if let service=value.overseasCareer?.service {
             let id=player.id,rows=try context.fetch(FetchDescriptor<CareerMatchRecord>(predicate:#Predicate {$0.playerID == id}))
-            let earned=try GameProSeasonEvidence.collect(owner:value,role:player.role,today:GameDate(player.gameDate),rows:rows)
+            let earned=try serviceEvidence(player:player,owner:value,registration:row.payload,rows:rows)
             guard Set(service.map(\.year)).count == service.count,service.allSatisfy({earned.contains($0)}) else {throw ContractRegistrationError.invalid}
         }
         if let service=value.overseasCareer?.faService {
