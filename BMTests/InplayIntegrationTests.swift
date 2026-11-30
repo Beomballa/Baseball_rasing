@@ -344,3 +344,249 @@ import SpriteKit
         }
     }
 }
+
+/// 교체·기상·연장·정정의 연결 경계에서 저장과 재시도를 대조한다.
+@MainActor final class P13P14IntegrationTests: XCTestCase {
+    enum Failure:Error {case save}
+    struct Receipt:Equatable {
+        let row:CareerMatchReadSnapshot
+        let date:String
+        let action:String?
+        let revision:Int
+        let fatigue:Int
+        let abilities:[Double?]
+        let positions:Data?
+    }
+    func receipt(_ p:CareerPlayer,_ s:CareerCalendarState,_ r:CareerMatchRecord,_ c:ModelContext) throws -> Receipt {
+        let a=try PlayerAbilityStore.profile(playerID:p.id,in:c)
+        return Receipt(row:CareerMatchReadSnapshot(r),date:p.gameDate,action:s.actionDate,revision:s.revision,fatigue:p.fatigue,
+            abilities:[p.contact,p.power,p.discipline,p.speed,p.defense,p.arm,a?.mental,a?.velocity,a?.control,a?.stuff,a?.stamina],
+            positions:try PlayerPositionStore.profile(playerID:p.id,in:c)?.payload)
+    }
+    func pro(_ role:PlayerRole,url:URL?=nil) throws -> (ModelContainer,CareerPlayer,CareerCalendarState,CareerMatchRecord) {
+        let (db,p,s)=try CareerCalendarTests().p14FirstTeamFixture(role,url:url),c=db.mainContext
+        try CalendarProgression.rest(player:p,state:s,revision:s.revision,in:c)
+        let r=try CareerMatchStore.start(player:p,state:s,in:c)
+        return (db,p,s,r)
+    }
+    func installWeather(_ p:CareerPlayer,_ r:CareerMatchRecord,_ c:ModelContext,carry:Bool=true) throws {
+        var m=try r.snapshot()
+        m.weather=MatchWeather(version:2,fixtureID:r.fixtureID,date:r.gameDate,homeID:m.playerRecords!.home.teamID,
+            kind:.rain,onsetHalf:2,windows:[.init(half:2,pitch:1)],unavailableOnLast:carry)
+        try m.observeNPCWorkload(on:p.gameDate)
+        r.payload=try JSONEncoder().encode(m);try c.save();_ = try r.snapshot()
+    }
+    func reachResumeDay(_ p:CareerPlayer,_ s:CareerCalendarState,_ r:CareerMatchRecord,_ c:ModelContext,prepare:Bool=true) throws {
+        let resume=try XCTUnwrap(r.snapshot().continuation?.resumeDate)
+        for _ in 0..<20 where p.gameDate<resume {try CalendarProgression.advanceDay(player:p,state:s,revision:s.revision,automaticRest:true,in:c)}
+        XCTAssertEqual(p.gameDate,resume)
+        _ = try CareerMatchStore.recheckResumeEligibility(player:p,state:s,record:r,revision:r.revision,in:c)
+        if prepare && !s.hasAction(on:p.gameDate) {try CalendarProgression.rest(player:p,state:s,revision:s.revision,in:c)}
+    }
+    func testConfirmedOwnSubstitutionWeatherCarryAndExplicitFinishRemainOnceBothRoles() throws {
+        for role in PlayerRole.allCases {
+            let folder=FileManager.default.temporaryDirectory.appendingPathComponent("P13P14-"+UUID().uuidString)
+            try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+            defer {try? FileManager.default.removeItem(at:folder)}
+            let url=folder.appendingPathComponent("career.store")
+            var owner:UUID!,saved:Data!
+            try autoreleasepool {
+                let (db,p,s,r)=try pro(role,url:url),c=db.mainContext;owner=p.id
+                try installWeather(p,r,c)
+                let initial=try receipt(p,s,r,c)
+                XCTAssertThrowsError(try CareerMatchStore.benchOpportunity(player:p,state:s,record:r,revision:r.revision,reserve:true,in:c,save:{_ in throw Failure.save}))
+                XCTAssertEqual(try receipt(p,s,r,c),initial)
+                try CareerMatchStore.benchOpportunity(player:p,state:s,record:r,revision:r.revision,reserve:true,in:c)
+                let m=try r.snapshot(),own=p.id.uuidString,requestRole:MatchBenchRole=role == .pitcher ? .relief:.pinchHit
+                let candidate=try XCTUnwrap(m.benchCandidates(role:requestRole,outgoing:own,home:m.isHome).first)
+                let request=MatchBenchRequest(id:"own-weather-"+role.rawValue,role:requestRole,outgoing:own,preferred:candidate,half:m.half,order:m.benchOrder)
+                let waiting=try receipt(p,s,r,c)
+                XCTAssertThrowsError(try CareerMatchStore.requestBench(player:p,state:s,record:r,revision:r.revision,request:request,in:c,save:{_ in throw Failure.save}))
+                XCTAssertEqual(try receipt(p,s,r,c),waiting)
+                XCTAssertTrue(try CareerMatchStore.requestBench(player:p,state:s,record:r,revision:r.revision,request:request,in:c).accepted)
+                XCTAssertNotNil(try r.snapshot().ownBenchExit)
+                let accepted=try receipt(p,s,r,c)
+                _ = try CareerMatchStore.requestBench(player:p,state:s,record:r,revision:0,request:request,in:c)
+                XCTAssertEqual(try receipt(p,s,r,c),accepted)
+                try CareerMatchStore.advance(player:p,state:s,record:r,revision:r.revision,input:.automatic,in:c)
+                let held=try r.snapshot();XCTAssertFalse(held.completed);XCTAssertTrue(held.weather!.needsCarry)
+                XCTAssertEqual(held.bench!.responses.count,1);XCTAssertNotNil(held.continuation?.resumeDate)
+                XCTAssertThrowsError(try CareerMatchStore.weatherAction(player:p,state:s,record:r,revision:r.revision,event:0,resume:true,in:c))
+                try reachResumeDay(p,s,r,c,prepare:false)
+                XCTAssertFalse(try r.snapshot().requiresResumePreparation)
+                let before=try receipt(p,s,r,c),count=try r.snapshot().pitchLog!.pitches.count
+                XCTAssertThrowsError(try CareerMatchStore.resume(player:p,state:s,record:r,revision:r.revision,in:c,save:{_ in throw Failure.save}))
+                XCTAssertEqual(try receipt(p,s,r,c),before)
+                try CareerMatchStore.resume(player:p,state:s,record:r,revision:r.revision,in:c)
+                XCTAssertEqual(try r.snapshot().pitchLog!.pitches.count,count)
+                let resumed=try receipt(p,s,r,c)
+                XCTAssertThrowsError(try CareerMatchStore.advance(player:p,state:s,record:r,revision:r.revision,input:.automatic,in:c,save:{_ in throw Failure.save}))
+                XCTAssertEqual(try receipt(p,s,r,c),resumed)
+                try CareerMatchStore.advance(player:p,state:s,record:r,revision:r.revision,input:.automatic,in:c)
+                let final=try r.snapshot();XCTAssertTrue(final.completed)
+                XCTAssertEqual(final.bench!.changes.filter {$0.id==request.id}.count,1)
+                XCTAssertEqual(final.bench!.responses.count,1);XCTAssertEqual(final.line,held.ownBenchExit!.line)
+                XCTAssertEqual(final.weather?.windows,held.weather?.windows)
+                XCTAssertEqual(final.weather?.fixtureID,r.fixtureID)
+                XCTAssertEqual(final.completionSettlement?.date,p.gameDate)
+                let done=try receipt(p,s,r,c)
+                _ = try CareerMatchStore.requestBench(player:p,state:s,record:r,revision:0,request:request,in:c)
+                XCTAssertThrowsError(try CareerMatchStore.advance(player:p,state:s,record:r,revision:r.revision,input:.automatic,in:c))
+                XCTAssertEqual(try receipt(p,s,r,c),done);saved=r.payload
+            }
+            let reopened=try CareerStore.makeContainer(url:url),c=reopened.mainContext,id=owner!
+            let r=try XCTUnwrap(c.fetch(FetchDescriptor<CareerMatchRecord>(predicate:#Predicate {$0.playerID==id})).first {$0.completed && $0.payload==saved})
+            XCTAssertEqual(r.payload,saved);_ = try r.snapshot();XCTAssertFalse(c.hasChanges)
+        }
+    }
+    /// 이월 전후의 일반 투구는 저장 API로 진행하고, 동점 연장 경계만 고정 타석으로 구성한다.
+    func balancedReach(_ target:Int,_ m:inout CareerMatch) throws {
+        let helper=MatchExtraInningsTests()
+        for _ in 0..<300 where m.half<target && !m.completed {
+            let home = !m.half.isMultiple(of:2),behind = home ? m.homeScore<m.awayScore:m.awayScore<m.homeScore
+            helper.plate(behind ? "홈런":"삼진",in:&m)
+        }
+        XCTAssertEqual(m.half,target);XCTAssertEqual(m.homeScore,m.awayScore)
+    }
+    func testWeatherCarryThenTwelfthPreAndPostPlacementChangesKeepOriginalCredit() throws {
+        for changeBeforePlacement in [false,true] {
+            let (db,p,s,r)=try pro(.batter),c=db.mainContext
+            try installWeather(p,r,c)
+            try CareerMatchStore.advance(player:p,state:s,record:r,revision:r.revision,input:.automatic,in:c)
+            XCTAssertTrue(try r.snapshot().weather!.needsCarry)
+            try reachResumeDay(p,s,r,c)
+            try CareerMatchStore.resume(player:p,state:s,record:r,revision:r.revision,in:c)
+            var m=try r.snapshot();try balancedReach(20,&m)
+            // 11회 초 마지막 타자가 다음 자동주자다. 두 아웃 뒤 후보가 있는 야수 타석을 고른다.
+            for _ in 0..<2 {MatchExtraInningsTests().plate(in:&m)}
+            for _ in 0..<9 {
+                let team=m.playerRecords!.away,id=team.batterID(order:m.awayOrder,relief:team.pitcherIndex()>0)
+                if !m.benchCandidates(role:.defense,outgoing:id,home:false).isEmpty {break}
+                MatchExtraInningsTests().plate("볼넷",in:&m)
+            }
+            m.replaceBenchPitcher(home:true,incoming:1,reason:"교체 요청")
+            try balancedReach(21,&m)
+            let slot=(m.awayOrder+8)%9+1,team=m.playerRecords!.away
+            let original=try XCTUnwrap(team.batting.first {$0.id==team.batterID(order:slot-1,relief:team.pitcherIndex()>0)})
+            let before:String
+            if changeBeforePlacement {
+                before=try XCTUnwrap(m.benchCandidates(role:.defense,outgoing:original.id,home:false).first)
+                try m.replaceBenchFielder(home:false,role:.defense,outgoing:original.id,incoming:before,slot:slot,position:original.position,
+                    reason:"교체 요청",eventID:"pre-placement-fielder")
+            } else {before=original.id}
+            try balancedReach(22,&m)
+            let placement=try XCTUnwrap(m.extraInnings?.placements.first),responsible=try XCTUnwrap(placement.runner.responsiblePitcher)
+            XCTAssertEqual(placement.runner.id,before);XCTAssertEqual(placement.slot,slot)
+            XCTAssertEqual(placement.pitcherID,m.playerRecords!.home.pitching[1].id)
+            // 고정 3명은 포수/내야/외야 각 1명이다. 같은 자리의 대기 선수를 두 명 꾸미지 않는다.
+            let after:String
+            if changeBeforePlacement {after=before} else {
+                after=try XCTUnwrap(m.benchCandidates(role:.pinchRun,outgoing:before,home:false).first)
+                try m.replaceBenchFielder(home:false,role:.pinchRun,outgoing:before,incoming:after,slot:slot,position:original.position,
+                    reason:"교체 요청",eventID:"post-placement-runner")
+            }
+            m.replaceBenchPitcher(home:true,incoming:2,reason:"교체 요청")
+            XCTAssertEqual(m.playerRecords?.earned?.runners[1]?.token,placement.token)
+            XCTAssertEqual(m.runnerProfiles?[1]?.responsiblePitcher,responsible)
+            XCTAssertTrue(m.playerRecords!.earned!.runners[1]!.unearned)
+            let rng=m.random,line=m.line,pitches=m.pitchLog!.pitches.count
+            m.prepareAutomaticRunner();m.prepareAutomaticRunner()
+            XCTAssertEqual(m.extraInnings?.placements.count,1);XCTAssertEqual(m.random,rng);XCTAssertEqual(m.line,line)
+            XCTAssertEqual(m.pitchLog!.pitches.count,pitches)
+            MatchExtraInningsTests().plate("홈런",in:&m)
+            XCTAssertEqual(m.playerRecords!.away.batting.first {$0.id==after}?.counts.runs,1)
+            if after != before {XCTAssertEqual(m.playerRecords!.away.batting.first {$0.id==before}?.counts.runs,0)}
+            XCTAssertEqual(m.playerRecords!.home.pitching[1].counts.runsAllowed,1)
+            XCTAssertEqual(m.playerRecords!.home.pitching[1].counts.earnedRuns,0)
+            XCTAssertEqual(m.playerRecords!.home.pitching[2].counts.runsAllowed,1)
+            XCTAssertEqual(m.playerRecords!.home.pitching[2].counts.earnedRuns,1)
+            m.finalizeAbilityExperience();m.observeNPCWorkloadAtActiveDate()
+            r.payload=try JSONEncoder().encode(m);try c.save();_ = try r.snapshot()
+            XCTAssertEqual(m.weather?.stops.count,1);XCTAssertTrue(m.weather!.stops[0].resumed)
+            let beforeFinish=try receipt(p,s,r,c)
+            XCTAssertThrowsError(try CareerMatchStore.advance(player:p,state:s,record:r,revision:r.revision,input:.automatic,in:c,save:{_ in throw Failure.save}))
+            XCTAssertEqual(try receipt(p,s,r,c),beforeFinish)
+            try CareerMatchStore.advance(player:p,state:s,record:r,revision:r.revision,input:.automatic,in:c)
+            let final=try r.snapshot();XCTAssertTrue(final.completed)
+            XCTAssertEqual(final.extraInnings?.placements.count,2);XCTAssertEqual(final.weather?.stops.count,1)
+            XCTAssertEqual(final.bench?.changes.filter {$0.id=="post-placement-runner"}.count,changeBeforePlacement ? 0:1)
+            let done=try receipt(p,s,r,c)
+            XCTAssertThrowsError(try CareerMatchStore.advance(player:p,state:s,record:r,revision:r.revision,input:.automatic,in:c))
+            XCTAssertEqual(try receipt(p,s,r,c),done)
+        }
+    }
+    func testHighSchoolBenchAndOfficialCorrectionRespectNineAndTenRunBoundary() throws {
+        for difference in [9,10] {
+            var m=MatchMercyRuleTests().fresh(),helper=MatchExtraInningsTests()
+            helper.reach(12,in:&m)
+            for _ in 0..<difference {helper.plate("홈런",in:&m)}
+            helper.reach(13,in:&m)
+            // 정정용 고정 타구는 별도 관측 자료이므로 기존 helper와 같은 미기록 투구 로그를 사용한다.
+            m.pitchLog=nil
+            try MatchOfficialReviewTests().errorPlate(&m)
+            let runner=try XCTUnwrap(m.playerRecords!.runners.compactMap {$0}.first)
+            let row=try XCTUnwrap(m.playerRecords!.home.batting.first {$0.id==runner})
+            let incoming=try XCTUnwrap(m.benchCandidates(role:.pinchRun,outgoing:runner,home:true).first)
+            try m.replaceBenchFielder(home:true,role:.pinchRun,outgoing:runner,incoming:incoming,slot:row.order,position:row.position,
+                reason:"교체 요청",eventID:"mercy-correction-runner")
+            m.replaceBenchPitcher(home:false,incoming:1,reason:"교체 요청")
+            XCTAssertNotNil(m.officialReview?.pending)
+            helper.plate(in:&m);helper.plate(in:&m)
+            XCTAssertFalse(m.completed);XCTAssertNil(m.mercyRule?.endedHalf)
+            XCTAssertNotNil(m.officialReview?.pending)
+            let restored=try JSONDecoder().decode(CareerMatch.self,from:JSONEncoder().encode(m))
+            XCTAssertEqual(restored,m);helper.plate(in:&m)
+            XCTAssertEqual(m.completed,difference==10);XCTAssertEqual(m.mercyRule?.endedHalf,difference==10 ? 14:nil)
+            XCTAssertNil(m.officialReview?.pending);XCTAssertEqual(m.officialReview?.changes.count,1)
+            XCTAssertEqual(m.bench?.changes.filter {$0.id=="mercy-correction-runner"}.count,1)
+            XCTAssertEqual(m.playerRecords!.home.battingTotal.reachedOnError,1)
+            XCTAssertNil(m.extraInnings);XCTAssertNil(m.weather)
+            try m.validateMercyRule();try m.validateOfficialReviews();try m.validateBench();try m.playerRecords!.validate(match:m)
+            let once=m;m.closeOfficialReview();m.finishMercyHalf();XCTAssertEqual(m,once)
+        }
+    }
+
+    func testPendingOfficialReviewSurvivesWeatherAndRunnerReliefChangesUntilHalfCloses() throws {
+        for role in PlayerRole.allCases {
+            var m=MatchExtraInningsTests().fresh(role:role,home:role == .pitcher)
+            let helper=MatchExtraInningsTests();helper.reach(2,in:&m)
+            let count=m.pitchLog!.pitches.count
+            var pitch=try XCTUnwrap(ObservedPitch.preparation(match:m,pitchCode:nil))
+            pitch.outcome="실책 출루";pitch.inZone=true
+            try MatchOfficialReviewTests().errorPlate(&m)
+            m.pitchLog?.pitches.append(pitch)
+            let pending=try XCTUnwrap(m.officialReview?.pending)
+            m.weather=MatchWeatherTests().planned(m)
+            m.observeWeather(previousHalf:2,previousPitches:count)
+            XCTAssertNotNil(m.weather?.pending);XCTAssertEqual(m.officialReview?.pending,pending)
+            XCTAssertEqual(m.officialReview?.changes.count,0)
+            let hold=m
+            XCTAssertThrowsError(try m.reserveBenchOpportunity());XCTAssertEqual(m,hold)
+            XCTAssertThrowsError(try m.advance(role == .pitcher ? .pitch:.watch));XCTAssertEqual(m,hold)
+            m=try JSONDecoder().decode(CareerMatch.self,from:JSONEncoder().encode(m))
+            try m.acknowledgeWeather(id:0);try m.resumeWeather(id:0)
+            XCTAssertEqual(m.officialReview?.pending,pending);XCTAssertEqual(m.random,hold.random)
+            XCTAssertEqual(m.pitchLog!.pitches.count,count+1)
+            let runner=try XCTUnwrap(m.playerRecords!.runners.compactMap {$0}.first)
+            let row=try XCTUnwrap(m.playerRecords!.away.batting.first {$0.id==runner})
+            let candidate=try XCTUnwrap(m.benchCandidates(role:.pinchRun,outgoing:runner,home:false).first)
+            try m.replaceBenchFielder(home:false,role:.pinchRun,outgoing:runner,incoming:candidate,slot:row.order,position:row.position,
+                reason:"교체 요청",eventID:"review-weather-runner")
+            m.replaceBenchPitcher(home:true,incoming:1,reason:"교체 요청")
+            let responsible=m.runnerProfiles?.compactMap {$0}.first?.responsiblePitcher
+            helper.plate("홈런",in:&m)
+            XCTAssertEqual(m.awayScore,2);XCTAssertEqual(m.officialReview?.changes.count,0)
+            for _ in 0..<3 {helper.plate(in:&m)}
+            XCTAssertNil(m.officialReview?.pending);XCTAssertEqual(m.officialReview?.changes.count,1)
+            XCTAssertEqual(m.playerRecords!.away.batting.first {$0.id==candidate}?.counts.runs,1)
+            XCTAssertEqual(responsible,MatchPitching.starterID(home:true))
+            XCTAssertEqual(m.playerRecords!.home.pitching[0].counts.runsAllowed,1)
+            XCTAssertEqual(m.playerRecords!.home.pitching[0].counts.earnedRuns,0)
+            XCTAssertEqual(m.playerRecords!.home.pitching[1].counts.runsAllowed,1)
+            XCTAssertEqual(m.playerRecords!.home.pitching[1].counts.earnedRuns,1)
+            let once=m;m.closeOfficialReview();XCTAssertEqual(m,once)
+            try helper.validate(m);try m.pitchLog!.validate(match:m);try m.weather!.validate()
+        }
+    }
+
+}

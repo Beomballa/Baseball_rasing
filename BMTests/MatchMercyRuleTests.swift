@@ -88,6 +88,7 @@ import SwiftData
         reach(12, in: &m)
         while m.awayScore - m.homeScore < 20 { plate("홈런", in: &m) }
         reach(13, in: &m); plate(in: &m); plate(in: &m); m.finalizeAbilityExperience()
+        m.observeNPCWorkloadAtActiveDate()
     }
     func testProductionStartFailedCompletionRollbackDiskReopenAndRewardOnce() throws {
         enum Failure: Error { case save }

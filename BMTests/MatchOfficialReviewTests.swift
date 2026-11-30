@@ -136,6 +136,7 @@ import SwiftUI
                 value.pitchLog=nil
                 try errorPlate(&value)
                 XCTAssertNotNil(value.officialReview?.pending)
+                try value.observeNPCWorkload(on:record.gameDate)
                 record.payload=try JSONEncoder().encode(value);try context.save();_ = try record.snapshot()
                 return (player.id,record.payload)
             }
