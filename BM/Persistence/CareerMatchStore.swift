@@ -22,7 +22,7 @@ enum CareerSchemaV3: VersionedSchema {
 
         @MainActor init(player: CareerPlayer, fixture: SeasonFixture, match: CareerMatch) throws {
             key = Self.key(player.id, fixture.id); playerID = player.id
-            fixtureID = fixture.id; gameDate = player.gameDate; opponentID = fixture.opponent(of: try player.modelContext.map {context in
+            fixtureID = fixture.id; gameDate = fixture.date.description; opponentID = fixture.opponent(of: try player.modelContext.map {context in
                 guard let state=try context.fetch(FetchDescriptor<CareerCalendarState>()).first(where:{$0.playerID == player.id}) else {throw CalendarError.staleState}
                 return try state.teamID(for:player,on:fixture.date)
             } ?? player.schoolID)
@@ -71,7 +71,7 @@ struct CareerMatchReadSnapshot: Sendable, Equatable {
         fatigueBefore=record.fatigueBefore;fatigueAfter=record.fatigueAfter
     }
     func validated() throws -> CareerMatch {
-            guard ["native-match-v1", "native-match-v2"].contains(rulesVersion), let match = try? JSONDecoder().decode(CareerMatch.self, from: payload),
+            guard ["native-match-v1", "native-match-v2", "native-continuation-v1"].contains(rulesVersion), let match = try? JSONDecoder().decode(CareerMatch.self, from: payload),
                   match.completed == completed, match.appearance == appearance else { throw MatchError.invalidRecord }
             if let stats = match.fieldStats, [2, 3].contains(stats.version) {
                 guard let active = stats.activeTraits, TraitLoadout.valid(active) else { throw MatchError.invalidRecord }
@@ -127,6 +127,16 @@ struct CareerMatchReadSnapshot: Sendable, Equatable {
             if let growth = match.abilityExperience {
                 guard growth.year == (try GameDate(gameDate)).year else { throw MatchError.invalidRecord }
             }
+            guard match.continuationVersion == nil || match.continuationVersion == 1,
+                  (rulesVersion == "native-continuation-v1") == (match.continuation != nil),
+                  match.completionSettlement == nil || match.continuationVersion == 1 else { throw MatchError.invalidRecord }
+            if let continuation = match.continuation {
+                guard match.continuationVersion == 1, continuation.homeID == match.npcFielders?.home.teamID,
+                      continuation.awayID == match.npcFielders?.away.teamID else { throw MatchError.invalidRecord }
+                try continuation.validate(match: match, original: gameDate)
+            }
+            try match.completionSettlement?.validate(match: match, original: gameDate)
+            try match.eligibility?.validate(match: match, fixture: fixtureID, date: gameDate)
             return match
     }
 }
@@ -163,6 +173,7 @@ struct CareerCommittedManualInput {
         return try saved.snapshot().completed
     }
     static func today(player: CareerPlayer, state: CareerCalendarState) throws -> SeasonFixture {
+        if let resumed = try resumedRecord(player: player, state: state) { return try originalFixture(resumed) }
         let date = try GameDate(player.gameDate)
         guard state.playerID == player.id,
               let fixture = try state.fixtures(for: player, year: date.year).first(where: { $0.date == date }) else { throw MatchError.noFixture }
@@ -196,6 +207,7 @@ struct CareerCommittedManualInput {
                 stamina: player.role == .pitcher ? try profile.value(for: .stamina) : nil, fatigue: player.fatigue)
         }
         // Non-appearance team games are only simulated after explicit confirmation, not on screen entry.
+        match.continuationVersion = 1
         match.controlVersion = 2
         match.trainingEffectsVersion = 1
         match.fieldStats = MatchFieldStats(speed: player.speed, defense: player.defense, arm: player.arm,
@@ -239,6 +251,7 @@ struct CareerCommittedManualInput {
         match.scoutingPerformance = .tracked
         match.inningScores = MatchInningScores()
         match.prepareRunnerManagement()
+        match.enableBench()
         if match.npcAttack != nil {
             match.playerRecords = MatchPlayerRecords.make(match: match, careerID: player.id, fixtureID: fixture.id,
                                                           trackEarnedRuns: true, trackDecisions: true, trackFielding: true, trackPlateTrace: true)
@@ -261,7 +274,12 @@ struct CareerCommittedManualInput {
         match.enableSpecialPlays()
         match.enableAppeals()
         match.enableOfficialReviews()
+        match.enableExtraInnings()
+        match.eligibility = MatchEligibilityJournal.make(match: match, fixtureID: fixture.id, date: fixture.date.description)
         if match.appearance { match.settle() }
+        if var ledger = match.eligibility {
+            ledger.observe(match, on: fixture.date.description); match.eligibility = ledger
+        }
         try match.inningScores?.validate(match: match)
         try match.pitchLog?.validate(match:match)
         try match.playerRecords?.validate(match:match)
@@ -280,6 +298,30 @@ struct CareerCommittedManualInput {
                         save: CalendarProgression.Save = { try $0.save() }) throws {
         _ = try applyAdvance(player: player, state: state, record: record, revision: revision, in: context, save: save) {
             try $0.advance(input, pitchCode: pitchCode, control: control)
+        }
+    }
+
+    /// 교체 요청과 기회 예약도 투구와 같은 원자 저장 경로를 거친다.
+    static func requestBench(player: CareerPlayer, state: CareerCalendarState, record: CareerMatchRecord,
+                             revision: Int, request: MatchBenchRequest, in context: ModelContext,
+                             save: CalendarProgression.Save = { try $0.save() }) throws -> MatchBenchResponse {
+        guard player.modelContext === context, state.modelContext === context, record.modelContext === context,
+              record.playerID == player.id, state.playerID == player.id else { throw MatchError.stale }
+        if let stored=try record.snapshot().savedBenchResponse(for:request) {return stored}
+        return try applyAdvance(player:player,state:state,record:record,revision:revision,in:context,save:save) {
+            try $0.requestBench(request)
+        }.result
+    }
+    static func benchOpportunity(player: CareerPlayer, state: CareerCalendarState, record: CareerMatchRecord,
+                                  revision: Int, reserve: Bool, in context: ModelContext,
+                                  save: CalendarProgression.Save = { try $0.save() }) throws {
+        guard player.modelContext === context,state.modelContext === context,record.modelContext === context,
+              state.playerID == player.id else {throw MatchError.stale}
+        _ = try applyAdvance(player:player,state:state,record:record,revision:revision,in:context,save:save) { match in
+            guard match.bench != nil else {throw MatchError.invalidInput}
+            if reserve { try match.reserveBenchOpportunity() }
+            else if match.benchWindow { try match.releaseBenchWindow() }
+            else { match.bench?.waitRequested = false }
         }
     }
 
@@ -415,14 +457,18 @@ struct CareerCommittedManualInput {
         try CareerLifecycleStore.requireActive(player)
         let fixture = try today(player: player, state: state)
         guard record.playerID == player.id, record.key == CareerMatchRecord.key(player.id, fixture.id),
-              record.revision == revision, state.hasAction(on: player.gameDate) else { throw MatchError.stale }
+              record.revision == revision else { throw MatchError.stale }
         guard !record.completed else { throw MatchError.finished }
         if let prepared {
             guard prepared.source == CareerMatchReadSnapshot(record),prepared.calendarRevision == state.revision,
                   prepared.playerDate == player.gameDate,prepared.playerFatigue == player.fatigue else {throw MatchError.stale}
         }
         let previous=try prepared?.previous ?? record.snapshot()
+        guard state.hasAction(on: player.gameDate) || (previous.continuation != nil && !previous.requiresResumePreparation) else {
+            throw previous.continuation == nil ? MatchError.stale : MatchError.preparation
+        }
         guard previous.clubSelection?.fixtureNumber.map({ $0 == fixture.number }) ?? true else { throw MatchError.invalidRecord }
+        guard previous.continuationInputAllowed, previous.continuation.map({ $0.activeDate == player.gameDate }) ?? true else { throw MatchError.stale }
         var match=prepared?.updated ?? previous
         #if DEBUG
         MatchRenderMetrics.mark("career.store.snapshotReady")
@@ -431,27 +477,34 @@ struct CareerCommittedManualInput {
         #if DEBUG
         MatchRenderMetrics.mark("career.store.simulated")
         #endif
+        if match.completed { try prepareCompletionSettlement(&match, player: player, record: record, in: context) }
         // Validate all reward recipients before mutating any persistent object.
         var positionReward: (PlayerPositions, PositionLoadout)?
         if match.completed, let experience = match.positionExperience {
             guard let profile = try PlayerPositionStore.profile(playerID: player.id, in: context),
-                  profile.revision == experience.profileRevision else { throw MatchError.stale }
+                  match.completionSettlement != nil || profile.revision == experience.profileRevision else { throw MatchError.stale }
             var loadout = try profile.snapshot()
-            guard try loadout.skill(experience.position) == experience.before else { throw MatchError.stale }
-            loadout.skills[experience.position.rawValue] = experience.after
+            if let receipt = match.completionSettlement {
+                guard try loadout.skill(experience.position) == receipt.positionBefore else { throw MatchError.stale }
+                loadout.skills[experience.position.rawValue] = receipt.positionAfter
+            } else {
+                guard try loadout.skill(experience.position) == experience.before else { throw MatchError.stale }
+                loadout.skills[experience.position.rawValue] = experience.after
+            }
             try loadout.validate()
-            if experience.after != experience.before { positionReward = (profile, loadout) }
+            if match.completionSettlement != nil || experience.after != experience.before { positionReward = (profile, loadout) }
         }
         if prepared == nil {try validateAdvanced(match)}
         var abilityReward: (PlayerAbilities, MatchAbilityGrowth)?
         if match.completed, let experience = match.abilityExperience, let result = experience.result {
-            guard player.fatigue == experience.fatigue,
+            guard (match.completionSettlement != nil || player.fatigue == experience.fatigue),
                   try annualAbilityXP(playerID: player.id, year: experience.year, in: context) == experience.annualBefore,
                   let profile = try PlayerAbilityStore.profile(playerID: player.id, in: context) else { throw MatchError.stale }
-            for award in result.awards {
+            let applied = match.completionSettlement?.growth ?? result
+            for award in applied.awards {
                 guard try CareerTrainingStore.value(player: player, code: nil, kind: award.kind, in: context) == award.before else { throw MatchError.stale }
             }
-            abilityReward = (profile, result)
+            abilityReward = (profile, applied)
         }
         if match.completed {match.projectFeedback = try completionFeedback(match,player:player,state:state,record:record,fixture:fixture,in:context)}
         #if DEBUG
@@ -464,11 +517,11 @@ struct CareerCommittedManualInput {
         MatchRenderMetrics.mark("career.store.encoded")
         #endif
         record.payload = payload
-        if match.controlVersion == 2 { record.rulesVersion = "native-match-v2" }
+        if match.controlVersion == 2 { record.rulesVersion = match.continuation == nil ? "native-match-v2" : "native-continuation-v1" }
         record.revision += 1
         if match.completed {
             record.completed = true
-            player.fatigue = min(100, max(0, player.fatigue + match.appliedFatigueCost))
+            player.fatigue = min(100, max(0, player.fatigue + match.appliedFatigueCost - (previous.continuation?.postedCost ?? 0)))
             record.fatigueAfter = player.fatigue
             if let (profile, _) = positionReward, let positionPayload {
                 profile.payload = positionPayload
@@ -484,6 +537,11 @@ struct CareerCommittedManualInput {
                     }
                 }
             }
+        }
+        if match.completed, match.continuation != nil {
+            let closing = try GameDate(String(format: "%04d-04-01", try GameDate(record.gameDate).year)).adding(days: 174)
+            CareerSeasonAwardStore.freezeIfDue(player: player, state: state, closingDate: closing,
+                allowDeferredCompletion: true, in: context)
         }
         state.revision += 1
         // Result, ability growth, position XP, fatigue and completion share one explicit save.
@@ -529,7 +587,18 @@ struct CareerCommittedManualInput {
         }
         guard Set(selected.map(\.key)).count == selected.count else { throw MatchError.invalidRecord }
         var total = 0.0
-        for record in selected.sorted(by: { ($0.gameDate, $0.key) < ($1.gameDate, $1.key) }) {
+        let snapshots = try selected.map { ($0, try $0.snapshot()) }
+        let ordered = snapshots.sorted { a, b in
+            switch (a.1.completionSettlement, b.1.completionSettlement) {
+            case let (left?, right?): return left.order < right.order
+            case (nil, nil): return (a.0.gameDate, a.0.key) < (b.0.gameDate, b.0.key)
+            case (nil, _?): return true
+            default: return false
+            }
+        }
+        let orders = snapshots.compactMap { $0.1.completionSettlement?.order }
+        guard Set(orders).count == orders.count else { throw MatchError.invalidRecord }
+        for (record, _) in ordered {
             let match = try record.snapshot()
             if let experience = match.abilityExperience, let result = experience.result {
                 guard record.appearance, record.key == CareerMatchRecord.key(playerID, record.fixtureID),

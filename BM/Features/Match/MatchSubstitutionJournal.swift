@@ -33,10 +33,10 @@ struct MatchSubstitutionJournal: Identifiable, Equatable {
         func name(_ id: String?, fallback: String) -> String {
             guard let id else { return fallback }
             if id == match.playerRecords?.careerID.uuidString { return careerName }
-            let known = NPCIdentity.name(id)
+            let known = match.benchName(id,careerName:careerName)
             return known == "이름 미기록" ? fallback : known
         }
-        for change in match.runnerManagement?.changes ?? [] {
+        for change in match.runnerManagement?.changes ?? [] where match.bench == nil {
             let home = !change.half.isMultiple(of: 2)
             let original = match.npcFielders?.team(home: home).players.first { $0.id == change.original }
             let reserve = match.runnerManagement?.reserve(home: home)
@@ -53,7 +53,7 @@ struct MatchSubstitutionJournal: Identifiable, Equatable {
                 reason: "\(change.base)루 주자를 교체했습니다.", detail: detail, priority: 0))
         }
         for home in [true, false] {
-            guard let change = match.pitching?.change(home: home) else { continue }
+            guard match.bench == nil, let change = match.pitching?.change(home: home) else { continue }
             let records = home ? match.playerRecords?.home : match.playerRecords?.away
             let attack = match.npcAttack?.team(home: home)
             // 기록에 있는 선수 ID와 일치하는 저장 이름만 사용한다.
@@ -75,6 +75,14 @@ struct MatchSubstitutionJournal: Identifiable, Equatable {
                 outgoing: outgoing == "선발투수" ? outgoing : outgoing + " · 선발",
                 incoming: incoming == "구원투수" ? incoming : incoming + " · 구원",
                 reason: reason, detail: "\(change.pitches)구 · \(left)", priority: 1))
+        }
+        for change in match.bench?.changes ?? [] {
+            let exit=match.pitching?.exits?.first {$0.home == change.home && $0.incoming == (change.home ? match.playerRecords?.home:match.playerRecords?.away)?.pitching.firstIndex(where: {$0.id == change.incoming})}
+            let detail=exit.map { "\($0.detail.pitches)구 · " + ($0.detail.inheritedBases.isEmpty ? "남긴 주자 없음":"남긴 주자 \($0.detail.inheritedBases.map(String.init).joined(separator:"·"))루 · 원 책임투수 유지") }
+                ?? change.base.map {"\($0)루 · 원 책임투수 유지"}
+            entries.append(Entry(id:change.id,half:change.half,order:change.order,home:change.home,kind:change.role.label,
+                outgoing:name(change.outgoing,fallback:"나간 선수"),incoming:name(change.incoming,fallback:"들어온 선수"),
+                reason:change.reason,detail:detail,priority:change.role == .relief ? 1:0))
         }
         let sorted = entries.sorted {
             if $0.half != $1.half { return $0.half < $1.half }

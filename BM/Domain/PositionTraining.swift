@@ -106,7 +106,7 @@ struct MatchPositionExperience: Codable, Equatable {
         var previous = (-1, -1)
         for event in events {
             let index = (event.half, event.order)
-            guard (0..<18).contains(event.half), event.half <= match.half, event.order >= 0, event.order < (match.isHome ? match.awayOrder : match.homeOrder),
+            guard (0..<match.maximumHalf).contains(event.half), event.half <= match.half, event.order >= 0, event.order < (match.isHome ? match.awayOrder : match.homeOrder),
                   ((event.half % 2 == 1) != match.isHome), index > previous,
                   event.play.ownDefense, event.play.runnerTime.isFinite, event.play.runnerTime > 0,
                   event.play.ballTime.isFinite, event.play.ballTime > 0 else { throw MatchError.invalidRecord }

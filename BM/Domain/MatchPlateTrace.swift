@@ -36,9 +36,9 @@ extension MatchPlayerRecords {
         guard plateTrace != nil else { return }
         let battingHome = half % 2 == 1, defendingHome = !battingHome
         let defense = defendingHome ? home : away
-        let current = match.pitching?.change(home: defendingHome) == nil ? 0 : 1
+        let current = match.currentPitcherIndex(home: defendingHome)
         func pitcherID(_ tag: String?) -> String {
-            defense.pitching[tag == MatchPitching.reliefID(home: defendingHome) ? 1 : tag == nil ? current : 0].id
+            defense.pitching[tag.map(MatchPitching.index) ?? current].id
         }
         let count = battingHome ? match.homeScore - beforeHome : match.awayScore - beforeAway
         var goals: [MatchPlateTrace.ScoredRunner] = []
@@ -70,8 +70,8 @@ extension MatchPlayerRecords {
         for event in plateTrace {
             let batters = event.battingHome ? home : away, pitchers = event.battingHome ? away : home
             let runs = event.battingHome ? event.home - event.beforeHome : event.away - event.beforeAway
-            guard (0..<18).contains(event.half), event.order >= 0, (0...2).contains(event.outsBefore),
-                  (0...2).contains(event.afterOuts), (event.half...min(18, event.half + 1)).contains(event.afterHalf),
+            guard (0..<match.maximumHalf).contains(event.half), event.order >= 0, (0...2).contains(event.outsBefore),
+                  (0...2).contains(event.afterOuts), (event.half...min(match.maximumHalf, event.half + 1)).contains(event.afterHalf),
                   event.beforeRunners.count == 3, event.afterRunners.count == 3,
                   [event.beforeRunners, event.afterRunners].allSatisfy({ ids in
                       let occupied = ids.compactMap { $0 }
@@ -119,14 +119,14 @@ extension MatchPlayerRecords {
                     (event.play?.runners ?? []).filter { $0.destination == 4 && !$0.out }.map { runner in
                         let home = event.before.half % 2 == 0
                         let defense = home ? self.home : self.away
-                        return defense.pitching[runner.profile.responsiblePitcher == MatchPitching.reliefID(home: home) ? 1 : 0].id
+                        return defense.pitching[runner.profile.responsiblePitcher.map(MatchPitching.index) ?? 0].id
                     }
                 }.filter { $0 == pitcher.id }.count
                 let runningRuns = (match.running?.events ?? []).flatMap { event in
                     event.play.runners.filter { !$0.out && $0.destination == 4 && ((event.play.outsBefore ?? 0) + event.play.outsAdded < 3 || $0.arrival < event.play.controlAt) }.map { runner in
                         let home = event.play.half % 2 == 0
                         let defense = home ? self.home : self.away
-                        return defense.pitching[runner.profile.responsiblePitcher == MatchPitching.reliefID(home: home) ? 1 : 0].id
+                        return defense.pitching[runner.profile.responsiblePitcher.map(MatchPitching.index) ?? 0].id
                     }
                 }.filter { $0 == pitcher.id }.count
                 guard plateRuns + looseRuns + runningRuns == pitcher.counts.runsAllowed else { throw MatchError.invalidRecord }

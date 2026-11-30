@@ -475,6 +475,26 @@ import SwiftUI
         addChild(next)
         dress = next
     }
+    func setAutomaticRunner(_ profile: FieldRunnerProfile?, battingOwn: Bool, appearance: PlayerAppearance, number: Int) {
+        childNode(withName: "automaticRunner-2")?.removeFromParent()
+        guard ready, let profile, let sample = FieldRasterArt.samples(FieldSpriteMotion(facing: .south, stage: .ready), kind: "runner", left: false).first,
+              let image = FieldRasterArt.image(sample,
+                kit: battingOwn ? appearance.uniformColor : appearance.opponentUniformColor,
+                skin: profile.own ? PlayerAppearance.skinColors[appearance.skin] : 0xefbe91,
+                hair: profile.own ? PlayerAppearance.hairColors[appearance.hair] : 0x263b48,
+                number: profile.own ? number : 0, back: false,
+                style: battingOwn ? appearance.uniformStyle : appearance.opponentUniformStyle) else { return }
+        let texture = SKTexture(image: image); texture.filteringMode = .nearest
+        let node = SKSpriteNode(texture: texture), frame = sample.frame
+        let height = size.width * 0.045
+        node.name = "automaticRunner-2"
+        node.anchorPoint = CGPoint(x: frame.pivot[0] / frame.rect[2], y: 1 - frame.pivot[1] / frame.rect[3])
+        node.size = CGSize(width: height * frame.rect[2] / frame.rect[3], height: height)
+        node.position = role == .batter ? point(0.571, 0.233) : point(0.5, 0.26)
+        node.zPosition = 2.2; addChild(node)
+    }
+
+
     private func addBackgroundFielders(appearance: PlayerAppearance) {
         let motion = FieldSpriteMotion(facing: .south, stage: .ready)
         guard let sample = FieldRasterArt.samples(motion, kind: "fielder", left: false).first,

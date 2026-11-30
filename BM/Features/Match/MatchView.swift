@@ -47,6 +47,7 @@ struct MatchView: View {
         }
         .padding(16).background(GameTheme.board).foregroundStyle(GameTheme.boardInk)
         .preferredColorScheme(.dark)
+        .gameMusic(nil,priority:100)
         .navigationTitle("경기장").navigationBarTitleDisplayMode(.inline)
         .onAppear { scene.configure(hand: player.throwingHandRaw, kit: player.appearance.kit, appearance: player.appearance, jerseyNumber: player.jerseyNumber) }
         .onDisappear { scene.cancelDelivery(); showingDelivery = false }

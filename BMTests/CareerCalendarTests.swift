@@ -9731,3 +9731,15 @@ extension CareerCalendarTests {
     func testAcceptanceNaturalSeasonMLBBatter() throws { try acceptanceNaturalSeason("mlb-first-team", role: .batter) }
     func testAcceptanceNaturalSeasonMLBPitcher() throws { try acceptanceNaturalSeason("mlb-first-team", role: .pitcher) }
 }
+
+@MainActor extension CareerCalendarTests {
+    /// 실제 제의 수락·승격 원장을 거쳐 P14 신규 1군 경기의 저장/UI 검증 자료를 만든다.
+    func p14FirstTeamFixture(_ role: PlayerRole, url: URL? = nil) throws -> (ModelContainer,CareerPlayer,CareerCalendarState) {
+        let (store,p,s)=try renewalFixture(role,legacyURL:url,legacyVersion:15),c=store.mainContext
+        try OverseasReportStore.capture(player:p,calendar:s,date:p.gameDate,revision:s.revision,in:c)
+        let year=try GameDate(p.gameDate).year
+        try OverseasContractStore.promoteDomestic(player:p,calendar:s,date:p.gameDate,revision:s.revision,in:c)
+        p.gameDate="\(year+1)-04-01";s.actionDate=nil;try c.save()
+        return (store,p,s)
+    }
+}

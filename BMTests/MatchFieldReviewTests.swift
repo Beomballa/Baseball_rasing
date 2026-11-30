@@ -290,6 +290,9 @@ final class MatchFieldReviewTests: XCTestCase {
                 ready.runnerManagement = .init(home:.make(team:fielders.home,attack:attack.home),
                                                away:.make(team:fielders.away,attack:attack.away))
             }
+            // QA에서 원 공격 능력을 바꿨으므로 아직 쓰지 않은 대기 명단도 같은 입력으로 고정한다.
+            XCTAssertTrue(ready.bench?.changes.isEmpty == true)
+            ready.bench = MatchBenchState.make(match:ready)
             try ready.playerRecords?.validate(match:ready)
             var selected:(CareerMatch,CareerMatch,MatchDetailedPlay)?
             for seed in UInt64(1)...20_000 where selected == nil {

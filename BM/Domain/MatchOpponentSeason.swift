@@ -139,7 +139,10 @@ enum NPCIdentity {
     static func name(_ id: String) -> String {
         let p = id.split(separator: "/").map(String.init)
         guard p.count >= 5, p[0] == "npc-v1", let slot = DetailedFieldRules.names.firstIndex(of: p[4]) else { return "이름 미기록" }
-        let index = p.count > 5 && p[5] == "relief" ? 9 : slot
+        let index: Int
+        if p.count >= 7, let extra = Int(p[6]), p[5] == "bench", (0...2).contains(extra) { index = 10 + extra }
+        else if p.count >= 7, let extra = Int(p[6]), p[5] == "bullpen", (2...3).contains(extra) { index = 12 + extra }
+        else { index = p.count > 5 && p[5] == "relief" ? 9 : slot }
         let region = p[1].hasPrefix("npb") ? "jp" : p[1].hasPrefix("mlb") ? "us" : "kr"
         let last = region == "jp" ? japanLast : region == "us" ? americaLast : koreanLast
         let first = region == "jp" ? japanFirst : region == "us" ? americaFirst : koreanFirst

@@ -4193,3 +4193,267 @@ extension CareerFlowTests {
         XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "trainingProgress").firstMatch.label.contains("2 / 5"))
     }
 }
+
+@MainActor private enum V161CareerIntegrationScenario {
+    static let bundleID = "dev.bm.career.performanceqa"
+
+    static func game(test: XCTestCase) throws {
+        let app = XCUIApplication(bundleIdentifier: bundleID)
+        defer { app.terminate() }
+        var audits: [[String: Any]] = []
+        for pitcher in [false, true] {
+            let role = pitcher ? "pitcher" : "batter"
+            let session = UUID().uuidString
+            let direct = gameArguments(session: session, pitcher: pitcher)
+            // 타자는 첫 타석부터 조작해, 준비된 후반 타석만으로 경기가 끝나는 누락을 막는다.
+            let preparedInputs = pitcher ? 16 : 0
+            app.launchArguments = direct + ["-qa-prepare-inputs", String(preparedInputs)]
+            app.launch()
+            waitEnabled(app.buttons["gameAutomatic"], app: app, timeout: 60)
+            app.terminate()
+
+            // The first direct launch created this UUID store; full-root never needs a fixed fixture.
+            let root = direct + ["-qa-full-career-root"]
+            app.launchArguments = root
+            app.launch()
+            waitHome(app)
+            let homeBefore = homeState(app)
+            openGame(app)
+            let inputs = driveToInplay(app, pitcher: pitcher, test: test)
+            let live = labels(app, ["careerGameCount", "careerGameScore", "boardPitchCount"])
+            app.terminate()
+            XCTAssertFalse(app.launchArguments.contains("-qa-prepare-inputs"))
+            app.launch()
+            waitHome(app)
+            XCTAssertEqual(homeState(app), homeBefore, "An unfinished game must not consume another daily action or fatigue.")
+            openGame(app)
+            XCTAssertEqual(labels(app, ["careerGameCount", "careerGameScore", "boardPitchCount"]), live)
+            tap(app, "gameAutomatic")
+            tap(app, "진행하고 결과 저장")
+            let saved = element(app, "gameResultSaved")
+            XCTAssertTrue(saved.waitForExistence(timeout: 90))
+            let result = labels(app, ["careerGameFinished", "gameFinalScore", "gameResultFatigue"])
+            capture(app, name: "V161 " + role + " completed game", test: test)
+            tap(app, "gameReturnHome")
+            closeDetail(app)
+            chooseTab(app, "home")
+            let completedHome = homeState(app)
+            let ticket = soleGameTicket(app)
+            app.terminate()
+            app.launch()
+            waitHome(app)
+            XCTAssertEqual(homeState(app), completedHome)
+            XCTAssertEqual(soleGameTicket(app), ticket, "Relaunch must keep exactly one completed personal-game ticket.")
+            openGame(app, completed: true)
+            XCTAssertEqual(labels(app, ["careerGameFinished", "gameFinalScore", "gameResultFatigue"]), result)
+            XCTAssertFalse(app.buttons["gameAutomatic"].exists)
+            tap(app, "gameReturnHome")
+            closeDetail(app)
+            chooseTab(app, "home")
+            XCTAssertEqual(homeState(app), completedHome, "Reopening the result must not pay fatigue or daily action twice.")
+            XCTAssertEqual(soleGameTicket(app), ticket)
+            audits.append(["role": role, "session": session, "bundle": bundleID,
+                           "sessionStore": "live-career-" + session + ".store",
+                           "preparedInputs": preparedInputs, "uiInputsUntilInplay": inputs,
+                           "resumedState": live, "result": result, "completedHome": completedHome,
+                           "singleCompletedTicket": ticket,
+                           "scope": "XCTest UI inputs until one inplay, then remaining entire game automatic. No in-app QA autoplay driver or user store."])
+            app.terminate()
+        }
+        try attach(audits, name: "V161 isolated both-role game resume and one-result audit", test: test)
+    }
+
+    static func gameArguments(session: String, pitcher: Bool) -> [String] {
+        var arguments = ["-live-career-autoplay", "-qa-session", session]
+        if pitcher { arguments.append("-qa-pitcher") }
+        XCTAssertFalse(arguments.contains("-live-career-performance"))
+        return arguments
+    }
+
+    static func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: id).firstMatch
+    }
+
+    static func reveal(_ value: XCUIElement, app: XCUIApplication) {
+        for _ in 0..<10 {
+            if value.isHittable { return }
+            if value.exists && !value.frame.isEmpty && value.frame.maxY < app.windows.firstMatch.frame.midY {
+                app.swipeDown()
+            } else { app.swipeUp() }
+        }
+        for _ in 0..<10 {
+            if value.isHittable { return }
+            app.swipeDown()
+        }
+        XCTAssertTrue(value.isHittable, value.identifier)
+    }
+
+    static func waitEnabled(_ button: XCUIElement, app: XCUIApplication, timeout: TimeInterval = 30) {
+        XCTAssertTrue(button.waitForExistence(timeout: timeout), button.identifier)
+        reveal(button, app: app)
+        let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND enabled == true"), object: button)
+        XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: timeout), .completed, button.identifier)
+    }
+
+    static func tap(_ app: XCUIApplication, _ id: String, timeout: TimeInterval = 15) {
+        let button = app.buttons[id].firstMatch
+        waitEnabled(button, app: app, timeout: timeout)
+        button.tap()
+    }
+
+    static func waitHome(_ app: XCUIApplication) {
+        XCTAssertTrue(app.staticTexts["homePlayerName"].waitForExistence(timeout: 60))
+        closeDetail(app)
+        chooseTab(app, "home")
+    }
+
+    static func closeDetail(_ app: XCUIApplication) {
+        let close = app.buttons["closeRoomDetail"]
+        if close.exists { reveal(close, app: app); close.tap() }
+    }
+
+    static func chooseTab(_ app: XCUIApplication, _ name: String) {
+        let tab = app.buttons["managementTab-" + name]
+        if tab.exists {
+            reveal(tab, app: app); tab.tap()
+        } else {
+            tap(app, "managementLargeMenu")
+            tap(app, "managementMenu-" + name)
+        }
+    }
+
+    static func labels(_ app: XCUIApplication, _ ids: [String]) -> [String] {
+        ids.map { id in
+            let value = element(app, id)
+            XCTAssertTrue(value.waitForExistence(timeout: 15), id)
+            // 상태 읽기에 터치 가능 여부를 요구하지 않는다. 불필요한 스와이프로 경기 시트를 닫지 않는다.
+            XCTAssertFalse(value.label.isEmpty, id)
+            return value.label
+        }
+    }
+
+    static func homeState(_ app: XCUIApplication) -> [String] {
+        labels(app, ["calendarDate", "homeFatigue", "calendarAction"])
+    }
+
+    static func openGame(_ app: XCUIApplication, completed: Bool = false) {
+        chooseTab(app, "game")
+        tap(app, completed ? "facility-gameRecords" : "facility-analysis")
+        tap(app, "gameSection-schedule")
+        tap(app, "openCareerGame", timeout: 30)
+        let plan = app.buttons["opponentTab-plan"]
+        if plan.waitForExistence(timeout: 2) {
+            tap(app, "opponentTab-plan"); tap(app, "confirmGamePlan")
+        }
+        XCTAssertTrue(element(app, completed ? "gameResultSaved" : "gameAutomatic").waitForExistence(timeout: 60))
+    }
+
+    static func driveToInplay(_ app: XCUIApplication, pitcher: Bool, test: XCTestCase) -> Int {
+        let field = element(app, "inplayFieldStage"), homer = element(app, "homeRunStage")
+        for index in 0..<24 {
+            if app.buttons["finishAfterPitcherChange"].exists { break }
+            waitEnabled(app.buttons["gameAutomatic"], app: app)
+            if pitcher {
+                tap(app, "gamePitch")
+                let release = app.buttons["gameRelease"]
+                XCTAssertTrue(release.waitForExistence(timeout: 3))
+                Thread.sleep(forTimeInterval: 0.9)
+                if release.exists && release.isEnabled { release.tap() }
+            } else {
+                tap(app, index.isMultiple(of: 3) ? "gameInput-bunt" : "gameInput-swing")
+                let surface = app.buttons["battingTouchSurface"]
+                XCTAssertTrue(surface.waitForExistence(timeout: 10))
+                reveal(surface, app: app); surface.tap()
+                Thread.sleep(forTimeInterval: 1.0)
+                if surface.exists && surface.isHittable { surface.tap() }
+            }
+            let appeared = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in field.exists || homer.exists }, object: nil)
+            if XCTWaiter.wait(for: [appeared], timeout: 4) == .completed {
+                capture(app, name: pitcher ? "V161 pitcher actual inplay" : "V161 batter actual inplay", test: test)
+                if field.exists {
+                    let context=element(app,"inplayContext").label
+                    let inning=Int(context.prefix(while:{$0.isNumber}))
+                    if let inning,inning < 9 {
+                        let score=element(app,"careerGameScore").label
+                        for future in (inning+1)...9 {
+                            XCTAssertFalse(score.range(of:"\(future)회 [1-9][0-9]*점",options:.regularExpression) != nil,"미래 이닝 득점을 먼저 공개하지 않는다: "+score)
+                        }
+                    }
+                }
+                let next=app.buttons["pitchEventContinue"]
+                if next.waitForExistence(timeout:35) {tap(app,"pitchEventContinue")}
+                let finished = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !field.exists && !homer.exists }, object: nil)
+                XCTAssertEqual(XCTWaiter.wait(for: [finished], timeout: 45), .completed)
+                XCTAssertFalse(app.buttons["retryGameInput"].exists)
+                return index + 1
+            }
+        }
+        capture(app, name: "V161 missing actual inplay", test: test)
+        XCTFail("Current game controls must resolve at least one inplay before automatic completion.")
+        return 0
+    }
+
+    static func soleGameTicket(_ app: XCUIApplication) -> [String] {
+        chooseTab(app, "player")
+        tap(app, "facility-records")
+        let tickets = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "recentGame-"))
+        XCTAssertEqual(tickets.count, 1, "The isolated fresh role must have exactly one completed personal-game record.")
+        let ticket = tickets.firstMatch
+        XCTAssertTrue(ticket.exists); reveal(ticket, app: app)
+        let state = [ticket.identifier, ticket.label] + labels(app, ["homeAnnualAbilityBudget", "homeAbilityXP"])
+        closeDetail(app); chooseTab(app, "home")
+        return state
+    }
+
+    static func capture(_ app: XCUIApplication, name: String, test: XCTestCase) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name; attachment.lifetime = .keepAlways; test.add(attachment)
+    }
+
+    static func attach(_ value: Any, name: String, test: XCTestCase) throws {
+        let data = try JSONSerialization.data(withJSONObject: value, options: [.prettyPrinted, .sortedKeys])
+        let attachment = XCTAttachment(string: String(decoding: data, as: UTF8.self))
+        attachment.name = name; attachment.lifetime = .keepAlways; test.add(attachment)
+    }
+}
+
+@MainActor extension CareerFlowTests {
+    func testP14ExtraBoardRunnerDetailsAndCompletionFromOrdinaryRoleEntries() throws {try verifyP14OrdinaryEntry(1)}
+    func testP14LargePitcherBoardDetailsAndCompletionFromOrdinaryEntry() throws {try verifyP14OrdinaryEntry(2)}
+    private func verifyP14OrdinaryEntry(_ index:Int) throws {
+        continueAfterFailure=false
+        typealias Scenario=V161CareerIntegrationScenario
+        let app=XCUIApplication(bundleIdentifier:Scenario.bundleID)
+        defer {app.terminate()}
+        app.launchArguments=Scenario.gameArguments(session:String(format:"B276B276-2026-4130-8000-%012d",index),pitcher:index == 2)+["-qa-full-career-root"]
+        if index == 2 {app.launchArguments += ["-UIPreferredContentSizeCategoryName","UICTContentSizeCategoryAccessibilityXXXL"]}
+        app.launch()
+        Scenario.waitHome(app);Scenario.openGame(app)
+        let scroller=app.scrollViews["boardInningScroll"],total=Scenario.element(app,"boardFixedRuns")
+        XCTAssertTrue(scroller.waitForExistence(timeout:20));XCTAssertTrue(total.exists)
+        XCTAssertTrue(Scenario.element(app,"careerGameInning").label.contains("12회"))
+        XCTAssertTrue(Scenario.element(app,"boardInning-12").isHittable)
+        let away=Scenario.element(app,"boardTeam-away"),home=Scenario.element(app,"boardTeam-home")
+        XCTAssertLessThanOrEqual(away.frame.maxY,home.frame.minY+0.5)
+        let frame=total.frame
+        Scenario.capture(app,name:"P14 \(index) · 12회 준비와 자동주자",test:self)
+        scroller.swipeRight();scroller.swipeRight();scroller.swipeRight()
+        XCTAssertEqual(total.frame.minX,frame.minX,accuracy:0.5);XCTAssertEqual(total.frame.width,index == 2 ? 44:40,accuracy:0.5)
+        XCTAssertTrue(Scenario.element(app,"boardInning-1").isHittable)
+        Scenario.capture(app,name:"P14 \(index) · 1~9회 조회·합계 고정",test:self)
+        let runners=app.buttons.matching(NSPredicate(format:"label CONTAINS %@","주자 정보 보기")).firstMatch
+        Scenario.waitEnabled(runners,app:app);runners.tap()
+        XCTAssertTrue(Scenario.element(app,"runnerDetailsSheet").waitForExistence(timeout:15))
+        XCTAssertTrue(app.staticTexts["자동주자 · 배치 이유"].exists)
+        Scenario.capture(app,name:"P14 \(index) · 자동주자 배치 이유·원 책임",test:self)
+        Scenario.tap(app,"closeRunnerDetails")
+        XCTAssertTrue(Scenario.element(app,"boardInning-1").isHittable)
+        Scenario.waitEnabled(app.buttons["gameAutomatic"],app:app);Scenario.tap(app,"gameAutomatic")
+        Scenario.tap(app,"진행하고 결과 저장")
+        XCTAssertTrue(Scenario.element(app,"gameResultSaved").waitForExistence(timeout:45))
+        Scenario.capture(app,name:"P14 \(index) · 원 경기 결과 저장",test:self)
+        app.terminate();app.launch()
+        Scenario.waitHome(app);Scenario.openGame(app,completed:true)
+        XCTAssertTrue(Scenario.element(app,"gameResultSaved").waitForExistence(timeout:20))
+    }
+}

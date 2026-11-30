@@ -60,6 +60,7 @@ extension CareerMatch {
     }
 
     mutating func applyCoachRunnerChange() {
+        if bench != nil {autoBenchRunnerChange();return}
         guard !completed, half >= 12, abs(homeScore - awayScore) <= 2, balls == 0, strikes == 0,
               let management = runnerManagement, management.change(home: half % 2 == 1) == nil,
               let records = playerRecords, let last = records.plateTrace?.last,
@@ -106,6 +107,13 @@ extension CareerMatch {
     }
 
     func validateRunnerManagement() throws {
+        if let state=bench {
+            try battingOrder?.validate()
+            guard runnerManagement?.home == state.home.fielders.first?.player,runnerManagement?.away == state.away.fielders.first?.player,
+                  (playerRecords?.home.runnerChanges ?? []) == (runnerManagement?.changes ?? []).filter({!$0.half.isMultiple(of:2)}),
+                  (playerRecords?.away.runnerChanges ?? []) == (runnerManagement?.changes ?? []).filter({$0.half.isMultiple(of:2)}) else {throw MatchError.invalidRecord}
+            return
+        }
         try battingOrder?.validate()
         if let order = battingOrder, role == "batter", appearance, let position = fieldStats?.position {
             guard (isHome ? order.home : order.away).first == DetailedFieldRules.names.firstIndex(of: position) else { throw MatchError.invalidRecord }
@@ -122,7 +130,7 @@ extension CareerMatch {
               (playerRecords?.away.runnerChanges ?? []) == management.changes.filter({ $0.half % 2 == 0 }) else { throw MatchError.invalidRecord }
         for change in management.changes {
             let battingHome = change.half % 2 == 1
-            guard (12..<18).contains(change.half), change.half <= half, change.order >= 0,
+            guard (12..<maximumHalf).contains(change.half), change.half <= half, change.order >= 0,
                   (1...3).contains(change.base), (1...9).contains(change.slot), change.position != "P",
                   change.original != playerRecords?.careerID.uuidString,
                   playerRecords?.homeTeam(batting: change.half).lineup[change.slot - 1] == change.original,

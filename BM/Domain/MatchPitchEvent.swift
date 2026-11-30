@@ -13,18 +13,22 @@ struct MatchPitchState: Codable, Equatable {
     let homeOrder: Int
     let awayOrder: Int
     let completed: Bool
+    var extraInningsVersion: Int? = nil
     init(_ match: CareerMatch) {
         half = match.half; order = half.isMultiple(of: 2) ? match.awayOrder : match.homeOrder
         outs = match.outs; balls = match.balls; strikes = match.strikes
         home = match.homeScore; away = match.awayScore
         runners = match.runnerProfiles ?? [nil, nil, nil]
         homeOrder = match.homeOrder; awayOrder = match.awayOrder; completed = match.completed
+        extraInningsVersion = match.extraInnings?.version
     }
+    var maximumHalf: Int { extraInningsVersion == 1 ? 24 : 18 }
+    func expectedCompletion(endedHalf: Bool = false) -> Bool { MatchExtraInnings.finished(half: half, home: home, away: away, maximum: maximumHalf, endedHalf: endedHalf) }
     var ids: [String?] { runners.map { $0?.id } }
     var valid: Bool {
         let counts = (0...2).contains(outs) && (0...3).contains(balls) && (0...2).contains(strikes)
         let score = home >= 0 && away >= 0
-        return counts && score && runners.count == 3 && homeOrder >= 0 && awayOrder >= 0
+        return (extraInningsVersion == nil || extraInningsVersion == 1) && (0...maximumHalf).contains(half) && counts && score && runners.count == 3 && homeOrder >= 0 && awayOrder >= 0
             && order == (half.isMultiple(of: 2) ? awayOrder : homeOrder)
     }
     var occupied: String {
@@ -210,7 +214,7 @@ extension CareerMatch {
             responsiblePitcher: pitching?.activeID(home: !home), id: id ?? "batter:\(half):\(order)")
     }
     var pitchEventCatcherDefense: Double {
-        DetailedFieldRules.skills(stats: fieldStats, defending: !offense && appearance, npc: npcDefenders)[1].defense
+        DetailedFieldRules.skills(stats: fieldStats, defending: !offense && ownFieldingActive, npc: npcDefenders)[1].defense
     }
     mutating func appendPitchEvent(kind: MatchPitchEvent.Kind, before: MatchPitchState, movementBefore: MatchPitchState? = nil,
                                   personal: Bool, direct: Bool, observation: MatchCatchObservation? = nil,
@@ -220,8 +224,9 @@ extension CareerMatch {
         let defense = before.half % 2 == 1 ? playerRecords?.away : playerRecords?.home
         let relief = pitching?.change(home: before.half % 2 == 0) != nil
         let batter = attack?.batterID(order: before.order, relief: pitching?.change(home: before.half % 2 == 1) != nil) ?? ""
-        let pitcher = defense?.pitching[relief ? 1 : 0].id ?? ""
-        let catcher = defense?.runnerChanges?.last(where: { $0.position == "C" })?.replacement
+        let pitcher = defense?.pitching[defense?.pitcherIndex(relief: relief) ?? 0].id ?? ""
+        let catcher = defense?.slotChanges?.last(where: { $0.position == "C" })?.incoming
+            ?? defense?.runnerChanges?.last(where: { $0.position == "C" })?.replacement
             ?? defense?.fielding?.first(where: { $0.position == "C" })?.id ?? ""
         let event = MatchPitchEvent(sequence: pitchEventSequence, kind: kind, before: before, after: MatchPitchState(self),
             movementBefore: movementBefore, batter: batter, pitcher: pitcher, catcher: catcher,
@@ -283,12 +288,12 @@ extension CareerMatch {
             observation: observation, credit: advanced ? observation.credit : nil, plateResult: walked ? "볼넷" : nil, play: advanced ? play : nil)
     }
     private mutating func recordLooseCredit(_ credit: MatchLoosePitchCredit, defendingHome: Bool) {
-        let active = pitching?.change(home: defendingHome) == nil ? 0 : 1
+        let active = currentPitcherIndex(home: defendingHome)
         if credit == .wild, role == "pitcher", appearance, defendingHome == isHome, active == 0 { line.wildPitches = (line.wildPitches ?? 0) + 1 }
         if credit == .passed, role == "batter", appearance, defendingHome == isHome, fieldStats?.position == "C" { line.passedBalls = (line.passedBalls ?? 0) + 1 }
         guard var records = playerRecords else { return }
         var team = defendingHome ? records.home : records.away
-        let index = pitching?.change(home: defendingHome) == nil ? 0 : 1
+        let index = currentPitcherIndex(home: defendingHome)
         if credit == .wild {
             team.pitching[index].counts.wildPitches = (team.pitching[index].counts.wildPitches ?? 0) + 1
         } else if let row = team.fielding?.lastIndex(where: { $0.position == "C" }) {
@@ -314,28 +319,28 @@ extension CareerMatch {
             for goal in goals {
                 if let id = before[goal.from - 1], let row = offense.batting.firstIndex(where: { $0.id == id }) { offense.batting[row].counts.runs += 1 }
             }
-            for tag in responsible { defense.pitching[tag == MatchPitching.reliefID(home: !battingHome) ? 1 : 0].counts.runsAllowed += 1 }
+            for tag in responsible { defense.pitching[MatchPitching.index(tag)].counts.runsAllowed += 1 }
             if var earned = records.earned {
                 rememberOfficialLoose(play, credit: credit)
                 let credits = earned.observeLoose(play, credit: credit)
                 for (tag, count) in credits {
-                    let i = tag == MatchPitching.reliefID(home: !battingHome) ? 1 : 0
+                    let i = MatchPitching.index(tag)
                     defense.pitching[i].counts.earnedRuns = (defense.pitching[i].counts.earnedRuns ?? 0) + count
                 }
                 records.earned = earned
             }
             records.runners = play.afterRunners.map { $0?.id }
             if !goals.isEmpty {
-                let ids = responsible.map { defense.pitching[$0 == MatchPitching.reliefID(home: !battingHome) ? 1 : 0].id }
+                let ids = responsible.map { defense.pitching[MatchPitching.index($0)].id }
                 records.decisions?.observe(home: homeScore + (battingHome ? goals.count : 0), away: awayScore + (battingHome ? 0 : goals.count),
-                    battingHome: battingHome, pitcher: offense.pitching[offense.pitching[1].counts.pitches > 0 ? 1 : 0].id, responsible: ids)
+                    battingHome: battingHome, pitcher: offense.pitching[offense.pitcherIndex(relief: offense.pitching[1].counts.pitches > 0)].id, responsible: ids)
             }
             if battingHome { records.home = offense; records.away = defense } else { records.away = offense; records.home = defense }
             playerRecords = records
         }
         inningScores?.record(runs: goals.count, half: half)
         if battingHome { homeScore += goals.count } else { awayScore += goals.count }
-        if half == 17, homeScore > awayScore {
+        if shouldFinish {
             completed = true
             if var records = playerRecords, var decisions = records.decisions {
                 decisions.finish(records: records); records.decisions = decisions; playerRecords = records
@@ -396,8 +401,8 @@ extension CareerMatch {
             .allSatisfy({ $0 == nil || (0...100_000).contains($0!) }) else { throw MatchError.invalidRecord }
         let pitches = pitchLog?.pitches.count ?? playerRecords.map { $0.home.pitchingTotal.pitches + $0.away.pitchingTotal.pitches } ?? 20_000
         for event in ledger.events {
-            guard (1...max(1, pitches)).contains(event.sequence), (0..<18).contains(event.before.half),
-                  (event.before.half...min(18, event.before.half + 1)).contains(event.after.half),
+            guard (1...max(1, pitches)).contains(event.sequence), (0..<maximumHalf).contains(event.before.half),
+                  (event.before.half...min(maximumHalf, event.before.half + 1)).contains(event.after.half),
                   event.before.valid, event.after.valid, (0...4).contains(event.runs),
                   event.after.home >= event.before.home, event.after.away >= event.before.away,
                   event.before.half.isMultiple(of: 2) ? event.before.home == event.after.home : event.before.away == event.after.away,
@@ -513,7 +518,7 @@ extension CareerMatch {
 
 extension MatchDetailedPlay {
     func validatePitchField() throws {
-        guard let event = pitchEvent, event.id.hasPrefix("pitch:"), (0..<18).contains(half), order >= 0,
+        guard let event = pitchEvent, event.id.hasPrefix("pitch:"), (0..<24).contains(half), order >= 0,
               battedBall == nil, misplay == nil, secondThrow == nil, fly == nil, relay == nil,
               fielder == 1, receiver == 2, hitBases == 0, fielders.count == 9, afterRunners.count == 3,
               [flight, pickupAt, releaseAt, ballAt, controlAt, event.settledAt].allSatisfy({ $0.isFinite && $0 >= 0 }),
@@ -557,6 +562,10 @@ struct MatchTraceBoundary {
             let order = state.half % 2 == 1 ? state.homeOrder : state.awayOrder
             let key = "\(state.half):\(order)"
             guard changedAt != key else { return }
+            if state.outs == 0, state.runners.allSatisfy({ $0 == nil }),
+               let placement = match.extraInnings?.placements.first(where: { $0.half == state.half && $0.order == order }) {
+                state.runners = [nil, placement.runner.id, nil]
+            }
             let team = state.half % 2 == 1 ? match.playerRecords?.home : match.playerRecords?.away
             for change in team?.runnerChanges ?? [] where change.half == state.half && change.order == order {
                 guard state.runners[change.base - 1] == change.original || state.runners[change.base - 1] == change.replacement else { throw MatchError.invalidRecord }

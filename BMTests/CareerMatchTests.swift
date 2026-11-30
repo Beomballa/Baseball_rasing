@@ -1,4 +1,5 @@
 import XCTest
+import Darwin
 import SwiftData
 import SwiftUI
 import AVFoundation
@@ -1432,6 +1433,9 @@ import AVFoundation
         let (p,s)=try growthSetup(in:c),row=try ready(p,s,in:c)
         var old=try row.snapshot();old.npcFielders=nil;old.pitchEvents=nil;old.running=nil;old.runnerManagement=nil;old.battingOrder=nil
         old.npcAttack=nil;old.playerRecords=nil;old.preparation=nil;old.inningScores=nil;old.pitchLog=nil;old.npcReadiness=nil
+        // NPC 이전 저장에는 후속 명단·자격·공식 검토 원장도 없다.
+        old.bench=nil;old.eligibility=nil;old.lineupSeasons=nil;old.officialReview=nil;old.specialRulesVersion=nil;old.appealRulesVersion=nil
+        old.pitching?.version=1;old.pitching?.active=nil;old.pitching?.counts=nil;old.pitching?.exits=nil
         row.payload=try JSONEncoder().encode(old);try c.save()
         let original=row.payload
         XCTAssertEqual(try CareerMatchStore.start(player:p,state:s,in:c).payload,original)
@@ -2071,6 +2075,464 @@ extension CareerMatchTests {
             record.payload = try JSONEncoder().encode(match)
             try context.save()
             XCTAssertEqual(try record.snapshot().lineupSeasons?.count, 2)
+        }
+    }
+}
+
+@MainActor extension CareerMatchTests {
+    private func continuationPitcher(in context: ModelContext) throws -> (CareerPlayer, CareerCalendarState, CareerMatchRecord) {
+        let (player, calendar) = try growthSetup(role: .pitcher, in: context)
+        player.fatigue = 40; try context.save()
+        let record = try ready(player, calendar, in: context)
+        while try record.snapshot().line.pitches < 14 {
+            try CareerMatchStore.advance(player: player, state: calendar, record: record,
+                revision: record.revision, input: .pitch, pitchCode: "four-seam", in: context)
+        }
+        return (player, calendar, record)
+    }
+
+    func testV271ContinuationWorkloadRoundingPreservesFractionAndRejectsDuplicatePosting() throws {
+        var ledger = MatchContinuation(originalDate: "2026-04-01", fixtureNumber: 1,
+            homeID: "a", awayID: "b", activeDate: "2026-04-01", sessionRawCost: 0, sessionFatigue: 20)
+        XCTAssertEqual(try ledger.post(total: 6, on: "2026-04-01"), 6)
+        XCTAssertThrowsError(try ledger.post(total: 6, on: "2026-04-01"))
+        XCTAssertEqual(try ledger.post(total: 13, on: "2026-04-03"), 7)
+        XCTAssertEqual(ledger.postings.map(\.delta).reduce(0,+), 13)
+        XCTAssertThrowsError(try ledger.post(total: 12, on: "2026-04-04"))
+        var match = growthSample(role: "pitcher")
+        ledger.sessionFatigue = 20; ledger.sessionRawCost = 5.32; ledger.sessionPostedCost = 6
+        match.continuation = ledger; match.fatigueCost = 5.7
+        XCTAssertEqual(match.executionFatigue, 20, accuracy: 0.0001)
+        match.fatigueCost = 12.92
+        XCTAssertEqual(match.executionFatigue, 26.92, accuracy: 0.0001)
+    }
+
+    func testV271SuspendAndReservationFailureRollbackAndDateRecoveryOnce() throws {
+        enum Failure: Error { case injected }
+        let container = try CareerStore.makeContainer(inMemory: true), context = container.mainContext
+        let (player, calendar, record) = try continuationPitcher(in: context)
+        let original = try record.snapshot(), payload = record.payload, fatigue = player.fatigue
+        let revision = record.revision, calendarRevision = calendar.revision
+        XCTAssertEqual(original.line.pitches, 14)
+        XCTAssertThrowsError(try CareerMatchStore.suspend(player: player, state: calendar, record: record,
+            revision: revision, in: context, save: { _ in throw Failure.injected }))
+        XCTAssertEqual(record.payload, payload); XCTAssertEqual(record.revision, revision)
+        XCTAssertEqual(calendar.revision, calendarRevision); XCTAssertEqual(player.fatigue, fatigue)
+        try CareerMatchStore.suspend(player: player, state: calendar, record: record, revision: revision, in: context)
+        XCTAssertEqual(player.fatigue, min(100, fatigue + original.appliedFatigueCost))
+        XCTAssertFalse(record.completed); XCTAssertEqual(try record.snapshot().random, original.random)
+        XCTAssertThrowsError(try CareerMatchStore.suspend(player: player, state: calendar, record: record, revision: revision, in: context))
+        let held = record.payload, heldFatigue = player.fatigue, heldRevision = record.revision
+        XCTAssertThrowsError(try CareerMatchStore.scheduleResume(player: player, state: calendar, record: record,
+            revision: heldRevision, on: GameDate("2026-04-03"), in: context, save: { _ in throw Failure.injected }))
+        XCTAssertEqual(record.payload, held); XCTAssertEqual(player.fatigue, heldFatigue)
+        try CareerMatchStore.scheduleResume(player: player, state: calendar, record: record,
+            revision: heldRevision, on: GameDate("2026-04-03"), in: context)
+        try CalendarProgression.advanceDay(player: player, state: calendar, revision: calendar.revision, in: context)
+        XCTAssertEqual(player.gameDate, "2026-04-02")
+        XCTAssertEqual(player.fatigue, max(0, heldFatigue - 4))
+        XCTAssertFalse(calendar.hasAction(on: player.gameDate))
+        XCTAssertEqual(try record.snapshot().line.pitches, 14)
+        XCTAssertEqual(try record.snapshot().continuation?.postings.count, 1)
+    }
+
+    func testV271DiskResumePreparationTrainingGrowthAndCompletionFailureApplyOnce() throws {
+        enum Failure: Error { case injected }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("continuation.store")
+        try autoreleasepool {
+            let container = try CareerStore.makeContainer(url: url), context = container.mainContext
+            let (p,s,r) = try continuationPitcher(in: context)
+            try CareerMatchStore.suspend(player:p,state:s,record:r,revision:r.revision,in:context)
+            try CareerMatchStore.scheduleResume(player:p,state:s,record:r,revision:r.revision,on:GameDate("2026-04-03"),in:context)
+            try CalendarProgression.advanceDay(player:p,state:s,revision:s.revision,in:context)
+            let training = try CareerTrainingStore.start(player:p,state:s,kind:.mental,in:context)
+            for index in 0..<5 {
+                let sample = try training.snapshot()
+                let answer = RawTrainingRules.question(targets: sample.targets, round: index).answer
+                try CareerTrainingStore.attempt(player:p,state:s,record:training,revision:training.revision,
+                    input:TrainingInput(choice: answer),in:context)
+            }
+            XCTAssertTrue(training.completed)
+            try CalendarProgression.advanceDay(player:p,state:s,revision:s.revision,in:context)
+        }
+        let completed: Data = try autoreleasepool {
+            let container = try CareerStore.makeContainer(url:url),context = container.mainContext
+            let p = try XCTUnwrap(context.fetch(FetchDescriptor<CareerPlayer>()).first)
+            let s = try XCTUnwrap(context.fetch(FetchDescriptor<CareerCalendarState>()).first)
+            let r = try XCTUnwrap(context.fetch(FetchDescriptor<CareerMatchRecord>()).first)
+            let payload=r.payload, fatigue=p.fatigue
+            XCTAssertEqual(try CareerMatchStore.start(player:p,state:s,in:context).key,r.key)
+            XCTAssertEqual(r.payload,payload)
+            XCTAssertThrowsError(try CareerMatchStore.resume(player:p,state:s,record:r,revision:r.revision,in:context))
+            XCTAssertEqual(p.fatigue,fatigue); XCTAssertEqual(r.payload,payload)
+            try CalendarProgression.rest(player:p,state:s,revision:s.revision,in:context)
+            let preparedFatigue=p.fatigue, before=try r.snapshot(), resumeRevision=r.revision
+            XCTAssertThrowsError(try CareerMatchStore.resume(player:p,state:s,record:r,revision:resumeRevision,in:context,save:{_ in throw Failure.injected}))
+            XCTAssertEqual(r.revision,resumeRevision);XCTAssertEqual(try r.snapshot(),before)
+            try CareerMatchStore.resume(player:p,state:s,record:r,revision:r.revision,in:context)
+            XCTAssertEqual(p.fatigue,preparedFatigue)
+            XCTAssertEqual(try r.snapshot().line,before.line);XCTAssertEqual(try r.snapshot().random,before.random)
+            XCTAssertEqual(try r.snapshot().executionFatigue,Double(preparedFatigue))
+            let mental=try CareerTrainingStore.value(player:p,code:nil,kind:.mental,in:context)
+            let activePayload=r.payload,activeRevision=r.revision,calendarRevision=s.revision
+            XCTAssertThrowsError(try CareerMatchStore.advance(player:p,state:s,record:r,revision:r.revision,input:.automatic,in:context,save:{_ in throw Failure.injected}))
+            XCTAssertEqual(r.payload,activePayload);XCTAssertEqual(r.revision,activeRevision)
+            XCTAssertEqual(s.revision,calendarRevision);XCTAssertEqual(p.fatigue,preparedFatigue)
+            XCTAssertEqual(try CareerTrainingStore.value(player:p,code:nil,kind:.mental,in:context),mental)
+            try CareerMatchStore.advance(player:p,state:s,record:r,revision:r.revision,input:.automatic,in:context)
+            let finished=try r.snapshot(),posted=before.continuation!.postedCost
+            XCTAssertTrue(finished.completed)
+            XCTAssertEqual(p.fatigue,min(100,preparedFatigue+finished.appliedFatigueCost-posted))
+            XCTAssertGreaterThanOrEqual(try CareerTrainingStore.value(player:p,code:nil,kind:.mental,in:context),mental)
+            XCTAssertEqual(try CareerMatchStore.annualAbilityXP(playerID:p.id,year:2026,in:context),finished.abilityExperience?.result?.rawXP)
+            XCTAssertEqual(finished.continuation?.postings.count,2)
+            let finalFatigue=p.fatigue
+            XCTAssertThrowsError(try CareerMatchStore.advance(player:p,state:s,record:r,revision:r.revision,input:.automatic,in:context))
+            XCTAssertEqual(p.fatigue,finalFatigue)
+            return r.payload
+        }
+        try autoreleasepool {
+            let container=try CareerStore.makeContainer(url:url),c=container.mainContext
+            let p=try XCTUnwrap(c.fetch(FetchDescriptor<CareerPlayer>()).first),s=try XCTUnwrap(c.fetch(FetchDescriptor<CareerCalendarState>()).first)
+            let r=try XCTUnwrap(c.fetch(FetchDescriptor<CareerMatchRecord>()).first),fatigue=p.fatigue
+            XCTAssertEqual(try CareerMatchStore.start(player:p,state:s,in:c).payload,completed)
+            XCTAssertEqual(p.fatigue,fatigue);XCTAssertFalse(c.hasChanges)
+        }
+    }
+
+    func testV271LaterGameCanCompleteBeforeSuspendedGameUsingActualCompletionXPOrder() throws {
+        let container=try CareerStore.makeContainer(inMemory:true),c=container.mainContext
+        let (p,s)=try growthSetup(in:c)
+        try exerciseCompletionOrderXP(player:p,state:s,in:c)
+    }
+
+    // 같은 저장 원본을 복제해 선수 ID·경기 난수·날짜·XP 입력을 바꾸지 않고 반복한다.
+    func testV271CompletionOrderXPRepeatsSameSavedInput() throws {
+        let folder=FileManager.default.temporaryDirectory.appendingPathComponent("xp-repeat-"+UUID().uuidString)
+        try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+        defer {try? FileManager.default.removeItem(at:folder)}
+        let base=folder.appendingPathComponent("base.store"),snapshot=folder.appendingPathComponent("snapshot.store")
+        try autoreleasepool {
+            let container=try CareerStore.makeContainer(url:base)
+            _ = try growthSetup(in:container.mainContext)
+            try SaveArchiveStore.snapshot(from:base,to:snapshot)
+            let attachment=XCTAttachment(data:try Data(contentsOf:snapshot),uniformTypeIdentifier:"public.data")
+            attachment.name="XP-initial-same-input.store";attachment.lifetime = .keepAlways;add(attachment)
+        }
+        for index in 0..<4 {
+            try autoreleasepool {
+                let url=folder.appendingPathComponent("repeat-\(index).store")
+                try FileManager.default.copyItem(at:snapshot,to:url)
+                let container=try CareerStore.makeContainer(url:url),c=container.mainContext
+                let p=try XCTUnwrap(c.fetch(FetchDescriptor<CareerPlayer>()).first)
+                let s=try XCTUnwrap(c.fetch(FetchDescriptor<CareerCalendarState>()).first)
+                try exerciseCompletionOrderXP(player:p,state:s,in:c)
+            }
+        }
+    }
+
+    private func exerciseCompletionOrderXP(player p:CareerPlayer,state s:CareerCalendarState,in c:ModelContext) throws {
+        let started=ProcessInfo.processInfo.systemUptime,cpu=clock()
+        func mark(_ stage:String) {
+            // watchdog 종료 직전에도 마지막 완료 단계를 읽을 수 있도록 버퍼 없이 남긴다.
+            let line="P13_XP \(p.id) \(String(format:"%.4f",ProcessInfo.processInfo.systemUptime-started))s cpu=\(String(format:"%.4f",Double(clock()-cpu)/Double(CLOCKS_PER_SEC)))s \(stage)\n"
+            FileHandle.standardError.write(Data(line.utf8))
+        }
+        mark("initial-data")
+        // 과거 지급 78 XP를 고정해 완료 순서가 뒤집힐 때 연간 잔여 2 XP의 선점을 확인한다.
+        for index in 0..<30 {
+            var past=growthSample(annual:TrainingRules.round(Double(index)*2.6))
+            past.half=18;past.line.plateAppearances=4;past.line.atBats=4;past.line.hits=4
+            let paid=try growthResult(past)
+            past.abilityExperience?.result=paid
+            let fixture=SeasonFixture(number:index+1,date:try GameDate("2026-01-01").adding(days:index),
+                homeID:p.schoolID,awayID:"hs-ref-002")
+            let row=try CareerMatchRecord(player:p,fixture:fixture,match:past)
+            row.completed=true;c.insert(row)
+        }
+        mark("initial-save");try c.save();mark("initial-saved")
+        XCTAssertEqual(try CareerMatchStore.annualAbilityXP(playerID:p.id,year:2026,in:c),78)
+        mark("start-first");let first=try ready(p,s,in:c)
+        try CareerMatchStore.advance(player:p,state:s,record:first,revision:first.revision,input:.swing,in:c)
+        try CareerMatchStore.suspend(player:p,state:s,record:first,revision:first.revision,in:c)
+        try CareerMatchStore.scheduleResume(player:p,state:s,record:first,revision:first.revision,on:GameDate("2026-04-09"),in:c)
+        while p.gameDate < "2026-04-07" {
+            mark("date-"+p.gameDate)
+            if !s.hasAction(on:p.gameDate) {try CalendarProgression.rest(player:p,state:s,revision:s.revision,in:c)}
+            try CalendarProgression.advanceDay(player:p,state:s,revision:s.revision,in:c)
+        }
+        mark("start-second");let second=try ready(p,s,in:c)
+        mark("second-automatic seed=\(try second.snapshot().random)")
+        try CareerMatchStore.advance(player:p,state:s,record:second,revision:second.revision,input:.automatic,in:c)
+        mark("second-done");let secondXP=try XCTUnwrap(second.snapshot().abilityExperience?.result?.rawXP)
+        let secondCompleted=try second.snapshot()
+        let actualSecond=try XCTUnwrap(secondCompleted.abilityExperience)
+        let uncappedSecond=MatchAbilityExperience(year:actualSecond.year,age:actualSecond.age,fatigue:actualSecond.fatigue,before:actualSecond.before,annualBefore:0)
+        XCTAssertEqual(secondXP,min(2,uncappedSecond.reward(for:secondCompleted).rawXP))
+        let paidPayload=second.payload
+        XCTAssertEqual(try second.snapshot().completionSettlement?.order,1)
+        while p.gameDate < "2026-04-09" {
+            mark("later-date-"+p.gameDate)
+            if !s.hasAction(on:p.gameDate) {try CalendarProgression.rest(player:p,state:s,revision:s.revision,in:c)}
+            try CalendarProgression.advanceDay(player:p,state:s,revision:s.revision,in:c)
+        }
+        try CalendarProgression.rest(player:p,state:s,revision:s.revision,in:c)
+        mark("resume-first");try CareerMatchStore.resume(player:p,state:s,record:first,revision:first.revision,in:c)
+        mark("first-automatic seed=\(try first.snapshot().random)")
+        try CareerMatchStore.advance(player:p,state:s,record:first,revision:first.revision,input:.automatic,in:c)
+        mark("first-done");let completed=try first.snapshot()
+        XCTAssertEqual(completed.completionSettlement?.order,2)
+        XCTAssertEqual(completed.abilityExperience?.annualBefore,78+secondXP)
+        XCTAssertEqual(completed.abilityExperience?.result?.rawXP,2-secondXP)
+        XCTAssertEqual(try CareerMatchStore.annualAbilityXP(playerID:p.id,year:2026,in:c),80)
+        XCTAssertEqual(second.payload,paidPayload)
+        XCTAssertEqual(first.gameDate,"2026-04-01");XCTAssertEqual(second.gameDate,"2026-04-07")
+        mark("verified-78-to-80-once")
+    }
+}
+
+@MainActor extension CareerMatchTests {
+    func testV271DaySaveFailureRestoresDateActionAndRecoveryWithoutRepeatingPostedCost() throws {
+        enum Failure: Error { case injected }
+        let container=try CareerStore.makeContainer(inMemory:true),c=container.mainContext
+        let (p,s,r)=try continuationPitcher(in:c)
+        try CareerMatchStore.suspend(player:p,state:s,record:r,revision:r.revision,in:c)
+        let payload=r.payload,date=p.gameDate,fatigue=p.fatigue,revision=s.revision,action=s.actionDate
+        XCTAssertThrowsError(try CalendarProgression.advanceDay(player:p,state:s,revision:revision,in:c,save:{_ in throw Failure.injected}))
+        XCTAssertEqual(p.gameDate,date);XCTAssertEqual(p.fatigue,fatigue);XCTAssertEqual(s.actionDate,action)
+        XCTAssertEqual(s.revision,revision);XCTAssertEqual(r.payload,payload)
+        try CalendarProgression.advanceDay(player:p,state:s,revision:revision,in:c)
+        XCTAssertEqual(p.gameDate,"2026-04-02");XCTAssertEqual(p.fatigue,max(0,fatigue-4))
+        XCTAssertEqual(r.payload,payload)
+        XCTAssertThrowsError(try CalendarProgression.advanceDay(player:p,state:s,revision:revision,in:c))
+        XCTAssertEqual(p.fatigue,max(0,fatigue-4))
+    }
+
+    func testV271FatigueClampsDoNotLosePostedCostAndLegacyCannotBeRetrofitted() throws {
+        for initial in [0,99] {
+            let container=try CareerStore.makeContainer(inMemory:true),c=container.mainContext
+            let (p,s,r)=try continuationPitcher(in:c)
+            let total=try r.snapshot().appliedFatigueCost
+            p.fatigue=initial;try c.save()
+            try CareerMatchStore.suspend(player:p,state:s,record:r,revision:r.revision,in:c)
+            XCTAssertEqual(p.fatigue,min(100,initial+total))
+            XCTAssertEqual(try r.snapshot().continuation?.postedCost,total)
+            try CalendarProgression.advanceDay(player:p,state:s,revision:s.revision,in:c)
+            XCTAssertEqual(p.fatigue,max(0,min(100,initial+total)-4))
+            XCTAssertEqual(try r.snapshot().continuation?.postedCost,total)
+        }
+        let container=try CareerStore.makeContainer(inMemory:true),c=container.mainContext
+        let (p,s)=try growthSetup(in:c),r=try ready(p,s,in:c)
+        var legacy=try r.snapshot();legacy.continuationVersion=nil
+        r.payload=try JSONEncoder().encode(legacy);try c.save()
+        let payload=r.payload,fatigue=p.fatigue
+        XCTAssertThrowsError(try CareerMatchStore.suspend(player:p,state:s,record:r,revision:r.revision,in:c))
+        XCTAssertEqual(try CareerMatchStore.start(player:p,state:s,in:c).payload,payload)
+        XCTAssertEqual(p.fatigue,fatigue);XCTAssertFalse(c.hasChanges)
+    }
+}
+
+@MainActor extension CareerMatchTests {
+    func testV271NonAppearanceContinuationDoesNotRequireOrConsumePersonalAction() throws {
+        let container=try CareerStore.makeContainer(inMemory:true),c=container.mainContext
+        let (p,s)=try growthSetup(role:.pitcher,in:c)
+        p.gameDate="2026-04-07";try c.save()
+        let r=try ready(p,s,in:c)
+        XCTAssertFalse(r.appearance)
+        try CareerMatchStore.suspend(player:p,state:s,record:r,revision:r.revision,in:c)
+        try CalendarProgression.advanceDay(player:p,state:s,revision:s.revision,in:c)
+        XCTAssertFalse(s.hasAction(on:p.gameDate))
+        let fatigue=p.fatigue
+        try CareerMatchStore.scheduleResume(player:p,state:s,record:r,revision:r.revision,on:GameDate(p.gameDate),in:c)
+        try CareerMatchStore.resume(player:p,state:s,record:r,revision:r.revision,in:c)
+        try CareerMatchStore.advance(player:p,state:s,record:r,revision:r.revision,input:.automatic,in:c)
+        XCTAssertTrue(r.completed);XCTAssertFalse(s.hasAction(on:p.gameDate))
+        XCTAssertEqual(p.fatigue,fatigue);XCTAssertEqual(try r.snapshot().line,MatchLine())
+        XCTAssertEqual(try CareerMatchStore.annualAbilityXP(playerID:p.id,year:2026,in:c),0)
+    }
+}
+
+@MainActor extension CareerMatchTests {
+    private func resumeCheck(_ row: CareerMatchRecord, on date: String,
+                             home: MatchResumeRosterCheck.Status = .eligible,
+                             away: MatchResumeRosterCheck.Status = .eligible) throws -> MatchResumeRosterConfirmation {
+        let continuation = try XCTUnwrap(row.snapshot().continuation)
+        return MatchResumeRosterConfirmation(key: row.key, revision: row.revision,
+            check: MatchResumeRosterCheck(date: date, homeID: continuation.homeID, awayID: continuation.awayID,
+                                         home: home, away: away))
+    }
+    private func heldBatter(in context: ModelContext) throws -> (CareerPlayer, CareerCalendarState, CareerMatchRecord) {
+        let (player, state) = try growthSetup(in: context), row = try ready(player, state, in: context)
+        try CareerMatchStore.advance(player: player, state: state, record: row, revision: row.revision, input: .watch, in: context)
+        try CareerMatchStore.suspend(player: player, state: state, record: row, revision: row.revision, in: context)
+        return (player, state, row)
+    }
+    private func advanceHeld(to date: String, player: CareerPlayer, state: CareerCalendarState, in context: ModelContext) throws {
+        while player.gameDate < date {
+            if !state.hasAction(on: player.gameDate) {
+                try CalendarProgression.rest(player: player, state: state, revision: state.revision, in: context)
+            }
+            try CalendarProgression.advanceDay(player: player, state: state, revision: state.revision, in: context)
+        }
+    }
+
+    func testResumeRosterUnknownKeepsReservationAndExhaustionReleaseIsAtomic() throws {
+        enum Failure: Error { case save }
+        let container = try CareerStore.makeContainer(inMemory: true), context = container.mainContext
+        let (p,s,r) = try heldBatter(in: context)
+        try CareerMatchStore.scheduleResume(player:p,state:s,record:r,revision:r.revision,on:GameDate("2026-04-03"),in:context)
+        let fatigue = p.fatigue, line = try r.snapshot().line, rng = try r.snapshot().random
+        _ = try CareerMatchStore.reviewResumeRosters(player:p,state:s,revision:s.revision,
+            confirmations:[resumeCheck(r,on:p.gameDate,home:.unknown)],in:context)
+        XCTAssertEqual(try r.snapshot().continuation?.resumeDate,"2026-04-03")
+        XCTAssertEqual(try r.snapshot().continuation?.rosterCheck?.outcome,.unknown)
+        let payload = r.payload, revision = r.revision, calendarRevision = s.revision
+        _ = try CareerMatchStore.reviewResumeRosters(player:p,state:s,revision:s.revision,
+            confirmations:[resumeCheck(r,on:p.gameDate,home:.unknown)],in:context)
+        XCTAssertEqual(r.payload,payload);XCTAssertEqual(r.revision,revision);XCTAssertEqual(s.revision,calendarRevision)
+        let shortage = try resumeCheck(r,on:p.gameDate,home:.exhausted)
+        XCTAssertThrowsError(try CareerMatchStore.reviewResumeRosters(player:p,state:s,revision:s.revision,
+            confirmations:[shortage],in:context,save:{_ in throw Failure.save}))
+        XCTAssertEqual(r.payload,payload);XCTAssertEqual(s.revision,calendarRevision)
+        _ = try CareerMatchStore.reviewResumeRosters(player:p,state:s,revision:s.revision,confirmations:[shortage],in:context)
+        XCTAssertEqual(try r.snapshot().continuation?.phase,.held);XCTAssertNil(try r.snapshot().continuation?.resumeDate)
+        XCTAssertEqual(p.fatigue,fatigue);XCTAssertEqual(try r.snapshot().line,line);XCTAssertEqual(try r.snapshot().random,rng)
+        try CalendarProgression.advanceDay(player:p,state:s,revision:s.revision,in:context)
+        XCTAssertEqual(p.gameDate,"2026-04-02")
+    }
+
+    func testResumeRosterConfirmedTodayAllocatesTodayAndResumeStillNeedsPreparation() throws {
+        let container = try CareerStore.makeContainer(inMemory:true), c = container.mainContext
+        let (p,s,r) = try heldBatter(in:c)
+        _ = try CareerMatchStore.reviewResumeRosters(player:p,state:s,revision:s.revision,
+            confirmations:[resumeCheck(r,on:p.gameDate,home:.exhausted)],in:c)
+        try advanceHeld(to:"2026-04-03",player:p,state:s,in:c)
+        XCTAssertFalse(try CalendarProgression.hasGameToday(player:p,state:s))
+        let before = try r.snapshot(),fatigue = p.fatigue
+        let assigned = try CareerMatchStore.reviewResumeRosters(player:p,state:s,revision:s.revision,
+            confirmations:[resumeCheck(r,on:p.gameDate)],in:c)
+        XCTAssertEqual(assigned[r.key],p.gameDate)
+        XCTAssertEqual(try CareerMatchStore.start(player:p,state:s,in:c).key,r.key)
+        XCTAssertThrowsError(try CareerMatchStore.resume(player:p,state:s,record:r,revision:r.revision,in:c))
+        try CalendarProgression.rest(player:p,state:s,revision:s.revision,in:c)
+        try CareerMatchStore.resume(player:p,state:s,record:r,revision:r.revision,in:c)
+        XCTAssertEqual(try r.snapshot().line,before.line);XCTAssertEqual(try r.snapshot().random,before.random)
+        XCTAssertEqual(p.fatigue,max(0,fatigue-18));XCTAssertEqual(r.gameDate,"2026-04-01")
+        XCTAssertThrowsError(try CareerMatchStore.resume(player:p,state:s,record:r,revision:r.revision,in:c))
+    }
+
+    func testResumeRosterFutureReservationRequiresFreshCheckAndUnknownDoesNotMoveIt() throws {
+        let container = try CareerStore.makeContainer(inMemory:true), c = container.mainContext
+        let (p,s,r) = try heldBatter(in:c)
+        let assigned = try CareerMatchStore.reviewResumeRosters(player:p,state:s,revision:s.revision,
+            confirmations:[resumeCheck(r,on:p.gameDate)],in:c)
+        XCTAssertEqual(assigned[r.key],"2026-04-02")
+        try CalendarProgression.advanceDay(player:p,state:s,revision:s.revision,in:c)
+        try CalendarProgression.rest(player:p,state:s,revision:s.revision,in:c)
+        XCTAssertThrowsError(try CareerMatchStore.resume(player:p,state:s,record:r,revision:r.revision,in:c))
+        _ = try CareerMatchStore.reviewResumeRosters(player:p,state:s,revision:s.revision,
+            confirmations:[resumeCheck(r,on:p.gameDate,away:.unknown)],in:c)
+        XCTAssertEqual(try r.snapshot().continuation?.resumeDate,p.gameDate)
+        XCTAssertThrowsError(try CareerMatchStore.resume(player:p,state:s,record:r,revision:r.revision,in:c))
+        XCTAssertThrowsError(try CalendarProgression.advanceDay(player:p,state:s,revision:s.revision,in:c))
+        _ = try CareerMatchStore.reviewResumeRosters(player:p,state:s,revision:s.revision,
+            confirmations:[resumeCheck(r,on:p.gameDate)],in:c)
+        try CareerMatchStore.resume(player:p,state:s,record:r,revision:r.revision,in:c)
+        XCTAssertEqual(try r.snapshot().continuation?.phase,.active)
+    }
+
+    func testResumeRosterBatchUsesOriginalDateOrderAndPreservesEarlierReservation() throws {
+        let container = try CareerStore.makeContainer(inMemory:true), c = container.mainContext
+        let (p,s,first) = try heldBatter(in:c)
+        try advanceHeld(to:"2026-04-07",player:p,state:s,in:c)
+        let second = try ready(p,s,in:c)
+        try CareerMatchStore.advance(player:p,state:s,record:second,revision:second.revision,input:.watch,in:c)
+        try CareerMatchStore.suspend(player:p,state:s,record:second,revision:second.revision,in:c)
+        let assigned = try CareerMatchStore.reviewResumeRosters(player:p,state:s,revision:s.revision,
+            confirmations:[resumeCheck(second,on:p.gameDate),resumeCheck(first,on:p.gameDate)],in:c)
+        XCTAssertEqual(assigned[first.key],"2026-04-08")
+        // 7일의 정규 경기는 보류됐어도 정규 일정으로 보호하므로 실제 첫 공통 빈 날은 8일이다.
+        XCTAssertEqual(try first.snapshot().continuation?.resumeDate,"2026-04-08")
+        XCTAssertEqual(try second.snapshot().continuation?.resumeDate,"2026-04-09")
+        let firstDate = try first.snapshot().continuation?.resumeDate
+        _ = try CareerMatchStore.reviewResumeRosters(player:p,state:s,revision:s.revision,
+            confirmations:[resumeCheck(second,on:p.gameDate,home:.exhausted)],in:c)
+        _ = try CareerMatchStore.reviewResumeRosters(player:p,state:s,revision:s.revision,
+            confirmations:[resumeCheck(second,on:p.gameDate)],in:c)
+        XCTAssertEqual(try first.snapshot().continuation?.resumeDate,firstDate)
+        XCTAssertEqual(try second.snapshot().continuation?.resumeDate,"2026-04-09")
+    }
+
+    func testResumeRosterForeignFutureDuplicateAndStaleEvidenceCannotChangeReservation() throws {
+        let container = try CareerStore.makeContainer(inMemory:true), c = container.mainContext
+        let (p,s,r) = try heldBatter(in:c), original = r.payload,revision = s.revision
+        let valid = try resumeCheck(r,on:p.gameDate)
+        let wrong = MatchResumeRosterConfirmation(key:r.key,revision:r.revision,check:
+            MatchResumeRosterCheck(date:p.gameDate,homeID:"foreign",awayID:valid.check.awayID,home:.eligible,away:.eligible))
+        let future = try resumeCheck(r,on:"2026-04-02")
+        let stale = MatchResumeRosterConfirmation(key:r.key,revision:r.revision+1,check:valid.check)
+        for confirmations in [[wrong],[future],[stale],[valid,valid]] {
+            XCTAssertThrowsError(try CareerMatchStore.reviewResumeRosters(player:p,state:s,revision:s.revision,
+                confirmations:confirmations,in:c))
+            XCTAssertEqual(r.payload,original);XCTAssertEqual(s.revision,revision)
+        }
+        _ = try CareerMatchStore.reviewResumeRosters(player:p,state:s,revision:s.revision,confirmations:[valid],in:c)
+        XCTAssertThrowsError(try CareerMatchStore.reviewResumeRosters(player:p,state:s,revision:revision,confirmations:[valid],in:c))
+    }
+
+    func testResumeSchedulingSkipsBothTeamsAndReservedDatesWithoutLookingAtOtherTeams() throws {
+        let continuation = MatchContinuation(originalDate:"2026-04-01",fixtureNumber:1,homeID:"a",awayID:"b",
+            activeDate:"2026-04-01",sessionRawCost:0,sessionFatigue:0)
+        let fixtures = [
+            SeasonFixture(number:2,date:try GameDate("2026-04-02"),homeID:"a",awayID:"c"),
+            SeasonFixture(number:2,date:try GameDate("2026-04-03"),homeID:"d",awayID:"b"),
+            SeasonFixture(number:2,date:try GameDate("2026-04-05"),homeID:"c",awayID:"d")]
+        let day = try MatchResumeScheduling.firstFreeDate(for:continuation,confirmedOn:GameDate("2026-04-01"),
+            occupied:["2026-04-04"],fixtures:{_ in fixtures})
+        XCTAssertEqual(day.description,"2026-04-05")
+        var delayed = continuation;delayed.activeDate="2026-09-22"
+        XCTAssertEqual(try MatchResumeScheduling.firstFreeDate(for:delayed,confirmedOn:GameDate("2026-09-22"),
+            occupied:[],fixtures:{_ in fixtures}).description,"2026-09-23")
+    }
+
+    func testResumeRosterDiskReopenAndFailedAllocationRetryDoNotDuplicateCostOrGame() throws {
+        enum Failure: Error { case save }
+        let directory=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)
+        defer {try? FileManager.default.removeItem(at:directory)}
+        let url=directory.appendingPathComponent("resume-scheduling.store")
+        let originalKey: String = try autoreleasepool {
+            let container=try CareerStore.makeContainer(url:url),c=container.mainContext
+            let (p,s,r)=try heldBatter(in:c)
+            _ = try CareerMatchStore.reviewResumeRosters(player:p,state:s,revision:s.revision,
+                confirmations:[resumeCheck(r,on:p.gameDate,home:.exhausted)],in:c)
+            try CalendarProgression.advanceDay(player:p,state:s,revision:s.revision,in:c)
+            return r.key
+        }
+        try autoreleasepool {
+            let container=try CareerStore.makeContainer(url:url),c=container.mainContext
+            let p=try XCTUnwrap(c.fetch(FetchDescriptor<CareerPlayer>()).first),s=try XCTUnwrap(c.fetch(FetchDescriptor<CareerCalendarState>()).first)
+            let r=try XCTUnwrap(c.fetch(FetchDescriptor<CareerMatchRecord>()).first)
+            let check=try resumeCheck(r,on:p.gameDate),payload=r.payload,fatigue=p.fatigue,revision=s.revision
+            XCTAssertEqual(r.key,originalKey);XCTAssertEqual(try r.snapshot().continuation?.phase,.held)
+            XCTAssertThrowsError(try CareerMatchStore.reviewResumeRosters(player:p,state:s,revision:s.revision,
+                confirmations:[check],in:c,save:{_ in throw Failure.save}))
+            XCTAssertEqual(r.payload,payload);XCTAssertEqual(p.fatigue,fatigue);XCTAssertEqual(s.revision,revision)
+            _ = try CareerMatchStore.reviewResumeRosters(player:p,state:s,revision:s.revision,confirmations:[check],in:c)
+            XCTAssertEqual(try r.snapshot().continuation?.resumeDate,p.gameDate)
+            XCTAssertEqual(try r.snapshot().continuation?.postings.count,1)
+        }
+        try autoreleasepool {
+            let container=try CareerStore.makeContainer(url:url),c=container.mainContext
+            let p=try XCTUnwrap(c.fetch(FetchDescriptor<CareerPlayer>()).first),s=try XCTUnwrap(c.fetch(FetchDescriptor<CareerCalendarState>()).first)
+            let r=try CareerMatchStore.start(player:p,state:s,in:c),payload=r.payload
+            XCTAssertEqual(r.key,originalKey);XCTAssertEqual(try c.fetchCount(FetchDescriptor<CareerMatchRecord>()),1)
+            _ = try CareerMatchStore.reviewResumeRosters(player:p,state:s,revision:s.revision,
+                confirmations:[resumeCheck(r,on:p.gameDate)],in:c)
+            XCTAssertEqual(r.payload,payload);XCTAssertFalse(c.hasChanges)
         }
     }
 }

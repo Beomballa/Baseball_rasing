@@ -110,6 +110,7 @@ struct CalendarScoutNotice: Identifiable {
     }
 
     static func hasGameToday(player: CareerPlayer, state: CareerCalendarState) throws -> Bool {
+        if try CareerMatchStore.resumedRecord(player: player, state: state) != nil { return true }
         let today = try GameDate(player.gameDate)
         return try state.fixtures(for: player, year: today.year).contains { $0.date == today }
     }
@@ -138,7 +139,8 @@ struct CalendarScoutNotice: Identifiable {
         if try ContractEvaluationStore.unread(player:player,calendar:state,in:context) != nil || OverseasContractStore.needsEvaluation(player:player,calendar:state,in:context) {throw ContractEvaluationError.unread}
         if try hasGameToday(player: player, state: state) {
             let fixture = try CareerMatchStore.today(player: player, state: state)
-            guard try CareerMatchStore.isCompleted(player: player, fixture: fixture, in: context) else { throw CalendarError.fixturePending }
+            guard let record = try CareerMatchStore.record(player: player, fixture: fixture, in: context),
+                  try CareerMatchStore.daySettled(record, on: player.gameDate) else { throw CalendarError.fixturePending }
         }
         if try isAnniversaryTomorrow(player: player, state: state), !confirmAnniversary {
             throw CalendarError.anniversaryConfirmation

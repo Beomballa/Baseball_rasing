@@ -284,7 +284,8 @@ struct CareerCalendarPanel: View {
         let nextTeam = schedule?.upcoming.first { $0.date.description > player.gameDate }
         let nextAppearance = schedule?.upcoming.first { $0.date.description > player.gameDate && $0.isAppearance(for: player.role) }
         let savedGame = today.flatMap { fixture in gameRecords.first { $0.playerID == player.id && $0.fixtureID == fixture.id } }
-        let gameCompleted = savedGame?.completed == true && (try? savedGame?.snapshot()) != nil
+        let gameDeferred = (try? savedGame?.snapshot().continuation).map { $0.phase == .held || ($0.resumeDate ?? "") > player.gameDate } ?? false
+        let gameCompleted = savedGame.map { (try? CareerMatchStore.daySettled($0, on: player.gameDate)) == true } ?? false
         let overseasEvaluation = (try? OverseasContractStore.needsEvaluation(player: player, calendar: state, in: context)) == true
         let selection: (starter:Bool?,failed:Bool) = {
             do {return (try ClubSelectionStore.projection(player:player,calendar:state,in:context)?.isStarter,false)}
@@ -356,7 +357,7 @@ struct CareerCalendarPanel: View {
             }                }
 
             if progressionOnly {
-                Text(status.errorMessage != nil ? "일정을 다시 확인한 뒤 진행하세요" : evaluationUnread ? "새 계약 평가를 확인한 뒤 진행하세요" : trainingPending ? "진행 중인 훈련을 먼저 마쳐 주세요" : !hasAction ? "훈련 또는 휴식을 선택한 뒤 하루를 마무리하세요" : gameCompleted ? "오늘 경기 저장 완료 · 다음 날로 진행할 수 있어요" : today != nil ? "오늘 경기를 먼저 마쳐 주세요" : "오늘 행동 완료 · 다음 날로 진행할 수 있어요")
+                Text(status.errorMessage != nil ? "일정을 다시 확인한 뒤 진행하세요" : evaluationUnread ? "새 계약 평가를 확인한 뒤 진행하세요" : trainingPending ? "진행 중인 훈련을 먼저 마쳐 주세요" : !hasAction ? "훈련 또는 휴식을 선택한 뒤 하루를 마무리하세요" : gameDeferred ? "경기 보류 저장 완료 · 다음 날로 진행할 수 있어요" : gameCompleted ? "오늘 경기 저장 완료 · 다음 날로 진행할 수 있어요" : today != nil ? "오늘 경기를 먼저 마쳐 주세요" : "오늘 행동 완료 · 다음 날로 진행할 수 있어요")
                     .font(.subheadline).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("lobbyProgressStatus")
             }
             if !progressionOnly {

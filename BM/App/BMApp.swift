@@ -928,6 +928,8 @@ struct SaveProtectionView: View {
     @Environment(\.saveProtection) private var protection
     @Environment(\.dismiss) private var dismiss
     @AppStorage("bm-haptics-enabled") private var haptics = true
+    @AppStorage("bm-music-enabled") private var music = (UserDefaults.standard.object(forKey:"bm-sound-enabled") as? Bool ?? true)
+    @AppStorage("bm-music-volume") private var musicVolume = 0.35
     @AppStorage("bm-sound-enabled") private var sound = true
     @AppStorage("bm-umpire-voice-enabled") private var umpireVoice = true
     @AppStorage("bm-sound-volume") private var soundVolume = 0.9
@@ -1025,6 +1027,13 @@ struct SaveProtectionView: View {
                         }
                     }
                     ManagementPanel("기기 설정") {
+                        Toggle("배경 음악",isOn:$music).accessibilityIdentifier("settingMusic")
+                            .onChange(of:music) {_,_ in GameMusic.shared.refresh()}
+                        Text("경기·훈련 중과 화면 읽기 사용 중에는 음악을 잠시 멈춥니다.").managementFont(.helper)
+                        Text("음악 크기 · \(Int(GameMusic.volume(musicVolume)*100))%").managementFont(.label)
+                        Slider(value:$musicVolume,in:0...1,step:0.05).disabled(!music)
+                            .accessibilityLabel("배경 음악 크기").accessibilityIdentifier("settingMusicVolume")
+                            .onChange(of:musicVolume) {_,_ in GameMusic.shared.refresh()}
                         Toggle("경기·훈련 진동", isOn: $haptics).accessibilityIdentifier("settingHaptics")
                         Toggle("경기 소리", isOn: $sound).accessibilityIdentifier("settingSound")
                             .onChange(of:sound) { _, enabled in if enabled {GameSound.shared.play(.confirm)} else {GameSound.shared.stop()} }

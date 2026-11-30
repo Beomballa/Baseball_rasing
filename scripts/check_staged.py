@@ -327,6 +327,16 @@ def allowed_path(path: str) -> bool:
 
 
 
+# 사용자 승인 BGM 4곡의 앱용 사본만 고정 해시로 허용한다.
+EXACT_PATHS.add('BM/Resources/Assets.xcassets/Audio/BaseballMenuMusicV1.dataset/Contents.json')
+ART_HASHES['BM/Resources/Assets.xcassets/Audio/BaseballMenuMusicV1.dataset/music.m4a'] = 'bb729bd27502c130f725138eaa3c29a1c513d721e1eff287f56c44dbfb94f9e3'
+EXACT_PATHS.add('BM/Resources/Assets.xcassets/Audio/BaseballHomeMusicV1.dataset/Contents.json')
+ART_HASHES['BM/Resources/Assets.xcassets/Audio/BaseballHomeMusicV1.dataset/music.m4a'] = 'e0df04d54b4bb50f006b28e96e2e7f189457a3af2573fb30ecdc2e0810baf9b4'
+EXACT_PATHS.add('BM/Resources/Assets.xcassets/Audio/BaseballMatchReadyMusicV1.dataset/Contents.json')
+ART_HASHES['BM/Resources/Assets.xcassets/Audio/BaseballMatchReadyMusicV1.dataset/music.m4a'] = 'b57e21331562559899df93759553863ed4ba6ac5c83ba9582d6dbefd77a85874'
+EXACT_PATHS.add('BM/Resources/Assets.xcassets/Audio/BaseballTrainingReadyMusicV1.dataset/Contents.json')
+ART_HASHES['BM/Resources/Assets.xcassets/Audio/BaseballTrainingReadyMusicV1.dataset/music.m4a'] = '5c086ccf3c8c2b42391ffb51e72f3c0e8fffd33ce532209e550efa246541aeb3'
+
 def content_issues(data: bytes) -> list[str]:
     if b"\0" in data:
         return ["binary-content"]

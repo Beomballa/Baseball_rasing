@@ -137,6 +137,7 @@ struct PlayerHomeView: View {
         })
     }
     @State private var showOriginals = false
+    @State private var resumeRosterRecord:CareerMatchRecord?
     @State private var recentSnapshots: [String: MatchDisplaySnapshot] = [:]
     private var recentRecords: [CareerMatchRecord] { Array(gameRecords.filter { $0.playerID == player.id && $0.completed }.prefix(5)) }
     private var abilities: PlayerAbilities? { abilityProfiles.first { $0.playerID == player.id } }
@@ -416,6 +417,16 @@ struct PlayerHomeView: View {
             }.foregroundStyle(GameTheme.boardInk).padding(12).background(GameTheme.boardPanel)
         }
     }
+    private var screenMusic:GameMusicTrack {
+        if let roomDetail {
+            switch roomDetail {
+            case .training, .trainingEntry, .pitchLibrary:return .trainingReady
+            case .game, .gameEntry:return .matchReady
+            default:return .menu
+            }
+        }
+        switch selectedTab {case .home:return .home;case .training:return .trainingReady;case .game:return .matchReady;default:return .menu}
+    }
     var body: some View {
         Group {
             if presentedMatchLobby != nil {
@@ -435,6 +446,7 @@ struct PlayerHomeView: View {
                     .spatialTodayAction(clubhouseTodayAction)
             }
         }
+        .gameMusic(screenMusic)
         .task(id: homeRefreshKey) {
             if presentedMatchLobby == nil, transition.display == nil { refreshHomeDisplaySnapshot() }
         }
@@ -1148,6 +1160,9 @@ struct PlayerHomeView: View {
                 }.padding(16)
             }.id(section).accessibilityIdentifier("roomDetailScroll")
         }.background(GameTheme.board)
+            .sheet(item:$resumeRosterRecord,onDismiss:{refreshHomeDisplaySnapshot()}) { record in
+                if let calendar {MatchResumeRosterSheet(player:player,calendar:calendar,record:record,schools:schools)}
+            }
     }
 
     @ViewBuilder private func gameContent(_ section: ManagementGameSection) -> some View {
@@ -1158,6 +1173,20 @@ struct PlayerHomeView: View {
             let status = gameScheduleStatus(calendar)
             switch section {
             case .schedule:
+                let pending=gameRecords.filter {$0.playerID == player.id && !$0.completed && $0.rulesVersion == "native-continuation-v1"}.sorted {$0.gameDate < $1.gameDate}
+                if !pending.isEmpty {
+                    ManagementPanel("미완료 경기 · 재개 명단") {
+                        ForEach(pending) {record in
+                            Button(record.gameDate+" · "+CareerTeamDirectory.name(record.opponentID,schools:schools)+" · 명단 확인") {resumeRosterRecord=record}
+                                .buttonStyle(ManagementButtonStyle(variant:.secondary)).accessibilityIdentifier("openPendingResumeRoster-"+record.key)
+                            if let continuation=try? record.snapshot().continuation,
+                               (continuation.phase == .active && continuation.activeDate == player.gameDate) || (continuation.phase == .scheduled && continuation.resumeDate == player.gameDate) {
+                                NavigationLink {CareerGameEntryView(player:player,calendar:calendar,schools:schools).equatable()} label: {Text("저장된 경기 이어가기")}
+                                    .buttonStyle(ManagementButtonStyle(variant:.primary)).accessibilityIdentifier("continuePendingMatch-"+record.key)
+                            }
+                        }
+                    }
+                }
                 if presentedMatchLobby == nil {ClubSelectionHomePanel(player:player,calendar:calendar)}
                 ManagementPanel("오늘 경기 · 출전") {
                     if let message = status.errorMessage { Text(message).managementFont(.body).accessibilityIdentifier("gameHubScheduleError") }

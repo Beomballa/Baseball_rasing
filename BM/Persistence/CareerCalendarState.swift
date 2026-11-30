@@ -175,7 +175,7 @@ typealias CareerCalendarState = CareerSchemaV2.CalendarState
             let today = try GameDate(player.gameDate)
             let annual = try state.fixtures(for: player, year: today.year)
             self = .loaded(Schedule(annual: annual, upcoming: try state.upcoming(for: player),
-                                    today: annual.first { $0.date == today }))
+                                    today: try CareerMatchStore.resumedRecord(player: player, state: state).map { try CareerMatchStore.originalFixture($0) } ?? annual.first { $0.date == today }))
         } catch { self = .failed(error.localizedDescription) }
     }
     var schedule: Schedule? {
@@ -343,10 +343,10 @@ struct CareerSeasonAwardBoard {
     }
 
     // CalendarProgression supplies the enclosing save. An unavailable award never blocks a day.
-    static func freezeIfDue(player: CareerPlayer, state: CareerCalendarState, closingDate: GameDate, in context: ModelContext) {
+    static func freezeIfDue(player: CareerPlayer, state: CareerCalendarState, closingDate: GameDate, allowDeferredCompletion: Bool = false, in context: ModelContext) {
         guard context.container.schema.entities.contains(where: { $0.name == "AffiliationRecord" }),
               (try? scheduledLastDay(year: closingDate.year)) == closingDate,
-              player.gameDate == closingDate.adding(days: 1).description,
+              (allowDeferredCompletion ? player.gameDate > closingDate.description : player.gameDate == closingDate.adding(days: 1).description),
               let row = try? CareerPathStore.record(player: player, calendar: state, in: context),
               var history = try? row.snapshot(player: player, calendar: state),
               history.seasonAwards?.contains(where: { $0.year == closingDate.year }) != true,
@@ -521,7 +521,7 @@ enum CareerSchemaV14:VersionedSchema {
             let match=try JSONDecoder().decode(CareerMatch.self,from:payload)
             guard rulesVersion == "native-league-player-records-v1",key == Self.key(playerID,fixtureID),
                   match.completed,match.role == "league",!match.appearance,match.isHome,
-                  match.half == 18 || match.half == 17 && match.homeScore > match.awayScore,
+                  match.shouldFinish,
                   match.line == MatchLine(),match.fatigueCost == 0,match.abilityExperience == nil,match.positionExperience == nil,
                   match.abilityStats == nil,match.fieldStats == nil,match.preparation == nil,match.scoutingPerformance == nil,
                   match.controlVersion == 2,match.trainingEffectsVersion == nil,
@@ -555,6 +555,7 @@ typealias CareerLeagueGameRecord=CareerSchemaV14.LeagueGameRecord
         match.npcFielders=MatchNPCFielders.make(year:fixture.date.year,competition:competition,homeID:fixture.homeID,awayID:fixture.awayID)
         match.npcAttack=MatchNPCAttack.makeComplete(roster:match.npcFielders!)
         match.pitching=MatchPitching();match.fieldPlays=[];match.runnerProfiles=[nil,nil,nil]
+        match.prepareRunnerManagement(); match.enableBench()
         match.playerRecords = MatchPlayerRecords.make(match: match, careerID: playerID, fixtureID: fixture.id,
                                                       trackEarnedRuns: true, trackDecisions: true, trackFielding: true, trackPlateTrace: true)
         match.pitchLog=MatchPitchLog();match.npcReadiness=readiness
@@ -564,6 +565,7 @@ typealias CareerLeagueGameRecord=CareerSchemaV14.LeagueGameRecord
         match.enableSpecialPlays()
         match.enableAppeals()
         match.enableOfficialReviews()
+        match.enableExtraInnings()
         try match.advance(.automatic)
         try match.validatePitching();try match.validateDetailedField();try match.playerRecords?.validate(match:match);try match.pitchLog?.validate(match:match)
         // Automatic games retain their result/rosters/counters, not unused replay geometry.

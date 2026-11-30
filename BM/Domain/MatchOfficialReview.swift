@@ -6,6 +6,7 @@ struct MatchReviewPlate: Codable, Equatable {
     let finalResult: String
     let runs: Int
     let relief: Bool
+    var pitcherTag: String? = nil
     let deferred: Bool
     let batterID: String
     let pitcherID: String
@@ -26,6 +27,7 @@ enum MatchReviewInput: Codable, Equatable {
     case plate(MatchReviewPlate)
     case loose(MatchDetailedPlay, MatchLoosePitchCredit)
     case running(MatchDetailedPlay)
+    case replacement(String, FieldRunnerProfile)
 }
 struct MatchRecordCorrection: Codable, Equatable, Identifiable {
     let proof: MatchReviewPlate
@@ -52,11 +54,13 @@ struct MatchOfficialReview: Codable, Equatable {
                 switch input {
                 case .plate(let value):
                     credits = tracker.observe(final ? value.context : value.recordedContext, actual: value.play,
-                        result: final ? value.finalResult : value.recordedResult, runs: value.runs, relief: value.relief)
+                        result: final ? value.finalResult : value.recordedResult, runs: value.runs, relief: value.relief, pitcherTag: value.pitcherTag)
                 case .loose(let play, let credit): credits = tracker.observeLoose(play, credit: credit)
                 case .running(let play): credits = tracker.observeRunning(play)
+                case .replacement(let original,let profile):
+                    tracker.replaceRunner(original,with:profile);credits=[:]
                 }
-                for (tag,count) in credits { totals[tag == MatchPitching.reliefID(home: half % 2 == 0) ? 1 : 0] += count }
+                for (tag,count) in credits { totals[MatchPitching.index(tag)] += count }
             }
             return (tracker,totals)
         }
@@ -91,10 +95,10 @@ extension CareerMatch {
         guard officialReview?.pending?.half == context.half, let records = playerRecords else { return }
         let defense = context.half % 2 == 0 ? records.home : records.away
         let relief = pitching?.change(home: context.half % 2 == 0) != nil
-        let pitcherID = defense.pitching[relief ? 1 : 0].id
+        let pitcherID = defense.pitching[defense.pitcherIndex(relief:relief)].id
         let fielderID: String?
         if let index = play?.misplay?.fielder {
-            let position = DetailedFieldRules.names[index], replacement = defense.runnerChanges?.last(where: { $0.position == position })?.replacement
+            let position = DetailedFieldRules.names[index], replacement = defense.slotChanges?.last(where: {$0.position == position})?.incoming ?? defense.runnerChanges?.last(where: { $0.position == position })?.replacement
             fielderID = defense.fielding?.first(where: {
                 $0.position == position && (position == "P" ? $0.id == pitcherID : replacement == nil || $0.id == replacement)
             })?.id
@@ -104,11 +108,12 @@ extension CareerMatch {
         let initialCredit = MatchFieldingCredits.make(result: result, play: play, clean: context.clean, outsAdded: play?.outsAdded ?? 0, deferError: true)
         let assists = deferred ? (finalCredit?.assists ?? []).subtracting(initialCredit?.assists ?? []).sorted().compactMap { index -> String? in
             let position = DetailedFieldRules.names[index]
-            let replacement = defense.runnerChanges?.last(where: { $0.position == position })?.replacement
+            let replacement = defense.slotChanges?.last(where: {$0.position == position})?.incoming ?? defense.runnerChanges?.last(where: { $0.position == position })?.replacement
             return defense.fielding?.first(where: { $0.position == position && (position == "P" ? $0.id == pitcherID : replacement == nil || $0.id == replacement) })?.id
         } : []
+        let activeTag = bench == nil ? nil:currentPitcherTag(home:context.half.isMultiple(of:2))
         officialReview?.pending?.inputs.append(.plate(.init(context: context, play: play, finalResult: result,
-            runs: runs, relief: relief, deferred: deferred, batterID: context.batter.id ?? "", pitcherID: pitcherID,
+            runs: runs, relief: relief, pitcherTag: activeTag, deferred: deferred, batterID: context.batter.id ?? "", pitcherID: pitcherID,
             fielderID: fielderID, deferredAssists: assists, personalBatter: batter, personalPitcher: pitcher,
             initialRBI: deferred ? runs : rbi, finalRBI: rbi)))
     }
@@ -174,11 +179,16 @@ extension CareerMatch {
         guard review.version == 1, appealRulesVersion == 1, review.changes.count <= 100_000,
               Set(review.changes.map(\.id)).count == review.changes.count else { throw MatchError.invalidRecord }
         func plate(_ value: MatchReviewPlate) throws {
-            guard (0..<18).contains(value.context.half), value.context.order >= 0, (0...2).contains(value.context.outs),
+            guard (0..<maximumHalf).contains(value.context.half), value.context.order >= 0, (0...2).contains(value.context.outs),
                   (0...4).contains(value.runs), (0...value.runs).contains(value.initialRBI), (0...value.runs).contains(value.finalRBI),
                   value.context.batter.id == value.batterID, value.context.stats == fieldStats,
                   let trace = playerRecords?.plateTrace?.first(where: { $0.half == value.context.half && $0.order == value.context.order }),
                   trace.batter == value.batterID, trace.pitcher == value.pitcherID else { throw MatchError.invalidRecord }
+            if let tag=value.pitcherTag {
+                let home=value.context.half.isMultiple(of:2),defense=home ? playerRecords?.home:playerRecords?.away
+                guard bench != nil,pitching?.tags(home:home).contains(tag) == true,
+                      defense?.pitching[MatchPitching.index(tag)].id == value.pitcherID else {throw MatchError.invalidRecord}
+            } else if bench != nil {throw MatchError.invalidRecord}
             if let clean = value.context.clean { try clean.validate() }
             if let play = value.play {
                 try play.validate()
@@ -206,7 +216,7 @@ extension CareerMatch {
         }
         if let pending = review.pending {
             guard !completed, pending.half == half, pending.origin.half == half,
-                  pending.earnedBefore.count == 2, pending.earnedBefore.allSatisfy({ (0...100_000).contains($0) }),
+                  pending.earnedBefore.count == (bench == nil ? 2:4), pending.earnedBefore.allSatisfy({ (0...100_000).contains($0) }),
                   pending.inputs.count <= 100_000, !pending.inputs.isEmpty else { throw MatchError.invalidRecord }
             var frame = self; frame.bases = pending.origin.runners.map { $0 != nil }
             try pending.origin.validate(match: frame)
@@ -216,6 +226,10 @@ extension CareerMatch {
                 case .loose(let value,_):
                     try value.validatePitchField()
                     guard value.half == pending.half, pitchEvents?.events.contains(where: { $0.play == value }) == true else { throw MatchError.invalidRecord }
+                case .replacement(let original,let profile):
+                    guard let id=profile.id,let change=bench?.changes.first(where: {$0.outgoing == original && $0.incoming == id && $0.role == .pinchRun}),
+                          change.half == pending.half, let candidate=benchFielder(id),candidate.player.speed == profile.speed,
+                          profile.own == false,profile.responsiblePitcher.map({pitching?.allowedTags.contains($0) == true}) == true else {throw MatchError.invalidRecord}
                 case .running(let value):
                     try value.validateRunningField()
                     guard value.half == pending.half, running?.events.contains(where: { $0.play == value }) == true else { throw MatchError.invalidRecord }
@@ -224,5 +238,15 @@ extension CareerMatch {
             let (expected,totals) = pending.rebuilt(final: false), defense = half % 2 == 0 ? playerRecords?.home : playerRecords?.away
             guard playerRecords?.earned == expected, defense?.pitching.map({ $0.counts.earnedRuns ?? 0 }) == totals else { throw MatchError.invalidRecord }
         }
+    }
+}
+
+
+extension MatchEarnedState {
+    /// 대주자는 출루 토큰·원 책임·비자책을 승계하고 현재 주자 신원만 바꾼다.
+    mutating func replaceRunner(_ original: String, with profile: FieldRunnerProfile) {
+        guard let base=runners.firstIndex(where: {$0?.profile.id == original}),let token=runners[base]?.token else {return}
+        runners[base]?.profile=profile
+        for i in views.indices {for j in views[i].runners.indices where views[i].runners[j]?.token == token {views[i].runners[j]?.profile=profile}}
     }
 }

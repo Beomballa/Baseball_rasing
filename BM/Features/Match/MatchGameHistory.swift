@@ -96,10 +96,10 @@ struct MatchGameHistory: Identifiable, Equatable {
         let multiplicity = Dictionary(grouping: source, by: \.id).mapValues(\.count)
         let events = source.filter { event in
             let runs = event.battingHome ? event.home - event.beforeHome : event.away - event.beforeAway
-            return multiplicity[event.id] == 1 && (0..<18).contains(event.half) && event.half <= match.half
+            return multiplicity[event.id] == 1 && (0..<match.maximumHalf).contains(event.half) && event.half <= match.half
                 && event.order >= 0 && event.order < (event.battingHome ? match.homeOrder : match.awayOrder)
                 && (0...2).contains(event.outsBefore) && (0...2).contains(event.afterOuts)
-                && (event.half...min(18, event.half + 1)).contains(event.afterHalf) && event.afterHalf <= match.half
+                && (event.half...min(match.maximumHalf, event.half + 1)).contains(event.afterHalf) && event.afterHalf <= match.half
                 && event.beforeRunners.count == 3 && event.afterRunners.count == 3
                 && (0...4).contains(runs) && event.home >= 0 && event.away >= 0
                 && event.beforeHome >= 0 && event.beforeAway >= 0
@@ -135,7 +135,7 @@ struct MatchGameHistory: Identifiable, Equatable {
         let journal = MatchSubstitutionJournal(match: match, careerName: careerName, homeName: homeName, awayName: awayName)
         let changes: [Change] = invalidFixture ? [] : journal.groups.flatMap { group in
             group.entries.filter { entry in
-                (0..<18).contains(entry.half) && entry.half <= match.half && entry.order >= 0
+                (0..<match.maximumHalf).contains(entry.half) && entry.half <= match.half && entry.order >= 0
                     && entry.order <= (entry.half.isMultiple(of: 2) ? match.awayOrder : match.homeOrder)
             }.map { entry in
                 Change(id: entry.id, half: entry.half, order: entry.order, team: group.team,
@@ -175,13 +175,12 @@ struct MatchGameHistory: Identifiable, Equatable {
         }
         let paired = Set(entries.flatMap(\.changes).map(\.id))
         var numbers = Set(entries.map { $0.half / 2 + 1 } + changes.map { $0.half / 2 + 1 } + pitchEvents.map { $0.before.half / 2 + 1 } + runningEvents.map { $0.before.half / 2 + 1 })
-        if numbers.isEmpty, !match.completed, (0..<18).contains(match.half) { numbers.insert(match.half / 2 + 1) }
+        if numbers.isEmpty, !match.completed, (0..<match.maximumHalf).contains(match.half) { numbers.insert(match.half / 2 + 1) }
         innings = numbers.sorted().map { number in
             func side(_ home: Bool) -> Side {
                 let half = (number - 1) * 2 + (home ? 1 : 0)
-                let skipped = home && half == 17 && match.completed && match.half == 17
-                    && match.homeScore > match.awayScore && match.inningScores?.home.count == 9
-                    && match.inningScores?.home[8] == nil
+                let skipped = home && half >= 17 && !half.isMultiple(of: 2) && match.completed && match.half == half
+                    && match.homeScore > match.awayScore && match.inningScores?.home.indices.contains(half / 2) == true && match.inningScores?.home[half / 2] == nil
                 let closed = events.contains { $0.half == half && $0.afterHalf == half + 1 }
                 let message = skipped ? "말 공격 생략"
                     : closed ? (home ? "말 공격 종료" : "초 공격 종료")

@@ -420,6 +420,7 @@ struct CareerTrainingView: View {
                 .accessibilityIdentifier("careerTrainingScroll")
             }
         }
+        .gameMusic(training == nil ? .trainingReady:nil,priority:80)
         .background(GameTheme.board).foregroundStyle(GameTheme.boardInk).tint(GameTheme.gold)
         .preferredColorScheme(.dark)
         .navigationTitle(title).navigationBarTitleDisplayMode(.inline)

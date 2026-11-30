@@ -56,6 +56,8 @@ struct CareerGameView: View {
     @State private var gameHistory: MatchGameHistory?
     @State private var substitutionJournal: MatchSubstitutionJournal?
     @State private var runnerDetails: MatchRunnerDetails?
+    @State private var showingResumeRoster = false
+    @State private var showingBench = false
     @State private var lastPitchReceipt: ManualMatchResult?
     @State private var showControlGuide = false
     @AppStorage("bm.battingGestureGuide.v1") private var battingGuideSeen = false
@@ -258,7 +260,7 @@ struct CareerGameView: View {
         #endif
     }
     private var fieldCoversArena:Bool {replay != nil || homeRunReplay != nil}
-    private var inputLocked: Bool { !fieldAssetsReady || clock.running || presenting || committing || retrySave != nil || runningSaving || runningRetry != nil }
+    private var inputLocked: Bool { displaySnapshot.match?.continuationInputAllowed == false || !fieldAssetsReady || clock.running || presenting || committing || retrySave != nil || runningSaving || runningRetry != nil }
     private var opponentSide: OpponentBatterSide { (visualSnapshot ?? displaySnapshot.match)?.opponentBatterSide ?? .right }
     private var displayedBatterTurn: String? {
         guard let match=visualSnapshot ?? displaySnapshot.match else {return nil}
@@ -287,6 +289,15 @@ struct CareerGameView: View {
         scene.configure(hand: player.throwingHandRaw, kit: player.kit, role: player.role, appearance: renderAppearance,
                         jerseyNumber: player.jerseyNumber, batterSide: opponentSide)
         scene.setStadium(stadium)
+        updateAutomaticRunner()
+    }
+    private func updateAutomaticRunner() {
+        // 연출이 끝나기 전에는 다음 반이닝의 주자를 미리 보여주지 않는다.
+        guard !presenting, let match = displaySnapshot.match else { return }
+        let placement = match.extraInnings?.placements.first { $0.half == match.half }
+        let automatic = !match.completed && placement != nil && placement?.token == match.playerRecords?.earned?.runners[1]?.token
+        scene.setAutomaticRunner(automatic ? match.runnerProfiles?[1] : nil, battingOwn: match.offense,
+            appearance: renderAppearance, number: player.jerseyNumber)
     }
     private func prepareFieldAssets() {
         fieldAssetsTask?.cancel()
@@ -326,8 +337,15 @@ struct CareerGameView: View {
             }
         } catch { self.error = error.localizedDescription }
     }
+    private func continueBench() {
+        guard !inputLocked, let record else {return}
+        do {
+            try CareerMatchStore.benchOpportunity(player:player,state:calendar,record:record,revision:record.revision,reserve:false,in:context)
+            _ = try displaySnapshot.refresh(record);cancelInput();scene.cancelDelivery();automaticBoundary=nil
+        } catch {self.error=error.localizedDescription}
+    }
     private func selectPitch(_ next: String) {
-        guard !inputLocked, let match = displaySnapshot.match, match.mastery[next] != nil else { return }
+        guard !inputLocked, let match = displaySnapshot.match, !match.benchWindow, match.ownBenchExit == nil, match.mastery[next] != nil else { return }
         do {
             if assessmentID == nil { try PitchSelectionStore.select(next, player: player, in: context) }
             pitchCode = next; pitchTarget = nil
@@ -336,7 +354,7 @@ struct CareerGameView: View {
     private var runningTimerToken: String? {
         guard historyRecordKey == nil, assessmentID == nil, scenePhase == .active, !runningVoiceOver,
               !inputLocked, runnerDetails == nil, gameDetailsSnapshot == nil, gameHistory == nil,
-              substitutionJournal == nil, catchComparison == nil, !showControlGuide, !confirmAutomatic,
+              substitutionJournal == nil, catchComparison == nil, !showingResumeRoster, !showingBench, !showControlGuide, !confirmAutomatic,
               lastPitchReceipt == nil, activeHighlights == nil, displaySnapshot.match?.canPrepareRunning == true,
               let record else { return nil }
         return record.key + "/running/" + String(record.revision)
@@ -380,7 +398,7 @@ struct CareerGameView: View {
         #if DEBUG
         if livePerformanceQA {MatchRenderMetrics.mark(player.role == .pitcher ? "career.input.pitch":"career.input."+battingAction.rawValue)}
         #endif
-        guard !presenting, !committing, attempt == nil, retrySave == nil, let record, let match = try? displaySnapshot.refresh(record), !match.completed, player.role != .pitcher || match.ownPitcherActive else { return }
+        guard !presenting, !committing, attempt == nil, retrySave == nil, let record, let match = try? displaySnapshot.refresh(record), !match.completed, !match.benchWindow, match.ownBenchExit == nil, match.continuationInputAllowed, player.role != .pitcher || match.ownPitcherActive else { return }
         if match.canPrepareRunning { return }
         if match.coachPickoff { performRunning(pickoff: true); return }
         automaticBoundary = nil
@@ -612,6 +630,8 @@ struct CareerGameView: View {
             case .nextAppearance:
                 automaticBoundary = player.role == .pitcher
                     ? "\(match.inningLabel) · 첫 투구 대기" : "\(match.inningLabel) · 내 타석 대기"
+            case .benchWindow:
+                automaticBoundary = "교체 요청 기회 · 다음 공 대기"
             case .pitcherReplaced, .gameCompleted:
                 automaticBoundary = nil
             }
@@ -625,7 +645,32 @@ struct CareerGameView: View {
         if !fieldAssetsReady {
             Text("경기장 준비 중…").font(.caption).accessibilityIdentifier("gameFieldAssetsPreparing")
         }
-        if let pending = runningRetry {
+        if let continuation = match.continuation, !match.continuationInputAllowed {
+            Text(continuation.phase == .held ? "경기 보류 저장 완료" : match.ownBenchExit != nil ? "교체 완료 · 남은 경기 자동 진행 준비" : "당일 준비 확인 후 경기 재개")
+                .font(.subheadline.bold()).foregroundStyle(GameTheme.gold)
+            if continuation.phase == .scheduled {
+                Button("경기 재개") {
+                    guard let record else { return }
+                    do {
+                        try CareerMatchStore.resume(player: player, state: calendar, record: record,
+                            revision: record.revision, in: context)
+                        _ = try displaySnapshot.refresh(record)
+                    } catch { self.error = error.localizedDescription }
+                }.buttonStyle(MatchPixelButtonStyle(primary: true))
+                    .disabled((match.requiresResumePreparation && !calendar.hasAction(on: player.gameDate)) || committing || presenting)
+                    .accessibilityIdentifier("resumeDeferredGame")
+            }
+        } else if let exit=match.ownBenchExit {
+            MatchBenchExitReport(match:match,exit:exit)
+            Button("남은 경기 자동 진행") {advance(.automatic)}
+                .buttonStyle(MatchPixelButtonStyle(primary:true)).disabled(inputLocked).accessibilityIdentifier("finishAfterBenchExit")
+        } else if match.benchWindow {
+            Text("교체 요청 기회 · 다음 공 대기").font(.subheadline.bold()).foregroundStyle(GameTheme.gold)
+            HStack {
+                Button("벤치·불펜") {showingBench=true}.buttonStyle(MatchPixelButtonStyle(primary:true)).accessibilityIdentifier("openBenchWaiting")
+                Button("교체 없이 계속") {continueBench()}.buttonStyle(MatchPixelButtonStyle()).accessibilityIdentifier("continueBenchWindow")
+            }.disabled(inputLocked)
+        } else if let pending = runningRetry {
             Text("주루 입력을 저장하지 못했습니다.").font(.subheadline)
             Button("같은 주루 입력 다시 저장") { performRunning(retry: pending) }
                 .buttonStyle(MatchPixelButtonStyle(primary: true)).accessibilityIdentifier("retryRunningInput")
@@ -685,9 +730,12 @@ struct CareerGameView: View {
                                        guard !inputLocked, !fieldCoversArena else { return }
                                        runnerDetails = MatchRunnerDetails.current(match, careerName: player.name, homeName: home, awayName: away)
                                    } : nil,
-                                   runnersEnabled: !inputLocked && !fieldCoversArena).equatable()
+                                   runnersEnabled: !inputLocked && !fieldCoversArena,
+                                   onResumeRoster: match.continuation != nil && !match.completed && inplay == nil
+                                       && historyRecordKey == nil && assessmentID == nil && !presenting && !committing && !clock.running
+                                       ? { showingResumeRoster = true } : nil).equatable()
     }
-    private var battingTouchLocked: Bool { !fieldAssetsReady || retrySave != nil || presenting || record?.completed != false || record?.appearance != true }
+    private var battingTouchLocked: Bool { displaySnapshot.match?.benchWindow == true || displaySnapshot.match?.ownBenchExit != nil || !fieldAssetsReady || retrySave != nil || presenting || record?.completed != false || record?.appearance != true }
     private func tapBattingField() {
         guard !battingTouchLocked else { return }
         if clock.running {
@@ -795,7 +843,7 @@ struct CareerGameView: View {
                     .frame(width: width).frame(minHeight: 44).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(inputLocked).accessibilityLabel(pitch.name + " · 숙련도 " + mastery.formatted(.number.precision(.fractionLength(1))))
+            .disabled(inputLocked || match.benchWindow || match.ownBenchExit != nil).accessibilityLabel(pitch.name + " · 숙련도 " + mastery.formatted(.number.precision(.fractionLength(1))))
             .accessibilityAddTraits(pitchCode == pitch.code ? .isSelected : [])
             .accessibilityIdentifier("gamePitchChoice-" + pitch.code)
         }
@@ -922,7 +970,8 @@ struct CareerGameView: View {
         let result = match.lastManual
         let fieldPlay = match.fieldPlays?.last
         let homeRun = match.homeRuns?.last
-        return MatchLastPlayStrip(title: "직전 판정", summary: result.map(lastPitchSummary) ?? "저장된 판정 없음") {
+        let notice = MatchBroadcastData.extraNotice(match)
+        return MatchLastPlayStrip(title: notice == nil ? "직전 판정" : "경기 안내", summary: notice ?? result.map(lastPitchSummary) ?? "저장된 판정 없음") {
             if result != nil || fieldPlay != nil || homeRun != nil {
                 Menu {
                     if let result {
@@ -1172,7 +1221,8 @@ struct CareerGameView: View {
     private func arena(_ match: CareerMatch, field: CGSize) -> some View {
         VStack(spacing: 0) {
             ZStack {
-                MatchArenaSurface(scene:scene,covered:fieldCoversArena && preparesFieldMotion).equatable()
+                MatchArenaSurface(scene: scene, covered: fieldCoversArena && preparesFieldMotion, role: player.role)
+                    .equatable()
                 if let opponentID = liveOpponentID(match) {
                     OpponentStarCallout(id: opponentID, name: liveOpponentName(match), honors: match.preparation?.season?.honors?.filter { $0.playerID == opponentID } ?? [])
                         .frame(maxWidth: min(200, field.width * 0.55), alignment: .trailing)
@@ -1214,12 +1264,12 @@ struct CareerGameView: View {
         let delivery = match.delivery(pitchCode: pitchCode)
         return PitchCourseControl(recommended: PitchTarget(x: delivery.x, y: delivery.y),
                                   selection: Binding(get: { retrySave?.control.pitchTarget ?? pitchTarget }, set: { pitchTarget = $0 }),
-                                  locked: inputLocked || match.completed,
+                                  locked: inputLocked || match.completed || match.benchWindow || match.ownBenchExit != nil,
                                   result: presenting ? judgment : match.lastManual, arrived: judgment != nil)
             .id(pitchCode)
     }
     @ViewBuilder private func substitutionJournalButton(_ match: CareerMatch, record: CareerMatchRecord) -> some View {
-        let hasChanges = !(match.runnerManagement?.changes.isEmpty ?? true)
+        let hasChanges = !(match.bench?.changes.isEmpty ?? true) || !(match.runnerManagement?.changes.isEmpty ?? true)
             || match.pitching?.homeChange != nil || match.pitching?.awayChange != nil
         if hasChanges {
             let names = teamNames(match, record: record)
@@ -1270,8 +1320,8 @@ struct CareerGameView: View {
                     historicalMetrics(report.other)
                     if let decisions = match.playerRecords?.decisions, decisions.settled,
                        let winner = decisions.winner, let loser = decisions.loser {
-                        Text("승리투수 " + (winner == player.id.uuidString ? player.name : NPCIdentity.name(winner))
-                             + " · 패전투수 " + (loser == player.id.uuidString ? player.name : NPCIdentity.name(loser)))
+                        Text("승리투수 " + (winner == player.id.uuidString ? player.name : match.benchName(winner,careerName:player.name))
+                             + " · 패전투수 " + (loser == player.id.uuidString ? player.name : match.benchName(loser,careerName:player.name)))
                             .managementFont(.body).accessibilityIdentifier("gamePitcherDecision")
                     }
                     additionalResultPanels(match, record: record, summary: summary)
@@ -1308,9 +1358,9 @@ struct CareerGameView: View {
     @ViewBuilder private func historicalInnings(_ match: CareerMatch) -> some View {
         if match.inningScores != nil {
             VStack(spacing: ManagementTheme.Space.micro) {
-                historicalInningRow("이닝", away: "원정", home: "홈", heading: true)
+                historicalInningRow("이닝", away: match.extraInnings == nil ? "원정" : CareerTeamDirectory.name(match.playerRecords?.away.teamID ?? "",schools:schools), home: match.extraInnings == nil ? "홈" : CareerTeamDirectory.name(match.playerRecords?.home.teamID ?? "",schools:schools), heading: true)
                     .accessibilityHidden(true)
-                ForEach(1...9, id: \.self) { inning in
+                ForEach(1...match.displayedInnings, id: \.self) { inning in
                     let away = MatchBroadcastData.inningMark(match, home: false, inning: inning)
                     let home = MatchBroadcastData.inningMark(match, home: true, inning: inning)
                     historicalInningRow("\(inning)회", away: away, home: home)
@@ -1370,8 +1420,8 @@ struct CareerGameView: View {
                 }
                 if let decisions = match.playerRecords?.decisions, decisions.settled,
                    let winner = decisions.winner, let loser = decisions.loser {
-                    Text("승리투수 " + (winner == player.id.uuidString ? player.name : NPCIdentity.name(winner))
-                         + " · 패전투수 " + (loser == player.id.uuidString ? player.name : NPCIdentity.name(loser)))
+                    Text("승리투수 " + (winner == player.id.uuidString ? player.name : match.benchName(winner,careerName:player.name))
+                         + " · 패전투수 " + (loser == player.id.uuidString ? player.name : match.benchName(loser,careerName:player.name)))
                         .font(.body).accessibilityIdentifier("gamePitcherDecision")
                 }
                 additionalResultPanels(match, record: record, summary: summary)
@@ -1383,10 +1433,16 @@ struct CareerGameView: View {
     }
 
     private func playerReport(_ summary: MatchResultSummary, home: String, away: String, saved: Bool = false) -> some View {
-        MatchPlayerReport(data: MatchPlayerReportData(summary: summary), name: player.name, number: player.jerseyNumber,
-                          ownTeam: summary.match.isHome ? home : away, opponent: summary.match.isHome ? away : home, showsSaved: saved) {
-            DetailGamePortrait(role: player.role, appearance: renderAppearance, number: player.jerseyNumber,
-                               hand: player.throwingHandRaw, label: player.name + "의 경기 도트")
+        VStack(alignment: .leading, spacing: 8) {
+            if let notice = MatchBroadcastData.extraNotice(summary.match) {
+                Text(notice).font(.subheadline.bold()).foregroundStyle(GameTheme.gold)
+                    .accessibilityIdentifier("gameEndRule")
+            }
+            MatchPlayerReport(data: MatchPlayerReportData(summary: summary), name: player.name, number: player.jerseyNumber,
+                              ownTeam: summary.match.isHome ? home : away, opponent: summary.match.isHome ? away : home, showsSaved: saved) {
+                DetailGamePortrait(role: player.role, appearance: renderAppearance, number: player.jerseyNumber,
+                                   hand: player.throwingHandRaw, label: player.name + "의 경기 도트")
+            }
         }
     }
     @ViewBuilder private func additionalResultPanels(_ match: CareerMatch, record: CareerMatchRecord, summary: MatchResultSummary) -> some View {
@@ -1547,6 +1603,9 @@ struct CareerGameView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         Button("경기 조작 안내") { showControlGuide = true }
+                        if assessmentID == nil {
+                            Button("벤치·불펜") {showingBench=true}.accessibilityIdentifier("openBench")
+                        }
                         Button("경기 계획·출전 선수") { openGameInformation() }
                             .accessibilityIdentifier("openGameDetails")
                         if let saved = displaySnapshot.match {
@@ -1629,6 +1688,16 @@ struct CareerGameView: View {
         .sheet(item: $catchComparison) { event in
             PitchCatchComparison(event: event, role: player.role, appearance: renderAppearance)
         }
+        .sheet(isPresented: $showingBench, onDismiss: {
+            if let record {do {_ = try displaySnapshot.refresh(record);cancelInput();scene.cancelDelivery()} catch {self.error=error.localizedDescription}}
+        }) {
+            if let record {MatchBenchSheet(player:player,calendar:calendar,record:record)}
+        }
+        .sheet(isPresented: $showingResumeRoster, onDismiss: {
+            if let record { do { _ = try displaySnapshot.refresh(record) } catch { self.error = error.localizedDescription } }
+        }) {
+            if let record { MatchResumeRosterSheet(player: player, calendar: calendar, record: record, schools: schools) }
+        }
         .sheet(item: $gameDetailsSnapshot) { snapshot in gameInformation(snapshot.match) }
         .sheet(item: $gameHistory) { history in
             NavigationStack { MatchGameHistoryView(history: history, role: player.role, appearance: renderAppearance).id(history.id) }
@@ -1679,6 +1748,7 @@ struct CareerGameView: View {
         .onChange(of: clock.running) { _, running in if running { runnerDetails = nil; gameDetailsSnapshot = nil; gameHistory = nil } }
         .onChange(of: committing) { _, saving in if saving { runnerDetails = nil; gameDetailsSnapshot = nil; gameHistory = nil } }
         .onChange(of: fieldResolved) { _, resolved in if !resolved { runnerDetails = nil } }
+        .gameMusic(nil,priority:100)
         .onAppear {
             if historyRecordKey != nil {
                 load()
@@ -1725,8 +1795,11 @@ struct CareerGameView: View {
             if old != nil, new != nil, !presenting { scene.cancelDelivery() }
         }
         .onChange(of: presenting) { previous, current in
-            if previous && !current { pitchTarget = nil }
+            if previous && !current { pitchTarget = nil; updateAutomaticRunner() }
             if current { runnerDetails = nil }
+        }
+        .onChange(of: displaySnapshot.match?.playerRecords?.runners) { _, _ in
+            if !presenting { updateAutomaticRunner() }
         }
         .task(id: pulseAt) {
             guard pulse != nil else { return }
@@ -2033,8 +2106,11 @@ struct CareerMatchClockGauge: View {
     var body: some View {
         #if DEBUG
         let _ = MatchRenderMetrics.bodyEvaluated("gauge")
+        let phase = clock.phase
+        #else
+        let phase = clock.phase
         #endif
-        MatchTimingGauge(phase: clock.phase, center: center, good: good, perfect: perfect, label: label, batting: batting)
+        MatchTimingGauge(phase: phase, center: center, good: good, perfect: perfect, label: label, batting: batting)
     }
 }
 
@@ -2162,10 +2238,13 @@ enum FieldPlaybackMode: String, CaseIterable {
 private struct MatchArenaSurface:UIViewRepresentable, @MainActor Equatable {
     let scene:BallparkScene
     let covered:Bool
-    static func ==(lhs:Self,rhs:Self)->Bool {lhs.scene === rhs.scene && lhs.covered == rhs.covered}
+    let role: PlayerRole
+    static func ==(lhs:Self,rhs:Self)->Bool {lhs.scene === rhs.scene && lhs.covered == rhs.covered && lhs.role == rhs.role}
     func makeUIView(context:Context)->MatchArenaSKView {
         let view=MatchArenaSKView(frame:.zero)
         view.ignoresSiblingOrder=true
+        // 고정 투구 원화 다음 장의 제출을 Core Animation 갱신에 맞춘다.
+        if role == .pitcher { view.isAsynchronous = false }
         view.presentScene(scene)
         view.setCovered(covered)
         return view
@@ -2194,7 +2273,6 @@ final class MatchArenaSKView:SKView {
         refreshPause()
     }
     func setCovered(_ value:Bool) {
-        guard covered != value else {return}
         covered=value;refreshPause()
     }
     private func refreshPause() {

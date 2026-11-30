@@ -21,7 +21,7 @@ struct MatchPlayerReportData {
         let featured = summary.match.appearance ? ids.compactMap { id in summary.metrics.first { $0.id == id } } : []
         primary = Array(featured.prefix(2)); secondary = Array(featured.dropFirst(2))
         other = summary.match.appearance ? summary.metrics.filter { !ids.contains($0.id) } : []
-        let storedGrowth = summary.match.appearance ? summary.match.abilityExperience?.result : nil
+        let storedGrowth = summary.match.appearance ? (summary.match.completionSettlement?.growth ?? summary.match.abilityExperience?.result) : nil
         growth = storedGrowth
         let totalXP = storedGrowth?.rawXP ?? 0
         rows = (storedGrowth?.awards ?? []).filter { $0.rawXP > 0 }.map { award in
@@ -122,7 +122,7 @@ struct MatchPlayerReport<Portrait: View>: View {
                 Text("막대는 이번 경기 총 XP 중 능력별 비중입니다.").font(.subheadline).foregroundStyle(GameTheme.boardMuted)
                 DisclosureGroup("능력 변화 · 성장 기준") {
                     if let experience = data.summary.match.abilityExperience {
-                        MatchAbilityGrowthPanel(experience: experience, prefix: "reportDetail")
+                        MatchAbilityGrowthPanel(experience: experience, settled: data.summary.match.completionSettlement?.growth, prefix: "reportDetail")
                     }
                 }.tint(GameTheme.gold).accessibilityIdentifier("gameAbilityGrowthDetails")
             } else {

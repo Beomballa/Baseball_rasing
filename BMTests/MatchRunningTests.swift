@@ -39,6 +39,22 @@ import SwiftUI
             throw error
         }
     }
+    func testV271ThirdStrikeThirdOutDoesNotApplyAnotherRunningEvent() throws {
+        var match = ownRunner()
+        match.outs = 2
+        let before = MatchPitchState(match)
+        match.outs = 3; match.message = "삼진"
+        let unchanged = match
+        XCTAssertFalse(match.canPrepareRunning)
+        XCTAssertFalse(match.runningEligible)
+        XCTAssertFalse(match.coachPickoff)
+        XCTAssertFalse(match.resolveRunningPickoff())
+        match.resolveRunningPitch(before: before, eventCount: match.pitchEvents?.events.count ?? 0,
+            fieldCount: match.fieldPlays?.count ?? 0, homeRunCount: match.homeRuns?.count ?? 0, attempted: true)
+        XCTAssertEqual(match, unchanged)
+        XCTAssertEqual(match.outs, 3)
+    }
+
     func testPreparationOnlyForKnownOwnRunnerWithEmptySecondAndSettleStops() throws {
         var match = ownRunner()
         XCTAssertTrue(match.canPrepareRunning)

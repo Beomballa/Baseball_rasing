@@ -139,9 +139,10 @@ struct HomeDetailButton: View {
 
 struct MatchAbilityGrowthPanel: View {
     let experience: MatchAbilityExperience
+    var settled: MatchAbilityGrowth? = nil
     var prefix = "game"
     var body: some View {
-        if let result = experience.result {
+        if let result = settled ?? experience.result {
             GamePanel(title: "경기 능력 성장", onBoard: true) {
                 Text("경험 XP +\(result.rawXP, specifier: "%.1f")")
                     .font(.headline).foregroundStyle(GameTheme.growth).accessibilityIdentifier(prefix + "AbilityXP")
@@ -172,6 +173,7 @@ struct MatchAbilityGrowthHomePanel: View {
     let records: [CareerMatchRecord]
     @State private var annualXP: Double?
     @State private var recent: MatchAbilityExperience?
+    @State private var recentSettlement: MatchAbilityGrowth?
     @State private var recentDate = ""
     @State private var showDetails = false
     @State private var errorMessage: String?
@@ -182,11 +184,17 @@ struct MatchAbilityGrowthHomePanel: View {
         do {
             let year = try GameDate(player.gameDate).year
             annualXP = try CareerMatchStore.annualAbilityXP(playerID: player.id, year: year, records: records)
-            let latest = records.first(where: { $0.playerID == player.id && $0.completed && $0.appearance })
-            recent = try latest?.snapshot().abilityExperience
-            recentDate = latest?.gameDate ?? ""
+            let completed = try records.filter { $0.playerID == player.id && $0.completed && $0.appearance }
+                .map { ($0, try $0.snapshot()) }
+            let latest = completed.max { a, b in
+                (a.1.completionSettlement?.date ?? a.0.gameDate, a.1.completionSettlement?.order ?? 0, a.0.key)
+                    < (b.1.completionSettlement?.date ?? b.0.gameDate, b.1.completionSettlement?.order ?? 0, b.0.key)
+            }
+            recent = latest?.1.abilityExperience
+            recentSettlement = latest?.1.completionSettlement?.growth
+            recentDate = latest?.0.gameDate ?? ""
             errorMessage = nil
-        } catch { annualXP = nil; recent = nil; errorMessage = error.localizedDescription }
+        } catch { annualXP = nil; recent = nil; recentSettlement = nil; errorMessage = error.localizedDescription }
     }
     var body: some View {
         VStack(spacing: 8) {
@@ -214,7 +222,7 @@ struct MatchAbilityGrowthHomePanel: View {
                 }
             }
             if let recent, showDetails {
-                MatchAbilityGrowthPanel(experience: recent, prefix: "homeRecent")
+                MatchAbilityGrowthPanel(experience: recent, settled: recentSettlement, prefix: "homeRecent")
             }
         }.task(id: refreshKey) { load() }
     }

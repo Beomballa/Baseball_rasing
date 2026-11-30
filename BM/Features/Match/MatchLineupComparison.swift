@@ -71,7 +71,7 @@ struct MatchLineupComparison: Equatable {
                 if let player = attack?.batters.first(where: { $0.id == id }) { return player.displayName }
                 if let pitcher = attack?.starter, pitcher.id == id { return pitcher.displayName }
                 if let pitcher = attack?.relief, pitcher.id == id { return pitcher.displayName }
-                let value = NPCIdentity.name(id)
+                let value = match.benchName(id,careerName:careerName)
                 return value == "이름 미기록" ? fallback : value
             }
             func ratings(_ id: String?) -> [Rating] {
@@ -89,11 +89,11 @@ struct MatchLineupComparison: Equatable {
                     }
                     add("주력", match.fieldStats?.speed); add("수비", match.fieldStats?.defense)
                     add("송구", match.fieldStats?.arm); add("멘탈", match.abilityStats?.mental)
-                } else if let reserve = match.runnerManagement?.reserve(home: isHome), reserve.id == id {
+                } else if let reserve = match.benchFielder(id)?.player ?? match.runnerManagement?.reserve(home:isHome), reserve.id == id {
                     add("컨택", reserve.contact); add("파워", reserve.power); add("선구안", reserve.discipline)
                     add("주력", reserve.speed); add("수비", reserve.defense); add("송구", reserve.arm)
                 } else {
-                    if let pitcher = [attack?.starter, attack?.relief].compactMap({ $0 }).first(where: { $0.id == id }) {
+                    if let pitcher = ([attack?.starter, attack?.relief].compactMap({ $0 }) + (match.bench?.team(home:isHome).pitchers ?? [])).first(where: { $0.id == id }) {
                         add("구속 능력", pitcher.velocity); add("제구", pitcher.control)
                         add("구위", pitcher.profile?.stuff); add("체력", pitcher.profile?.stamina)
                         add("멘탈", pitcher.profile?.mental)
@@ -142,6 +142,9 @@ struct MatchLineupComparison: Equatable {
                     guard let id = source ?? fielders?.players.first(where: { $0.position == position })?.id else { return .missing }
                     original = id
                 }
+                if let change = records?.slotChanges?.last(where: {$0.slot == slot && reached(half:$0.half,order:$0.order)}) {
+                    return Entry(playerID:change.incoming,name:playerName(change.incoming,fallback:"교체 선수"),position:change.role == .pinchRun ? nil:(FieldPosition(rawValue:change.position)?.label ?? change.position),note:change.role.label,recorded:true,replacementRole:change.role.label)
+                }
                 if let change = changes.last(where: { $0.slot == slot && $0.original == original }) {
                     guard match.runnerManagement?.reserve(home: isHome).id == change.replacement
                         || records?.batting.contains(where: { $0.id == change.replacement && $0.order == slot }) == true else { return .missing }
@@ -152,7 +155,8 @@ struct MatchLineupComparison: Equatable {
                 }
                 let starter = records?.pitching.first?.id ?? attack?.starter.id
                 if position == "P", original == starter, pitchingChange != nil {
-                    let relief = records.flatMap { $0.pitching.count > 1 ? $0.pitching[1].id : nil } ?? attack?.relief.id
+                    let relief = match.bench?.changes.last(where: {$0.home == isHome && $0.role == .relief && reached(half:$0.half,order:$0.order)})?.incoming
+                        ?? records.flatMap { $0.pitching.count > 1 ? $0.pitching[1].id : nil } ?? attack?.relief.id
                     guard let relief else { return .missing }
                     let outgoing = playerName(original, fallback: "")
                     return Entry(playerID: relief, name: playerName(relief, fallback: "구원 투수"), position: "구원 투수",
@@ -189,7 +193,7 @@ struct MatchLineupComparison: Equatable {
                 value.uncollectedGames = frozen?.uncollectedGames
                 if entry.playerID == match.playerRecords?.careerID.uuidString, match.role == "pitcher", isHome == match.isHome {
                     value.pitches = match.mastery.keys.sorted()
-                } else if let pitcher = [attack?.starter, attack?.relief].compactMap({ $0 }).first(where: { $0.id == entry.playerID }) {
+                } else if let pitcher = ([attack?.starter, attack?.relief].compactMap({ $0 }) + (match.bench?.team(home:isHome).pitchers ?? [])).first(where: { $0.id == entry.playerID }) {
                     value.pitches = pitcher.pitches
                 }
                 return value

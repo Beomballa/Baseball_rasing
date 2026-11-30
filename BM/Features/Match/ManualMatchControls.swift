@@ -163,8 +163,30 @@ struct PitchingTargetMarker: View {
 
 // Broadcast values come only from the match snapshot currently being presented.
 enum MatchBroadcastData {
+    static func extraNotice(_ match: CareerMatch) -> String? {
+        guard match.extraInnings != nil else { return nil }
+        if match.completed, match.half == 24, match.homeScore == match.awayScore { return "12회 말 종료 · 최대 12회 · 무승부" }
+        guard !match.completed, match.half >= 18, match.outs == 0, match.balls == 0, match.strikes == 0,
+              let last = match.playerRecords?.plateTrace?.last, last.half < match.half else { return nil }
+        let home = !match.half.isMultiple(of: 2), team = home ? match.playerRecords?.home : match.playerRecords?.away
+        let order = home ? match.homeOrder : match.awayOrder
+        let club = team.flatMap { ClubIdentity.resolve(teamID:$0.teamID)?.name } ?? (home ? "홈 팀":"원정 팀")
+        return "\(match.half / 2 + 1)회 \(home ? "말":"초") 준비 · " + (match.half >= 22 ? "무사 2루 · ":"") + club + " \(order % 9 + 1)번"
+    }
     static func inningMark(_ match: CareerMatch, home: Bool, inning: Int) -> String {
-        guard (1...9).contains(inning), let scores = match.inningScores else { return "—" }
+        guard (1...match.displayedInnings).contains(inning), let scores = match.inningScores else { return match.extraInnings == nil ? "—" : "?" }
+        if match.extraInnings != nil {
+            let half = (inning - 1) * 2 + (home ? 1 : 0), values = home ? scores.home : scores.away
+            guard values.indices.contains(inning - 1) else { return "?" }
+            if home, match.completed, half == match.half, values[inning - 1] == nil { return "X" }
+            if half > match.half { return "–" }
+            if half == match.half, !match.completed {
+                let prior = Array(values.prefix(inning - 1))
+                guard prior.allSatisfy({ $0 != nil }) else { return "?" }
+                return String((home ? match.homeScore : match.awayScore) - prior.compactMap { $0 }.reduce(0,+))
+            }
+            return values[inning - 1].map(String.init) ?? "?"
+        }
         if match.fieldReviewVersion == 1 {
             let half=(inning-1)*2+(home ? 1:0)
             if half > match.half {return "·"}
@@ -182,11 +204,11 @@ enum MatchBroadcastData {
     }
     static func inningDescription(_ match: CareerMatch, home: Bool, inning: Int) -> String {
         let mark = inningMark(match, home: home, inning: inning)
-        return "\(inning)회 " + (mark == "—" ? "미기록" : mark == "·" ? "미시작" : mark == "X" ? "미실시" : mark + "점")
+        return "\(inning)회 " + (["—","?"].contains(mark) ? "미기록" : ["·","–"].contains(mark) ? "미시작" : mark == "X" ? "미실시" : mark + "점")
     }
     static func inningSummary(_ match: CareerMatch, home: Bool) -> String {
         guard match.inningScores != nil else { return "이닝별 득점 미기록" }
-        return (1...9).map { inningDescription(match, home: home, inning: $0) }.joined(separator: ", ")
+        return (1...match.displayedInnings).map { inningDescription(match, home: home, inning: $0) }.joined(separator: ", ")
     }
     static func hits(_ match: CareerMatch, home: Bool) -> Int? {
         guard let records = match.playerRecords else { return nil }
@@ -231,14 +253,19 @@ struct MatchBroadcastBoard: View, @MainActor Equatable {
     var inplay: Inplay? = nil
     var onRunners: (() -> Void)? = nil
     var runnersEnabled = false
+    var onResumeRoster: (() -> Void)? = nil
     static func ==(lhs:Self,rhs:Self)->Bool {
         lhs.match == rhs.match && lhs.homeName == rhs.homeName && lhs.awayName == rhs.awayName
             && lhs.date == rhs.date && lhs.pulse == rhs.pulse && lhs.pulseAt == rhs.pulseAt
             && lhs.stadium == rhs.stadium && lhs.inplay == rhs.inplay
             && (lhs.onRunners != nil) == (rhs.onRunners != nil) && lhs.runnersEnabled == rhs.runnersEnabled
+            && (lhs.onResumeRoster != nil) == (rhs.onResumeRoster != nil)
     }
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var focusedInning = 1
+    @ScaledMetric(relativeTo: .caption2) private var extendedTextSize: CGFloat = 10
+    @ScaledMetric(relativeTo: .caption2) private var extendedDetailSize: CGFloat = 8
     private let paper = Color(hex: 0xf3edcf)
     private let muted = Color(hex: 0x93aab8)
     private var panel: Color { Color(hex: stadium.panelColor) }
@@ -252,23 +279,28 @@ struct MatchBroadcastBoard: View, @MainActor Equatable {
         return parts.count == 3 ? "\(parts[0])년 \(parts[1])월 \(parts[2])일" : date
     }
     var body: some View {
-        VStack(spacing: 5) {
+        VStack(spacing: match.extraInnings == nil ? 5 : 1) {
             if inplay == nil {
                 if typeSize.isAccessibilitySize {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(displayedDate).fixedSize(horizontal: false, vertical: true)
                         Text(match.inningLabel).foregroundStyle(GameTheme.gold).accessibilityIdentifier("careerGameInning")
+                        resumeRosterButton
                     }.frame(maxWidth: .infinity, alignment: .leading)
                         .font(.system(.caption2, design: .monospaced, weight: .bold))
                 } else {
                     HStack(spacing: 6) {
-                        Text(displayedDate).lineLimit(1)
+                        Text(onResumeRoster == nil ? displayedDate : date.split(separator: "-").dropFirst().joined(separator: "/"))
+                            .lineLimit(1).accessibilityLabel(displayedDate)
                         Spacer(minLength: 2)
                         Text(match.inningLabel).foregroundStyle(GameTheme.gold).accessibilityIdentifier("careerGameInning")
                     }.font(.system(.caption2, design: .monospaced, weight: .bold))
+                        .overlay { resumeRosterButton }
                 }
             }
-            if typeSize.isAccessibilitySize {
+            if match.extraInnings != nil {
+                extendedInnings
+            } else if typeSize.isAccessibilitySize {
                 VStack(spacing: 4) {
                     accessibleTeam(home: false)
                     accessibleTeam(home: true)
@@ -289,6 +321,84 @@ struct MatchBroadcastBoard: View, @MainActor Equatable {
             .overlay(StadiumBoardFrame(stadium: stadium).allowsHitTesting(false).accessibilityHidden(true))
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier(inplay == nil ? "matchScoreboard" : "inplayScoreboard")
+    }
+    @ViewBuilder private var resumeRosterButton: some View {
+        if let onResumeRoster {
+            Button("재개 명단", action: onResumeRoster)
+                .font(.caption.bold()).frame(minWidth: 72, minHeight: 44)
+                .buttonStyle(.plain).foregroundStyle(GameTheme.gold)
+                .accessibilityIdentifier("openResumeRoster")
+        }
+    }
+
+    /// 구단명·전체 R은 고정하고 이닝 열만 이동한다. 스크롤 때문에 열 너비를 줄이지 않는다.
+    private var extendedInnings: some View {
+        let homeName = match.playerRecords.flatMap { ClubIdentity.resolve(teamID:$0.home.teamID)?.name } ?? self.homeName
+        let awayName = match.playerRecords.flatMap { ClubIdentity.resolve(teamID:$0.away.teamID)?.name } ?? self.awayName
+        let large = typeSize.isAccessibilitySize
+        let teamWidth: CGFloat = large ? 132 : 112
+        let inningWidth: CGFloat = large ? 56 : 42
+        let totalWidth: CGFloat = large ? 44 : 40
+        let row: CGFloat = large ? max(48, extendedTeamHeight(homeName, home: true), extendedTeamHeight(awayName, home: false))
+            : max(homeName.count,awayName.count) > 9 ? 32 : 22
+        let header: CGFloat = large ? ceil(UIFont.monospacedSystemFont(ofSize: extendedTextSize, weight: .bold).lineHeight) + 4 : 14
+        return HStack(spacing: 0) {
+            VStack(spacing: 0) {
+                Text("구단").frame(maxWidth:.infinity,alignment:.leading).frame(height:header).foregroundStyle(muted)
+                ForEach([false,true], id: \.self) { home in
+                    HStack(spacing:4) {
+                        MatchTeamCrest(teamID: home ? match.playerRecords?.home.teamID : match.playerRecords?.away.teamID,
+                            name: home ? homeName : awayName, schools: []).frame(width:large ? 22:16,height:large ? 22:16)
+                        VStack(alignment:.leading,spacing:0) {
+                            Text(home ? homeName : awayName).fixedSize(horizontal:false,vertical:true)
+                            Text("H \(MatchBroadcastData.hits(match,home:home).map(String.init) ?? "?") · E \(MatchBroadcastData.errors(match,home:home).map(String.init) ?? "?")")
+                                .font(.system(size: large ? extendedDetailSize : 8, weight: .medium, design: .monospaced))
+                                .fixedSize(horizontal: false, vertical: true).foregroundStyle(muted)
+                        }.frame(maxWidth:.infinity,alignment:.leading)
+                    }.frame(height:row).accessibilityElement(children:.ignore)
+                        .accessibilityLabel(teamSummary(home:home)).accessibilityIdentifier(home ? "boardTeam-home":"boardTeam-away")
+                }
+            }.frame(width:teamWidth).accessibilityElement(children:.contain).accessibilityIdentifier("boardFixedTeams")
+            ScrollViewReader { proxy in
+                GeometryReader { viewport in
+                ScrollView(.horizontal,showsIndicators:false) {
+                    HStack(spacing:0) {
+                        ForEach(1...match.displayedInnings,id:\.self) { inning in
+                            extendedInningColumn(inning,width:inningWidth,row:row,header:header,
+                                viewport:viewport.size.width,homeName:homeName,awayName:awayName).id(inning)
+                        }
+                    }
+                }.coordinateSpace(name:"extendedInningViewport").frame(height:header+row*2).accessibilityLabel("이닝별 득점 · 좌우로 이동")
+                    .accessibilityIdentifier("boardInningScroll")
+                    .onAppear { focusedInning = activeInning ?? match.displayedInnings; proxy.scrollTo(focusedInning,anchor:.trailing) }
+                    .focusable()
+                    .onKeyPress(.leftArrow) { focusedInning=max(1,focusedInning-1); proxy.scrollTo(focusedInning,anchor:.leading); return .handled }
+                    .onKeyPress(.rightArrow) { focusedInning=min(match.displayedInnings,focusedInning+1); proxy.scrollTo(focusedInning,anchor:.trailing); return .handled }
+                    .onKeyPress(.home) { focusedInning=1; proxy.scrollTo(1,anchor:.leading); return .handled }
+                    .onKeyPress(.end) { focusedInning=match.displayedInnings; proxy.scrollTo(focusedInning,anchor:.trailing); return .handled }
+                    .onChange(of:match.displayedInnings) {_,value in focusedInning=value; proxy.scrollTo(value,anchor:.trailing)}
+                }.frame(height:header+row*2)
+            }
+            VStack(spacing:0) {
+                Text("R").frame(height:header)
+                Text(String(match.awayScore)).frame(height:row)
+                Text(String(match.homeScore)).frame(height:row)
+            }.frame(width:totalWidth).foregroundStyle(GameTheme.gold).background(Color(hex:0x29445a))
+                .overlay(alignment:.leading) { Rectangle().fill(GameTheme.gold).frame(width:2) }
+                .accessibilityElement(children:.ignore)
+                .accessibilityLabel("전체 득점 · \(awayName) \(match.awayScore)점 · \(homeName) \(match.homeScore)점")
+                .accessibilityIdentifier("boardFixedRuns")
+        }.font(.system(size: large ? extendedTextSize : 10, weight: .bold, design: .monospaced))
+    }
+    /// 고정 열 안에서 줄바꿈된 팀명·H/E가 다음 팀과 겹치지 않게 같은 행 높이를 쓴다.
+    private func extendedTeamHeight(_ name: String, home: Bool) -> CGFloat {
+        func height(_ text: String, size: CGFloat, weight: UIFont.Weight) -> CGFloat {
+            ceil((text as NSString).boundingRect(with: CGSize(width: 106, height: CGFloat.greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading],
+                attributes: [.font: UIFont.monospacedSystemFont(ofSize: size, weight: weight)], context: nil).height)
+        }
+        let details = "H \(MatchBroadcastData.hits(match, home: home).map(String.init) ?? "?") · E \(MatchBroadcastData.errors(match, home: home).map(String.init) ?? "?")"
+        return height(name, size: extendedTextSize, weight: .bold) + height(details, size: extendedDetailSize, weight: .medium) + 8
     }
     private var pitchReadout: some View {
         VStack(spacing: 5) {
@@ -335,6 +445,23 @@ struct MatchBroadcastBoard: View, @MainActor Equatable {
                 }
             }
         }
+    }
+    private func extendedInningColumn(_ inning:Int,width:CGFloat,row:CGFloat,header:CGFloat,viewport:CGFloat,
+        homeName:String,awayName:String) -> some View {
+        GeometryReader { geometry in
+            let bounds=geometry.frame(in:.named("extendedInningViewport"))
+            let visible=bounds.minX >= -0.5 && bounds.maxX <= viewport+0.5
+            VStack(spacing:0) {
+                Text(String(inning)).frame(height:header).foregroundStyle(activeInning == inning ? GameTheme.gold:muted)
+                ForEach([false,true],id:\.self) { home in
+                    Text(MatchBroadcastData.inningMark(match,home:home,inning:inning)).frame(height:row)
+                        .foregroundStyle(activeInning == inning ? GameTheme.gold:paper)
+                        .accessibilityLabel((home ? homeName:awayName)+" · "+MatchBroadcastData.inningDescription(match,home:home,inning:inning))
+                }
+            }.frame(width:width).background(activeInning == inning ? Color(hex:0x29445a):.clear)
+                .opacity(visible ? 1:0).accessibilityHidden(!visible)
+                .accessibilityElement(children:.contain).accessibilityIdentifier("boardInning-\(inning)")
+        }.frame(width:width,height:header+row*2)
     }
     private var inningRow: some View {
         HStack(spacing: 0) {

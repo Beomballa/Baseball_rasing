@@ -646,3 +646,17 @@
 !/BM/Resources/Assets.xcassets/ManagementPortraitPartsV202.imageset/Contents.json
 !/BM/Resources/Assets.xcassets/ManagementPortraitPartsV202.imageset/image.png
 !/BM/Resources/MatchArt/umpire-isolated-v166.png
+
+# Reviewed four screen-specific BGM assets.
+!/BM/Resources/Assets.xcassets/Audio/BaseballMenuMusicV1.dataset/
+!/BM/Resources/Assets.xcassets/Audio/BaseballMenuMusicV1.dataset/Contents.json
+!/BM/Resources/Assets.xcassets/Audio/BaseballMenuMusicV1.dataset/music.m4a
+!/BM/Resources/Assets.xcassets/Audio/BaseballHomeMusicV1.dataset/
+!/BM/Resources/Assets.xcassets/Audio/BaseballHomeMusicV1.dataset/Contents.json
+!/BM/Resources/Assets.xcassets/Audio/BaseballHomeMusicV1.dataset/music.m4a
+!/BM/Resources/Assets.xcassets/Audio/BaseballMatchReadyMusicV1.dataset/
+!/BM/Resources/Assets.xcassets/Audio/BaseballMatchReadyMusicV1.dataset/Contents.json
+!/BM/Resources/Assets.xcassets/Audio/BaseballMatchReadyMusicV1.dataset/music.m4a
+!/BM/Resources/Assets.xcassets/Audio/BaseballTrainingReadyMusicV1.dataset/
+!/BM/Resources/Assets.xcassets/Audio/BaseballTrainingReadyMusicV1.dataset/Contents.json
+!/BM/Resources/Assets.xcassets/Audio/BaseballTrainingReadyMusicV1.dataset/music.m4a

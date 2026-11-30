@@ -524,7 +524,7 @@ struct MatchDetailedPlay: Codable, Equatable, Sendable {
         if review?.ruling.map({ $0.kind != .fairBase }) == true { try FieldReviewRules.validateAward(self); return }
         try battedBall?.validate(for:self)
         if misplay != nil { try FieldMisplayRules.validate(self);return }
-        guard [1,2,3,4,5].contains(version), (0..<18).contains(half), order >= 0, (0..<9).contains(fielder), (0..<9).contains(receiver),
+        guard [1,2,3,4,5].contains(version), (0..<24).contains(half), order >= 0, (0..<9).contains(fielder), (0..<9).contains(receiver),
               fielder != receiver, (1...4).contains(targetBase), (0...2).contains(outsAdded), outsAdded == (out ? 1 : 0) + (secondThrow?.out == true ? 1 : 0) + (fly?.caught == true ? 1 : 0),
               (0...(review == nil ? 2 : 3)).contains(hitBases), (0...4).contains(runs), afterRunners.count == 3, fielders.count == 9,
               [flight,pickupAt,releaseAt,ballAt,controlAt,positionDelay].allSatisfy({ $0.isFinite && $0 >= 0 }),
@@ -872,12 +872,13 @@ extension CareerMatch {
     func validateDetailedField() throws {
         try validateHomeRuns()
         try validateFieldReviews()
+        try validateExtraInnings()
         try validateSpecialPlays()
         try validateAppeals()
         try validateOfficialReviews()
         if let npcFielders {
             try npcFielders.validate()
-            guard detailedFieldVersion == 5,battedBallVersion == 1,(0...18).contains(half),homeOrder>=0,awayOrder>=0,npcFielders.competition == (competition ?? "highschool") else {throw MatchError.invalidRecord}
+            guard detailedFieldVersion == 5,battedBallVersion == 1,(0...maximumHalf).contains(half),homeOrder>=0,awayOrder>=0,npcFielders.competition == (competition ?? "highschool") else {throw MatchError.invalidRecord}
         }
         guard battedBallVersion == nil || battedBallVersion == 1 && detailedFieldVersion == 5 else {throw MatchError.invalidRecord}
         if let version=detailedFieldVersion {
@@ -887,7 +888,7 @@ extension CareerMatch {
                 guard runner.speed.isFinite,(0...100).contains(runner.speed),TraitLoadout.valid(runner.traits) else { throw MatchError.invalidRecord }
             }
             for play in plays {
-                guard play.version == version,(play.battedBall != nil) == (battedBallVersion != nil) else { throw MatchError.invalidRecord }
+                guard play.half < maximumHalf, play.version == version,(play.battedBall != nil) == (battedBallVersion != nil) else { throw MatchError.invalidRecord }
                 try play.validate()
             }
         } else if fieldPlays != nil || runnerProfiles != nil { throw MatchError.invalidRecord }
@@ -1136,10 +1137,10 @@ enum FieldMisplayRules {
     }
     static func validate(_ p:MatchDetailedPlay) throws {
         guard let e=p.misplay,p.version == 5,(0..<7).contains(e.stage),(0..<9).contains(e.fielder),(0..<9).contains(e.recoverer),
-              (0..<9).contains(p.fielder),(0..<9).contains(p.receiver),(0..<18).contains(p.half),p.order >= 0,
+              (0..<9).contains(p.fielder),(0..<9).contains(p.receiver),(0..<24).contains(p.half),p.order >= 0,
               let outs=p.outsBefore,(0...2).contains(outs),(0...2).contains(p.outsAdded),outs+p.outsAdded < 3,
               p.afterRunners.count == 3,p.fielders.count == 9,p.secondThrow == nil,p.relay == nil,!p.out,!p.force,p.targetRunner == nil,p.runnerAt == nil,
-              (0...4).contains(p.runs),(1...4).contains(p.targetBase),(0...2).contains(p.hitBases),p.hitBases == e.ordinaryHitBases,
+              (0...4).contains(p.runs),(1...4).contains(p.targetBase),(0...3).contains(p.hitBases),p.hitBases == e.ordinaryHitBases,
               [e.at,e.scatteredAt,e.recoveredAt,e.chance,e.draw,e.positionDelay,p.flight,p.pickupAt,p.releaseAt,p.ballAt,p.controlAt].allSatisfy({$0.isFinite && $0 >= 0}),
               p.flight <= p.pickupAt,p.pickupAt <= e.at,e.at > 0,e.at <= e.scatteredAt,e.scatteredAt <= e.recoveredAt,e.recoveredAt <= p.releaseAt,p.releaseAt <= p.ballAt,p.controlAt == p.ballAt,
               [0,2,4,6].contains(e.stage) == (e.kind == .fielding),

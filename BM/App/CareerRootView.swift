@@ -61,6 +61,7 @@ struct CareerRootView: View {
         .onChange(of:players.map(\.id),initial:true) {_,_ in
             if selectedID == nil {selectedID=players.first(where:{!$0.isRetired})?.id ?? players.first?.id}
         }
+        .gameMusic(.menu,priority:10)
         .disabled(transition.display != nil)
         .accessibilityHidden(transition.display != nil)
         .overlay { CareerTransitionOverlay(transition: transition) }

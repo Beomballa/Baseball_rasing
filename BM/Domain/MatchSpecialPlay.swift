@@ -128,12 +128,12 @@ enum MatchSpecialRules {
         for runner in (match.runnerProfiles ?? []).compactMap({ $0 }) + [batter].compactMap({ $0 }) {
             guard let id = runner.id else { continue }
             if id == match.playerRecords?.careerID.uuidString { discipline[id] = match.discipline }
-            else if let reserve = match.runnerManagement?.reserve(home: match.half % 2 == 1), reserve.id == id { discipline[id] = reserve.discipline }
+            else if let reserve = match.benchFielder(id)?.player ?? match.runnerManagement?.reserve(home:match.half % 2 == 1), reserve.id == id { discipline[id] = reserve.discipline }
             else { discipline[id] = match.npcAttack?.team(home: match.half % 2 == 1).batters.first { $0.id == id }?.discipline ?? 60 }
         }
         return MatchSpecialContext(before: MatchPitchState(match), ball: ball, batter: batter,
             stats: match.fieldStats, npc: match.npcDefenders,
-            defending: !match.offense && match.appearance && (match.role != "pitcher" || match.ownPitcherActive),
+            defending: !match.offense && match.ownFieldingActive && (match.role != "pitcher" || match.ownPitcherActive),
             ownBatter: batter?.own == true, discipline: discipline)
     }
 
@@ -399,7 +399,7 @@ enum MatchSpecialRules {
     }
 
     static func validateContext(_ context: MatchSpecialContext) throws {
-        guard context.before.valid, context.before.runners.count == 3, (0..<18).contains(context.before.half),
+        guard context.before.valid, context.before.runners.count == 3, (0..<context.before.maximumHalf).contains(context.before.half),
               context.discipline.values.allSatisfy({ $0.isFinite && (0...100).contains($0) }),
               !context.before.completed else { throw MatchError.invalidRecord }
         let profiles = context.before.runners.compactMap({ $0 }) + [context.batter].compactMap({ $0 })
@@ -423,7 +423,7 @@ enum MatchSpecialRules {
     static func validateAfter(_ after: MatchPitchState, play: MatchDetailedPlay, before: MatchPitchState) throws {
         let third = before.outs + play.outsAdded == 3
         guard after.valid, after.balls == 0, after.strikes == 0,
-              after.completed == (after.half == 18 || after.half == 17 && after.home > after.away),
+              after.completed == after.expectedCompletion(endedHalf: third),
               after.half == before.half + (third ? 1 : 0), after.outs == (third ? 0 : before.outs + play.outsAdded),
               after.ids == play.afterRunners.map({ $0?.id }),
               after.home == before.home + (before.half % 2 == 1 ? play.runs : 0),
@@ -453,6 +453,7 @@ enum MatchSpecialRules {
         guard let ball = context.ball, let batter = context.batter, outs < 3 else { return nil }
         var projected = CareerMatch(random: 0, isHome: false, role: "league", appearance: false, contact: 60, power: 60, discipline: 60, mastery: [:])
         projected.half = context.before.half; projected.outs = outs; projected.runnerProfiles = runners
+        projected.extraInnings = context.before.extraInningsVersion == 1 ? MatchExtraInnings() : nil
         projected.homeOrder = context.before.homeOrder; projected.awayOrder = context.before.awayOrder
         let revised = MatchSpecialContext(before: MatchPitchState(projected), ball: ball, batter: batter,
             stats: context.stats, npc: context.npc, defending: context.defending, ownBatter: context.ownBatter, discipline: context.discipline)
@@ -541,9 +542,16 @@ extension CareerMatch {
         frame.runnerManagement?.changes = (runnerManagement?.changes ?? []).filter {
             $0.half < play.half || $0.half == play.half && $0.order <= context.before.order
         }
+        // 과거 장면은 그 타석까지 확정된 교체만 적용한다.
+        func reached(_ change: MatchBenchChange) -> Bool {
+            change.half < play.half || change.half == play.half && change.order <= context.before.order
+        }
+        frame.playerRecords?.home.slotChanges = playerRecords?.home.slotChanges?.filter(reached)
+        frame.playerRecords?.away.slotChanges = playerRecords?.away.slotChanges?.filter(reached)
+        let ownExited = bench?.changes.contains(where: {$0.outgoing == playerRecords?.careerID.uuidString && reached($0)}) == true
         let change = pitching?.change(home: isHome)
         let ownActive = change.map { play.half < $0.half || play.half == $0.half && context.before.order < $0.order } ?? true
-        let expectedDefense = (play.half % 2 == 1) != isHome && appearance && (role != "pitcher" || ownActive)
+        let expectedDefense = (play.half % 2 == 1) != isHome && appearance && !ownExited && (role != "pitcher" || ownActive)
         guard context.stats == fieldStats, context.before.half == play.half, context.before.order == play.order,
               context.npc == frame.npcDefenders, context.defending == expectedDefense,
               context.ownBatter == (context.batter?.own == true),
@@ -561,8 +569,8 @@ extension CareerMatch {
         for runner in context.before.runners.compactMap({ $0 }) + [context.batter].compactMap({ $0 }) {
             guard let id = runner.id else { throw MatchError.invalidRecord }
             let reserve = runnerManagement?.reserve(home: play.half % 2 == 1)
-            let expected = id == playerRecords?.careerID.uuidString ? discipline : reserve?.id == id ? reserve!.discipline
-                : npcAttack?.team(home: play.half % 2 == 1).batters.first { $0.id == id }?.discipline ?? 60
+            let expected = id == playerRecords?.careerID.uuidString ? discipline : benchFielder(id)?.player.discipline ?? (reserve?.id == id ? reserve!.discipline
+                : npcAttack?.team(home: play.half % 2 == 1).batters.first { $0.id == id }?.discipline ?? 60)
             guard context.discipline[id] == expected else { throw MatchError.invalidRecord }
         }
     }

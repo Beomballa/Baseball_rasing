@@ -10,7 +10,13 @@ struct MatchRunnerDetails: Identifiable, Equatable {
         let origin: String?
         let pitcher: String?
         let identified: Bool
+        var automatic: Automatic? = nil
         var id: Int { base }
+    }
+    struct Automatic: Equatable {
+        let next: String
+        let placed: String
+        let responsibility: String
     }
     let id: String
     let half: Int
@@ -61,17 +67,13 @@ struct MatchRunnerDetails: Identifiable, Equatable {
             if let batter = attack?.batters.first(where: { $0.id == id }) { return batter.displayName }
             if let pitcher = attack?.starter, pitcher.id == id { return pitcher.displayName }
             if let pitcher = attack?.relief, pitcher.id == id { return pitcher.displayName }
-            let known = NPCIdentity.name(id)
+            let known = match.benchName(id,careerName:careerName)
             return known == "이름 미기록" ? fallback : known
         }
         func pitcher(_ profile: FieldRunnerProfile?) -> String? {
             let defendingHome = !home
-            let index: Int
-            switch profile?.responsiblePitcher {
-            case MatchPitching.starterID(home: defendingHome): index = 0
-            case MatchPitching.reliefID(home: defendingHome): index = 1
-            default: return nil
-            }
+            guard let tag=profile?.responsiblePitcher,match.pitching?.tags(home:defendingHome).contains(tag) == true else {return nil}
+            let index=MatchPitching.index(tag)
             let pitching = (defendingHome ? match.playerRecords?.home : match.playerRecords?.away)?.pitching
             guard let pitching, pitching.indices.contains(index) else { return nil }
             let id = pitching[index].id
@@ -79,7 +81,7 @@ struct MatchRunnerDetails: Identifiable, Equatable {
             let saved = match.npcAttack?.team(home: defendingHome)
             let profile = index == 0 ? saved?.starter : saved?.relief
             if let profile, profile.id == id { return profile.displayName }
-            let known = NPCIdentity.name(id)
+            let known = match.benchName(id,careerName:careerName)
             return known == "이름 미기록" ? nil : known
         }
         let rows: [Runner] = (0..<3).filter { occupied[$0] }.map { base in
@@ -87,15 +89,28 @@ struct MatchRunnerDetails: Identifiable, Equatable {
             let profile = profiles?.count == 3 ? profiles?[base] : nil
             guard let id, let row = team?.batting.first(where: { $0.id == id }),
                   profile?.id == nil || profile?.id == id,
-                  profile?.own != true || (id == match.playerRecords?.careerID.uuidString && match.role == "batter" && home == match.isHome) else {
+                  profile?.own != true || (id == match.playerRecords?.careerID.uuidString && home == match.isHome) else {
                 return Runner(base: base + 1, name: "\(base + 1)루 주자", slot: nil, speed: nil, origin: nil, pitcher: nil, identified: false)
             }
             let reserve = changes.contains { $0.half == half && $0.order <= order && $0.replacement == id }
             let origin = origins[id].map { value in
                 value.original == id ? value.result + " 출루" : name(value.original, fallback: "기존 주자") + "의 " + value.result + " 출루 후 대주자 투입"
             } ?? (reserve ? "대주자 투입 · 이전 출루 경위 미기록" : nil)
+            var automatic: Automatic?
+            if let placement = match.extraInnings?.placements.first(where: { $0.half == half && $0.order <= order }),
+               let original = placement.runner.id {
+                var successors: Set<String> = [original]
+                for change in changes where change.half == half && change.order <= order && successors.contains(change.original) {
+                    successors.insert(change.replacement)
+                }
+                if successors.contains(id) {
+                    automatic = Automatic(next: "\(placement.order % 9 + 1)번 " + name(placement.nextBatter,fallback:"선수 미기록"),
+                        placed: "\(placement.slot)번 " + name(original,fallback:"선수 미기록") + " · 선두 직전 타순",
+                        responsibility: (home ? awayName:homeName) + " · " + name(placement.pitcherID,fallback:"투수 미기록"))
+                }
+            }
             return Runner(base: base + 1, name: name(id, fallback: reserve ? "대주자" : "선수명 미기록"),
-                          slot: row.order, speed: profile?.speed, origin: origin, pitcher: pitcher(profile), identified: true)
+                          slot: row.order, speed: profile?.speed, origin: automatic == nil ? origin : "12회 자동주자 · 무사 2루 배치", pitcher: pitcher(profile), identified: true, automatic: automatic)
         }
         return Self(id: "\(match.playerRecords?.fixtureID ?? "legacy")/\(half)/\(order)", half: half,
                     team: home ? homeName : awayName, runners: rows)
@@ -154,6 +169,14 @@ struct MatchRunnerDetailsView: View {
                         }.fixedSize(horizontal: false, vertical: true)
                         Rectangle().fill(GameTheme.boardLine).frame(height: 1).accessibilityHidden(true)
                         if runner.identified {
+                            if let automatic = runner.automatic {
+                                Text("자동주자 · 배치 이유").font(.headline).foregroundStyle(GameTheme.gold)
+                                information("다음 선두",value:automatic.next)
+                                information("배치 타순",value:automatic.placed)
+                                information("원 책임",value:automatic.responsibility)
+                                Text("배치로 타석·득점은 늘지 않습니다. 득점이 인정되면 실제 주자에게 득점 1, 원 책임투수에게 실점 1·자책 0을 기록합니다.")
+                                    .font(.subheadline).foregroundStyle(GameTheme.boardMuted)
+                            }
                             if let slot = runner.slot { information("타순", value: "\(slot)번") }
                             if let speed = runner.speed { information("주력", value: speed.formatted(.number.precision(.fractionLength(0...1)))) }
                             if let origin = runner.origin { information("출루·교체", value: origin) }

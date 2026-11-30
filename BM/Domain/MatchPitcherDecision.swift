@@ -33,9 +33,9 @@ struct MatchPitcherDecision: Codable, Equatable {
         }
         guard home != away, let candidate=win else {return (nil,nil)}
         let staff=home > away ? records.home.pitching:records.away.pitching
-        // There is exactly one reliever in this game ruleset; scorer discretion is not simulated.
+        // 기존 선발 5이닝 기준을 유지하고, 복수 불펜에서는 실제 투구한 구원만 고른다.
         if candidate == staff[0].id && staff[0].counts.outs < 15 {
-            win=staff[1].counts.pitches > 0 ? staff[1].id:nil
+            win=staff.dropFirst().first(where: {$0.counts.pitches > 0})?.id
         }
         return (win,loss)
     }

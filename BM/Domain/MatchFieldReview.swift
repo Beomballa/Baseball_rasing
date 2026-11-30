@@ -174,7 +174,7 @@ enum FieldReviewRules {
         guard let error=resolved.misplay,error.kind == .throwing,error.stage == 1,
               clean.fielder < 6,clean.targetBase == 1,
               (clean.runners.first(where:{$0.from == 0})?.arrival(at:1) ?? .infinity) > clean.releaseAt else {return nil}
-        let skills=DetailedFieldRules.skills(stats:match.fieldStats,defending:!match.offense && match.appearance,npc:match.npcDefenders)
+        let skills=DetailedFieldRules.skills(stats:match.fieldStats,defending:!match.offense && match.ownFieldingActive,npc:match.npcDefenders)
         let chance=FieldMisplayRules.probability(kind:.throwing,defense:skills[clean.fielder].defense,
             arm:skills[clean.fielder].arm,distance:clean.landing.distance(to:DetailedFieldRules.bases[1]),traits:skills[clean.fielder].traits)
         let deviation=9+18*(1-draw/max(0.000001,chance))
@@ -226,14 +226,14 @@ enum FieldReviewRules {
                   after.awayOrder == before.awayOrder+(!foul && before.half.isMultiple(of:2) ? 1:0),
                   after.runners == (third ? [nil,nil,nil]:play.afterRunners),
                   after.balls == (foul ? before.balls:0),after.strikes == (foul ? min(2,before.strikes+1):0),
-                  after.completed == (half == 18 || half == 17 && after.home > after.away) else {throw MatchError.invalidRecord}
+                  after.completed == after.expectedCompletion(endedHalf: third) else {throw MatchError.invalidRecord}
         }
     }
 
     static func validateAward(_ play: MatchDetailedPlay) throws {
         guard let ruling=play.review?.ruling, let ball=play.battedBall,
               [MatchFieldRuling.Kind.foul,.groundRuleDouble,.overthrow].contains(ruling.kind),
-              (0..<18).contains(play.half),play.order >= 0,(0..<9).contains(play.fielder),(0..<9).contains(play.receiver),
+              (0..<24).contains(play.half),play.order >= 0,(0..<9).contains(play.fielder),(0..<9).contains(play.receiver),
               play.fielders.count == 9,play.afterRunners.count == 3,play.outsAdded == 0,!play.out,
               play.secondThrow == nil,play.relay == nil,play.misplay == nil,
               Set(play.runners.map(\.from)).count == play.runners.count,play.runners.contains(where:{$0.from == 0}),
@@ -282,7 +282,7 @@ extension CareerMatch {
         var shot=FieldReviewRules.ball(quality:quality,contact:batter ? contact:npcContact,power:batter ? power:npcPower,
             bunt:bunt,offsetX:offsetX,offsetY:offsetY,timing:timing,speedDraw:a,angleDraw:b,directionDraw:c)
         let before=MatchPitchState(self)
-        let defending = !offense && appearance && (role != "pitcher" || ownPitcherActive)
+        let defending = !offense && ownFieldingActive && (role != "pitcher" || ownPitcherActive)
         let skills=DetailedFieldRules.skills(stats:fieldStats,defending:defending,npc:npcDefenders)
         let bounce=shot.firstBounceAt ?? shot.flight,bouncePoint=shot.point(at:bounce)
         let reaches=skills.indices.map {skills[$0].reaction+DetailedFieldRules.positions[$0].distance(to:bouncePoint)/skills[$0].velocity+skills[$0].pickup}
