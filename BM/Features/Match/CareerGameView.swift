@@ -1844,7 +1844,12 @@ struct CareerGameView: View {
         #if DEBUG
         let _ = MatchRenderMetrics.bodyEvaluated("career")
         #endif
-        gameSurface
+        gameConfirmationSurface
+    }
+    // Bound each presentation type: one deeply nested modifier chain can exhaust a device's main-thread stack.
+    private var gameWeatherSurface: AnyView {
+        AnyView(
+            gameSurface
         .managementAlert("경기 공지", isPresented: $weatherNotice, identifier: "weatherNotice") {
             Button("확인") {
                 // 접근성 실행에서도 공지만 닫고, 경기 재개는 별도 입력으로 남긴다.
@@ -1878,6 +1883,12 @@ struct CareerGameView: View {
         }
         .onChange(of: reduced) { _, value in if value { weatherWait.skip() } }
         .onChange(of: runningVoiceOver) { _, value in if value { weatherWait.skip() } }
+
+        )
+    }
+    private var gameInputSheets: AnyView {
+        AnyView(
+            gameWeatherSurface
         .sheet(isPresented: Binding(get: { lastPitchReceipt != nil }, set: { if !$0 { lastPitchReceipt = nil } })) {
             NavigationStack {
                 ScrollView {
@@ -1926,6 +1937,12 @@ struct CareerGameView: View {
         }) {
             if let record { MatchResumeRosterSheet(player: player, calendar: calendar, record: record, schools: schools) }
         }
+
+        )
+    }
+    private var gameRecordSheets: AnyView {
+        AnyView(
+            gameInputSheets
         .sheet(item: $gameDetailsSnapshot) { snapshot in gameInformation(snapshot.match) }
         .sheet(item: $gameHistory) { history in
             NavigationStack { MatchGameHistoryView(history: history, role: player.role, appearance: renderAppearance).id(history.id) }
@@ -1958,6 +1975,12 @@ struct CareerGameView: View {
                     }
             }.preferredColorScheme(.dark).presentationDragIndicator(.visible)
         }
+
+        )
+    }
+    private var gameRunningSurface: AnyView {
+        AnyView(
+            gameRecordSheets
         .task(id: runningTimerToken) {
             recordRunningLifecycle("gate-changed")
             guard let token = runningTimerToken else { return }
@@ -1981,6 +2004,12 @@ struct CareerGameView: View {
         .onChange(of: clock.running) { _, running in if running { runnerDetails = nil; gameDetailsSnapshot = nil; gameHistory = nil } }
         .onChange(of: committing) { _, saving in if saving { runnerDetails = nil; gameDetailsSnapshot = nil; gameHistory = nil } }
         .onChange(of: fieldResolved) { _, resolved in if !resolved { runnerDetails = nil } }
+
+        )
+    }
+    private var gameEntryLifecycle: AnyView {
+        AnyView(
+            gameRunningSurface
         .gameMusic(nil,priority:100)
         .onAppear {
             if historyRecordKey != nil {
@@ -2020,6 +2049,12 @@ struct CareerGameView: View {
             else {MatchRenderMetrics.exportLive(role:player.role.rawValue+(preparesFieldMotion ? (ProcessInfo.processInfo.arguments.contains("-field-canvas-comparison") ? "-canvas":"-sprite"):"-baseline"));MatchRenderMetrics.enabled=false}
         }
         #endif
+
+        )
+    }
+    private var gameSceneLifecycle: AnyView {
+        AnyView(
+            gameEntryLifecycle
         .onChange(of: opponentSide) { _, _ in
             if historyRecordKey == nil { configureScene() }
         }
@@ -2067,6 +2102,12 @@ struct CareerGameView: View {
                 }
             } else if !fieldAssetsReady,fieldAssetsTask == nil {prepareFieldAssets()}
         }
+
+        )
+    }
+    private var gameConfirmationSurface: AnyView {
+        AnyView(
+            gameSceneLifecycle
         .managementConfirmationDialog(canAdvanceToNextAppearance ? "어디까지 자동으로 진행할까요?" : "남은 경기를 자동으로 진행할까요?",
                                       isPresented: $confirmAutomatic, titleVisibility: .visible) {
             if canAdvanceToNextAppearance {
@@ -2090,7 +2131,9 @@ struct CareerGameView: View {
             }
             Button("확인", role: .cancel) { error = nil }
         } message: { Text(error ?? "") }
+        )
     }
+
 }
 
 private struct MatchHighlightsView: View {

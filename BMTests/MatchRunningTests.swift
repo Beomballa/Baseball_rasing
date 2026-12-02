@@ -560,3 +560,39 @@ import UIKit
         }
     }
 }
+
+@MainActor extension MatchRunningTests {
+    func testP15ConfigureSilentQA() throws {
+        guard ProcessInfo.processInfo.environment["BM_P15_SILENT"] == "1",
+              let bundle=Bundle.main.bundleIdentifier,bundle == "dev.bm.career.performanceqa" else {throw XCTSkip("P15 QA 전용")}
+        let defaults=UserDefaults.standard
+        let keys=["bm-music-enabled","bm-sound-enabled","bm-umpire-voice-enabled"]
+        let url=FileManager.default.temporaryDirectory.appendingPathComponent("p15-audio-before.json")
+        if !FileManager.default.fileExists(atPath:url.path) {
+            let domain=defaults.persistentDomain(forName:bundle) ?? [:]
+            var values:[String:Any]=[:]
+            for key in keys {values[key]=domain[key] ?? NSNull()}
+            try JSONSerialization.data(withJSONObject:values,options:.sortedKeys).write(to:url,options:.atomic)
+        }
+        for key in keys {defaults.set(false,forKey:key)}
+        XCTAssertTrue(defaults.synchronize())
+        for key in keys {XCTAssertEqual(defaults.persistentDomain(forName:bundle)?[key] as? Bool,false)}
+        XCTAssertFalse(UIAccessibility.isVoiceOverRunning)
+    }
+    func testP15RestoreAudioPreferences() throws {
+        guard ProcessInfo.processInfo.environment["BM_P15_SILENT"] == "1",
+              let bundle=Bundle.main.bundleIdentifier,bundle == "dev.bm.career.performanceqa" else {throw XCTSkip("P15 QA 전용")}
+        let defaults=UserDefaults.standard
+        let url=FileManager.default.temporaryDirectory.appendingPathComponent("p15-audio-before.json")
+        let before=try XCTUnwrap(JSONSerialization.jsonObject(with:Data(contentsOf:url)) as? [String:Any])
+        for (key,value) in before {
+            if value is NSNull {defaults.removeObject(forKey:key)} else {defaults.set(value,forKey:key)}
+        }
+        XCTAssertTrue(defaults.synchronize())
+        let domain=defaults.persistentDomain(forName:bundle) ?? [:]
+        for (key,value) in before {
+            if value is NSNull {XCTAssertNil(domain[key])} else {XCTAssertEqual(domain[key] as? Bool,value as? Bool)}
+        }
+        XCTAssertFalse(UIAccessibility.isVoiceOverRunning)
+    }
+}

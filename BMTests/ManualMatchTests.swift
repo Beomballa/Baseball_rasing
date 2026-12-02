@@ -464,8 +464,14 @@ extension ManualMatchTests {
                 scene.advanceDelivery(at:start+time);try capture(stage)
             }
             XCTAssertFalse(ready === batter.texture)
-            scene.advanceDelivery(at:start+4);XCTAssertTrue(pitcherReady === visible.texture,"판정 확인 뒤 투수 세트 자세 복귀")
-            scene.cancelDelivery();XCTAssertTrue(ready === batter.texture);try capture("10-next-batter-ready")
+            scene.advanceDelivery(at:start+4)
+            let recovered = visible.texture
+            XCTAssertFalse(pitcherReady === recovered, "투구 마무리는 수비 준비 자세를 유지한다")
+            scene.advanceDelivery(at:start+4.5)
+            XCTAssertTrue(recovered === visible.texture, "완료된 마무리 자세는 재생을 반복하지 않는다")
+            scene.cancelDelivery()
+            XCTAssertTrue(pitcherReady === visible.texture, "다음 타자 준비에서 세트 자세로 복귀한다")
+            XCTAssertTrue(ready === batter.texture);try capture("10-next-batter-ready")
             view.presentScene(nil)
         }}
     }
@@ -623,7 +629,8 @@ extension ManualMatchTests {
             XCTAssertEqual(ink(right,x,y),ink(left,606-x,y))
             if ink(right,x,y) { count += 1 }
         } }
-        XCTAssertEqual(count, 12 * 7 * 7)
+        XCTAssertEqual(PlayerMotionArt.pose(role: .pitcher, frame: 0).numberUnit, 6)
+        XCTAssertEqual(count, 12 * 6 * 6)
         for number in [0, 7, 27, 99] {
             let value = try motionPixels(XCTUnwrap(PlayerMotionArt.image(role: .pitcher, frame: 0, appearance: style, number: number, hand: "right")))
             XCTAssertNotEqual(value, right)
@@ -2202,14 +2209,15 @@ extension ManualMatchTests {
             scene.preparePitch(phase: 0.2, reduced: false)
             XCTAssertTrue(ball.isHidden)
             scene.preparePitch(phase: 0.65, reduced: false)
-            XCTAssertFalse(ball.isHidden)
+            let rig = try XCTUnwrap(pitcher.childNode(withName: "fullBodyPitcher") as? FullBodyPitcherNode)
+            XCTAssertEqual(ball.isHidden, rig.hasEmbeddedBall || !rig.hasVisibleHand,
+                           "원화에 공이 포함된 자세에는 별도의 공을 겹쳐 그리지 않는다")
             let visible=try visiblePitcher(in:pitcher)
             let location = pitcher.position, held = ball.position, texture = visible.texture
             scene.preparePitch(phase: 0.2, reduced: true)
             XCTAssertEqual(pitcher.position, location, "Reversing gauge must not rewind the stride")
             XCTAssertEqual(ball.position, held); XCTAssertTrue(texture === visible.texture)
             XCTAssertTrue(scene.demonstrate(reduceMotion: true, flightDuration: 1, preparedRelease: true))
-            let rig=try XCTUnwrap(pitcher.childNode(withName:"fullBodyPitcher") as? FullBodyPitcherNode)
             let renderedHand=rig.convert(rig.handPoint,to:scene)
             XCTAssertEqual(ball.position.x, renderedHand.x, accuracy: 0.001)
             XCTAssertEqual(ball.position.y, renderedHand.y, accuracy: 0.001)
@@ -2420,5 +2428,13 @@ extension ManualMatchTests {
             XCTAssertTrue(ball.isHidden)
             view.presentScene(nil)
         }
+    }
+}
+
+@MainActor extension ManualMatchTests {
+    func testCareerGameBodyKeepsPresentationStorageBounded() {
+        let bytes=MemoryLayout<CareerGameView.Body>.size
+        XCTAssertLessThanOrEqual(bytes,256,"이벤트/시트를 한 body 타입에 누적해 실기기 스택 사용을 키우지 않는다")
+        let a=XCTAttachment(string:"CareerGameView.Body value storage: \(bytes) bytes");a.name="P15 body storage";a.lifetime = .keepAlways;add(a)
     }
 }

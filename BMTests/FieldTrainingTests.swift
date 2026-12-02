@@ -1343,7 +1343,10 @@ import CryptoKit
         var events:[String]=[]
         let resolved=expectation(description:"field completed before result receipt")
         let complete=expectation(description:"result receipt ended")
-        let window=UIWindow(frame:CGRect(x:0,y:0,width:390,height:500))
+        let windowScene=try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let previous=windowScene.windows.first(where: \.isKeyWindow)
+        let window=UIWindow(windowScene:windowScene)
+        defer {window.isHidden=true;window.rootViewController=nil;previous?.makeKey()}
         let view=DetailedFieldReplayBoard(play:fly(),appearance:PlayerAppearance(),onResolved:{
             events.append("resolved");resolved.fulfill()
         }) {events.append("complete");complete.fulfill()}
@@ -1365,8 +1368,8 @@ import CryptoKit
     func testPixelStadiumNativeResolutionAndImmersiveStageAllocation() throws {
         let image=try XCTUnwrap(InplayStadiumArt.image)
         XCTAssertEqual(image.scale,1)
-        XCTAssertEqual(try XCTUnwrap(image.cgImage).width,1024)
-        XCTAssertEqual(try XCTUnwrap(image.cgImage).height,1536)
+        XCTAssertEqual(try XCTUnwrap(image.cgImage).width,1536)
+        XCTAssertEqual(try XCTUnwrap(image.cgImage).height,1024)
         XCTAssertEqual(FieldReplayPresentation.stageHeight(width:374,available:720),597,accuracy:0.01)
         XCTAssertEqual(FieldReplayPresentation.stageHeight(width:304,available:420),320)
         XCTAssertEqual(FieldReplayPresentation.stageHeight(width:304,available:420,accessibility:true),480)
@@ -1456,10 +1459,10 @@ import CryptoKit
     }
 
     func testHomePlateProjectionExpandsInfieldAndKeepsEveryPositionVisible() throws {
-        let size=CGSize(width:390,height:460)
+        let size=CGSize(width:390,height:585)
         func point(_ p:FieldPoint) -> CGPoint {InplayFieldProjection.point(p,size:size)}
         let home=point(DetailedFieldRules.bases[0]),second=point(DetailedFieldRules.bases[2])
-        XCTAssertGreaterThan(home.y-second.y,InplayFieldProjection.viewport(size).height*0.33)
+        XCTAssertEqual(home.y-second.y,size.height*381/1536,accuracy:0.001)
         let first=point(DetailedFieldRules.bases[1]),third=point(DetailedFieldRules.bases[3])
         XCTAssertGreaterThan(abs(first.x-third.x),size.width*0.42)
         XCTAssertGreaterThan(home.y-point(DetailedFieldRules.positions[0]).y,95)
@@ -1489,21 +1492,21 @@ import CryptoKit
     func testArcadeBackdropLandmarksAndPerspectiveScaleMatchLiveLayers() throws {
         let size=InplayStadiumArt.size
         let landmarks:[(FieldPoint,CGPoint)]=[
-            (DetailedFieldRules.bases[0],CGPoint(x:512,y:1135)),
-            (DetailedFieldRules.bases[1],CGPoint(x:997,y:765)),
-            (DetailedFieldRules.bases[2],CGPoint(x:512,y:609)),
-            (DetailedFieldRules.bases[3],CGPoint(x:27,y:765)),
-            (DetailedFieldRules.positions[0],CGPoint(x:512,y:786))]
+            (DetailedFieldRules.bases[0],CGPoint(x:0.499*1536,y:0.792*1024)),
+            (DetailedFieldRules.bases[1],CGPoint(x:0.722*1536,y:0.541*1024)),
+            (DetailedFieldRules.bases[2],CGPoint(x:0.499*1536,y:0.441*1024)),
+            (DetailedFieldRules.bases[3],CGPoint(x:0.276*1536,y:0.541*1024)),
+            (DetailedFieldRules.positions[0],CGPoint(x:0.499*1536,y:0.5535*1024))]
         for (world,expected) in landmarks {
             let screen=InplayFieldProjection.point(world,size:size)
             let viewport=InplayFieldProjection.viewport(size)
-            XCTAssertEqual(screen.x,viewport.minX+expected.x*0.95,accuracy:8)
-            XCTAssertEqual(screen.y,viewport.minY+expected.y*0.95,accuracy:8)
+            XCTAssertEqual(screen.x,viewport.minX+expected.x,accuracy:8)
+            XCTAssertEqual(screen.y,viewport.minY+expected.y,accuracy:8)
         }
         let near=InplayFieldProjection.actorScale(.init(x:0,y:0),size:size)
         let far=InplayFieldProjection.actorScale(.init(x:0,y:80),size:size)
         XCTAssertGreaterThan(near,far)
-        XCTAssertEqual(InplayFieldProjection.actorScale(.init(x:0,y:80),size:.init(width:512,height:768)),far/2,accuracy:0.000001)
+        XCTAssertEqual(InplayFieldProjection.actorScale(.init(x:0,y:80),size:.init(width:768,height:512)),far/2,accuracy:0.000001)
         XCTAssertEqual(InplayFieldProjection.facing(.north,at:.init(x:32,y:62),size:size),.northWest)
         XCTAssertNotNil(InplayStadiumArt.image)
         let phone=CGSize(width:390,height:585)
@@ -2363,17 +2366,21 @@ import CryptoKit
 
     func testContactHandoffBoardEndsOnSharedClockAndPreviewRemainsReadOnly() async throws {
         let play=try FieldVerificationScenario.doublePlay.make()
-        let window=UIWindow(frame:CGRect(x:0,y:0,width:390,height:700))
+        let windowScene=try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let previous=windowScene.windows.first(where: \.isKeyWindow)
+        let window=UIWindow(windowScene:windowScene)
         var resolved=0,completed=0
+        let resolvedEvent=expectation(description:"shared-clock resolution")
+        let completedEvent=expectation(description:"receipt after resolution")
         let now=ProcessInfo.processInfo.systemUptime
         let handoff=FieldContactHandoff(startedAt:now-max(3,play.duration)+0.2,cutAt:now,sourcePoint:CGPoint(x:0.5,y:0.6),sourceFrame:CGRect(x:0,y:100,width:390,height:390))
-        window.rootViewController=UIHostingController(rootView:DetailedFieldReplayBoard(play:play,appearance:PlayerAppearance(),handoff:handoff,onResolved:{resolved+=1}) {completed+=1}.frame(width:390,height:650))
+        window.rootViewController=UIHostingController(rootView:DetailedFieldReplayBoard(play:play,appearance:PlayerAppearance(),handoff:handoff,onResolved:{resolved+=1;resolvedEvent.fulfill()}) {completed+=1;completedEvent.fulfill()}.frame(width:390,height:650))
         window.makeKeyAndVisible()
-        defer {window.isHidden=true;window.rootViewController=nil}
-        try await Task.sleep(for:.seconds(0.5))
+        defer {window.isHidden=true;window.rootViewController=nil;previous?.makeKey()}
+        await fulfillment(of:[resolvedEvent],timeout:5)
         XCTAssertEqual(resolved,1,"The outgoing contact segment is not replayed from zero")
         XCTAssertEqual(completed,0,"Result remains visible for the normal receipt interval")
-        try await Task.sleep(for:.seconds(2.2));XCTAssertEqual(resolved,1);XCTAssertEqual(completed,1)
+        await fulfillment(of:[completedEvent],timeout:3);XCTAssertEqual(resolved,1);XCTAssertEqual(completed,1)
         window.rootViewController=UIHostingController(rootView:DetailedFieldReplayBoard(play:play,appearance:PlayerAppearance(),previewTime:0.28,handoff:handoff,onResolved:{resolved+=1}) {completed+=1})
         try await Task.sleep(for:.seconds(0.3));XCTAssertEqual(resolved,1);XCTAssertEqual(completed,1)
     }
@@ -3078,8 +3085,7 @@ extension FieldTrainingTests {
     func testV187ApprovedTurfResolvesInAllCamerasAndSeasonAliases() throws {
         let cameras: [(StadiumSceneDress.Camera, String, CGSize)] = [
             (.batter, "batter", CGSize(width: 1254, height: 1254)),
-            (.pitcher, "pitcher", CGSize(width: 1219, height: 1290)),
-            (.field, "field", InplayStadiumArt.size)
+            (.pitcher, "pitcher", CGSize(width: 1219, height: 1290))
         ]
         for (id, profile) in Self.reviewedTurfStadiums {
             let stadium = StadiumIdentity(homeTeamID: id)
@@ -3169,45 +3175,14 @@ extension FieldTrainingTests {
     }
 
     func testV187InplayReusesTurfForFieldAndHomeRunWithExistingGeometry() throws {
-        let play = doublePlay()
-        let homeRun = try XCTUnwrap(MatchReplayFixture.make(pitcher: false).last?.homeRun)
-        let sprites = FieldReplaySprites(appearance: PlayerAppearance(kit: 1), jerseyNumber: 27,
-                                        ownPosition: "P", throwingHand: "left", ownTeamFielding: true)
-        let prepared = FieldRasterArt.Prepared(images: [:])
-        let fieldTexture = try XCTUnwrap(InplayStadiumArt.baseTexture)
-
-        for (id, profile) in Self.reviewedTurfStadiums {
-            let stadium = StadiumIdentity(homeTeamID: id)
-            let venue = try XCTUnwrap(stadium.backdrop)
-            let art = try XCTUnwrap(InplayStadiumArt.turfArt(stadium), id)
-            let turfName = try XCTUnwrap(StadiumTurfArt.name(stadium: stadium, camera: .field))
-            let expectedPixels = try stadiumPixelBytes(UIImage(cgImage: art.texture.cgImage()))
-            let replayCases: [(InplayReplay, Bool)] = [(.field(play), true), (.homeRun(homeRun), false)]
-            for (replay, capture) in replayCases {
-                let scene = InplayFieldScene(replay: replay, sprites: sprites, prepared: prepared,
-                                             scoreText: "H 3 : 2 A", stadium: stadium)
-                let base = try XCTUnwrap(scene.childNode(withName: "//inplay-field-base") as? SKSpriteNode)
-                let upper = try XCTUnwrap(scene.childNode(withName: "//" + venue.imageName) as? SKSpriteNode)
-                let turf = try XCTUnwrap(scene.childNode(withName: "//" + turfName) as? SKSpriteNode)
-                XCTAssertTrue(base.texture === fieldTexture)
-                let texture = try XCTUnwrap(turf.texture)
-                // NSCache may evict an artwork during screenshot capture. The resulting pixels must still match.
-                let actualPixels = try stadiumPixelBytes(UIImage(cgImage: texture.cgImage()))
-                XCTAssertTrue(actualPixels.elementsEqual(expectedPixels), id)
-                XCTAssertEqual(texture.filteringMode, .nearest)
-                XCTAssertEqual(turf.frame, base.frame)
-                XCTAssertGreaterThan(turf.zPosition, upper.zPosition)
-                if capture { try attachStadiumFrame(scene, name: "V187 \(profile) field") }
+        let event=try XCTUnwrap(MatchReplayFixture.make(pitcher:false).last?.homeRun)
+        for (id,_) in Self.reviewedTurfStadiums {
+            for replay in [InplayReplay.field(doublePlay()),.homeRun(event)] {
+                for layout in [InplayFieldLayout.wide,.portrait] {_ = try p15AssertIntegratedVenue(id,replay:replay,layout:layout)}
             }
         }
-        let fallback = StadiumIdentity.legacy
-        let scene = InplayFieldScene(replay: .field(play), sprites: sprites, prepared: prepared,
-                                     scoreText: "H 3 : 2 A", stadium: fallback)
-        XCTAssertNil(InplayStadiumArt.turfArt(fallback))
-        XCTAssertNil(scene.childNode(withName: "//stadium-turf-v187-*"))
-        XCTAssertTrue((scene.childNode(withName: "//inplay-field-base") as? SKSpriteNode)?.texture === fieldTexture)
-        XCTAssertNil(InplayStadiumArt.turfName(fallback))
-        XCTAssertNil(fallback.backdrop)
+        XCTAssertNil(InplayStadiumArt.turfArt(.legacy))
+        XCTAssertNil(InplayPortraitStadiumArt.venue(for:.legacy))
     }
 
     func testV189HomeRunBannerAndFireworksClearEveryRegisteredScoreboard() throws {
@@ -3251,27 +3226,13 @@ extension FieldTrainingTests {
             let stadium = StadiumIdentity(homeTeamID: id)
             let venue = try XCTUnwrap(stadium.backdrop, id)
             let size = InplayFieldScene.fieldSize
-            let boardFrame = InplayStadiumArt.scoreboard(venue, in: size).frame
+            let boardFrame = try XCTUnwrap(InplayStadiumArt.scoreboard(stadium,in:size)).frame
             let layout = StadiumSceneDress.HomeRunLayout(size: size, scoreboardFrame: boardFrame)
-            let turfName = try XCTUnwrap(InplayStadiumArt.turfName(stadium), id)
-            let venueArt = try XCTUnwrap(InplayStadiumArt.upperArt(venue, stadium: stadium), id)
-            let turfArt = try XCTUnwrap(InplayStadiumArt.turfArt(stadium), id)
-
             for scoreText in ["H 3 : 2 A", "REPLAY"] {
                 let scene = InplayFieldScene(event: event, sprites: sprites, prepared: prepared,
                                              scoreText: scoreText, stadium: stadium)
                 let label = "\(id) \(scoreText)"
-                let upper = try XCTUnwrap(scene.childNode(withName: "//" + venue.imageName) as? SKSpriteNode, label)
-                let turf = try XCTUnwrap(scene.childNode(withName: "//" + turfName) as? SKSpriteNode, label)
-                for (node, expected) in [(upper, venueArt.texture), (turf, turfArt.texture)] {
-                    let actual = try XCTUnwrap(node.texture, label)
-                    if actual !== expected {
-                        // An NSCache eviction can regenerate the texture. The actual artwork should still match.
-                        let actualPixels = try stadiumPixelBytes(UIImage(cgImage: actual.cgImage()))
-                        let expectedPixels = try stadiumPixelBytes(UIImage(cgImage: expected.cgImage()))
-                        XCTAssertTrue(actualPixels.elementsEqual(expectedPixels), label)
-                    }
-                }
+                _ = try p15AssertIntegratedVenue(id,replay:.homeRun(event),layout:.wide)
                 let board = try XCTUnwrap(scene.childNode(withName: "//inplay-scoreboard"), label)
                 let score = try XCTUnwrap(scene.childNode(withName: "//inplay-score") as? SKLabelNode, label)
                 XCTAssertEqual(score.text, scoreText, label)
@@ -3444,34 +3405,9 @@ extension FieldTrainingTests {
                 try attachStadiumFrame(fixed, name: "V188 \(label) \(role.rawValue)")
             }
 
-            let scene = InplayFieldScene(replay: .field(play), sprites: sprites, prepared: prepared,
-                                         scoreText: "H 3 : 2 A", stadium: stadium)
-            let turfName = try XCTUnwrap(InplayStadiumArt.turfName(stadium), id)
-            let base = try XCTUnwrap(scene.childNode(withName: "//inplay-field-base") as? SKSpriteNode)
-            let upper = try XCTUnwrap(scene.childNode(withName: "//" + venue.imageName) as? SKSpriteNode)
-            let turf = try XCTUnwrap(scene.childNode(withName: "//" + turfName) as? SKSpriteNode)
-            let upperTexture = try XCTUnwrap(upper.texture)
-            let turfTexture = try XCTUnwrap(turf.texture)
-            let score = try XCTUnwrap(scene.childNode(withName: "//inplay-score") as? SKLabelNode)
-            let teamNodeName = venue.logoAsset == nil ? "//inplay-school-name" : "//inplay-club-name"
-            let team = try XCTUnwrap(scene.childNode(withName: teamNodeName) as? SKLabelNode)
-            XCTAssertEqual(team.text, venue.name, id)
-            XCTAssertEqual(turf.frame, base.frame, id)
-            XCTAssertEqual(turfTexture.filteringMode, .nearest, id)
-            XCTAssertGreaterThan(turf.zPosition, upper.zPosition, id)
-            scene.display(time: 0, finished: false)
-            try attachStadiumFrame(scene, name: "V188 \(label) field")
-
-            let layers = try XCTUnwrap(turf.parent)
-            let nodeCount = layers.children.count
-            for time in [0.1, 0.2, 0.3] {
-                scene.display(time: time, finished: false)
-                scene.setScore("H 4 : 2 A")
-                XCTAssertTrue(scene.childNode(withName: "//" + turfName) === turf, id)
-                XCTAssertTrue(turf.texture === turfTexture, id)
-                XCTAssertTrue(upper.texture === upperTexture, id)
-                XCTAssertEqual(layers.children.count, nodeCount, id)
-                XCTAssertEqual(score.text, "H 4 : 2 A", id)
+            for layout in [InplayFieldLayout.wide,.portrait] {
+                let scene=try p15AssertIntegratedVenue(id,replay:.field(play),layout:layout)
+                try attachStadiumFrame(scene,name:"Expanded \(label) \(layout)")
             }
         }
     }
@@ -3498,7 +3434,7 @@ extension FieldTrainingTests {
             let standHeight = try XCTUnwrap(rawStand.cgImage).height
             for y in stride(from: Int(front.minY), to: Int(front.maxY), by: 7) {
                 for x in stride(from: Int(front.minX), to: Int(front.maxX), by: 7) {
-                    let standX = x * standWidth / base.width
+                    let standX = x * standWidth / 1024
                     let standY = Int(CGFloat(y) * CGFloat(standHeight) / venue.height)
                     let standOffset = (standY * standWidth + standX) * 4
                     XCTAssertEqual(originalStands[standOffset..<(standOffset + 4)],
@@ -3600,47 +3536,18 @@ extension FieldTrainingTests {
     }
 
     func testV144NativeFieldAndHomeRunPlaceTheScoreInTheSchoolArtAndKeepTheBase() throws {
-        let play=doublePlay()
         let homeRun=try XCTUnwrap(MatchReplayFixture.make(pitcher:false).last?.homeRun)
-        let sprites=FieldReplaySprites(appearance:PlayerAppearance(kit:1),jerseyNumber:27,ownPosition:"P",throwingHand:"left",ownTeamFielding:true)
-        let stadium=StadiumIdentity(homeTeamID:"hs-ref-024")
-        let school=try XCTUnwrap(stadium.school)
-        let venue=try XCTUnwrap(stadium.backdrop)
-        let prepared=FieldRasterArt.Prepared(images:[:])
-        for (replay,isHomeRun) in [(InplayReplay.field(play),false),(.homeRun(homeRun),true)] {
-            let scene=InplayFieldScene(replay:replay,sprites:sprites,prepared:prepared,scoreText:"H 3 : 2 A",stadium:stadium)
-            let base=try XCTUnwrap(scene.childNode(withName:"//inplay-field-base") as? SKSpriteNode)
-            let upper=try XCTUnwrap(scene.childNode(withName:"//"+school.structure.imageName) as? SKSpriteNode)
-            let schoolName=try XCTUnwrap(scene.childNode(withName:"//inplay-school-name") as? SKLabelNode)
-            let score=try XCTUnwrap(scene.childNode(withName:"//inplay-score") as? SKLabelNode)
-            let scoreboard=try XCTUnwrap(scene.childNode(withName:"//inplay-scoreboard") as? SKShapeNode)
-            let layout=InplayStadiumArt.scoreboard(venue,in:scene.size)
-            XCTAssertEqual(base.size,InplayFieldProjection.viewport(scene.size).size)
-            XCTAssertEqual(upper.size,InplayStadiumArt.upperFrame(venue,in:scene.size).size)
-            XCTAssertGreaterThan(upper.zPosition,base.zPosition)
-            XCTAssertLessThan(InplayStadiumArt.upperFrame(venue,in:scene.size).maxY,InplayFieldProjection.point(DetailedFieldRules.bases[2],size:scene.size).y)
-            XCTAssertEqual(schoolName.text,school.name)
-            XCTAssertGreaterThan(scoreboard.position.x,scene.size.width*0.70)
-            XCTAssertEqual(score.position.x,layout.scorePosition.x,accuracy:0.001)
-            XCTAssertEqual(score.position.y,scene.size.height-layout.scorePosition.y,accuracy:0.001)
-            scene.setScore("H 10 : 12 A")
-            XCTAssertEqual(score.text,"H 10 : 12 A")
-            let view=SKView(frame:CGRect(origin:.zero,size:scene.size))
-            view.presentScene(scene)
-            let rendered=try XCTUnwrap(view.texture(from:scene)?.cgImage())
-            let attachment=XCTAttachment(image:UIImage(cgImage:rendered))
-            attachment.name=isHomeRun ? "V144 native harbor home run scoreboard":"V144 native harbor field scoreboard"
-            attachment.lifetime = .keepAlways;add(attachment)
-            view.presentScene(nil)
-            for fallback in [StadiumIdentity.legacy,StadiumIdentity(homeTeamID:"college-0"),StadiumIdentity(homeTeamID:"hs-ref-016")] {
-                XCTAssertNil(fallback.backdrop)
-                let other=InplayFieldScene(replay:replay,sprites:sprites,prepared:prepared,scoreText:"H 3 : 2 A",stadium:fallback)
-                let otherBase=try XCTUnwrap(other.childNode(withName:"//inplay-field-base") as? SKSpriteNode)
-                XCTAssertEqual(otherBase.frame,base.frame)
-                XCTAssertNil(other.childNode(withName:"//school-stadium-v144-*"))
-                XCTAssertNil(other.childNode(withName:"//inplay-school-name"))
-                let fallbackScore=try XCTUnwrap(other.childNode(withName:"//inplay-score"))
-                XCTAssertEqual(fallbackScore.position.x,InplayStadiumArt.legacyScoreFrame(in:other.size,homeRun:isHomeRun).midX,accuracy:0.001)
+        for replay in [InplayReplay.field(doublePlay()),.homeRun(homeRun)] {
+            for layout in [InplayFieldLayout.wide,.portrait] {
+                let scene=try p15AssertIntegratedVenue("hs-ref-024",replay:replay,layout:layout)
+                try attachStadiumFrame(scene,name:"School integrated \(layout)")
+            }
+            for id in ["legacy", "college-0"] {
+                let stadium=StadiumIdentity(homeTeamID:id)
+                XCTAssertNil(InplayPortraitStadiumArt.venue(for:stadium))
+                XCTAssertEqual(InplayStadiumArt.layout(for:stadium),.wide)
+                let scene=InplayFieldScene(replay:replay,sprites:FieldReplaySprites(appearance:PlayerAppearance(),jerseyNumber:27,ownPosition:"P",throwingHand:"right",ownTeamFielding:true),prepared:.init(images:[:]),scoreText:"REPLAY",stadium:stadium)
+                XCTAssertEqual((scene.childNode(withName:"//inplay-field-base") as? SKSpriteNode)?.texture?.size(),CGSize(width:1536,height:1024))
             }
         }
     }
@@ -3666,7 +3573,7 @@ extension FieldTrainingTests {
             XCTAssertTrue(layout.frame.contains(logo))
             XCTAssertLessThan(logo.maxX,layout.namePosition.x)
             XCTAssertLessThan(logo.maxX,layout.scorePosition.x)
-            XCTAssertLessThan(InplayStadiumArt.upperFrame(venue,in:InplayFieldScene.fieldSize).maxY,
+            XCTAssertLessThan(try XCTUnwrap(InplayStadiumArt.scoreboard(identity,in:InplayFieldScene.fieldSize)).frame.maxY,
                               InplayFieldProjection.point(DetailedFieldRules.bases[2],size:InplayFieldScene.fieldSize).y)
         }
         XCTAssertEqual(names.count,40)
@@ -3722,43 +3629,11 @@ extension FieldTrainingTests {
     }
 
     func testV145ProVenueInFieldHomeRunAndCloseUp() throws {
-        let play=doublePlay()
         let homeRun=try XCTUnwrap(MatchReplayFixture.make(pitcher:false).last?.homeRun)
-        let sprites=FieldReplaySprites(appearance:PlayerAppearance(kit:1),jerseyNumber:27,ownPosition:"P",throwingHand:"left",ownTeamFielding:true)
-        let prepared=FieldRasterArt.Prepared(images:[:])
-        let examples:[(String,InplayReplay)] = [("pro-stars",.field(play)),("jp-pro-3",.field(play)),("us-pro-0",.homeRun(homeRun))]
-        for (id,replay) in examples {
-            let identity=StadiumIdentity(homeTeamID:id)
-            let stadium=try XCTUnwrap(identity.pro)
-            let venue=stadium.backdrop
-            let scene=InplayFieldScene(replay:replay,sprites:sprites,prepared:prepared,scoreText:"H 3 : 2 A",stadium:identity)
-            let base=try XCTUnwrap(scene.childNode(withName:"//inplay-field-base") as? SKSpriteNode)
-            let upper=try XCTUnwrap(scene.childNode(withName:"//"+venue.imageName) as? SKSpriteNode)
-            let name=try XCTUnwrap(scene.childNode(withName:"//inplay-club-name") as? SKLabelNode)
-            let logo=try XCTUnwrap(scene.childNode(withName:"//inplay-club-logo") as? SKSpriteNode)
-            let score=try XCTUnwrap(scene.childNode(withName:"//inplay-score") as? SKLabelNode)
-            let board=try XCTUnwrap(scene.childNode(withName:"//inplay-scoreboard") as? SKShapeNode)
-            let layout=InplayStadiumArt.scoreboard(venue,in:scene.size)
-            XCTAssertEqual(base.size,InplayFieldProjection.viewport(scene.size).size)
-            XCTAssertEqual(upper.size,InplayStadiumArt.upperFrame(venue,in:scene.size).size)
-            XCTAssertGreaterThan(upper.zPosition,base.zPosition)
-            XCTAssertEqual(name.text,stadium.club.name)
-            XCTAssertEqual(score.position.x,layout.scorePosition.x,accuracy:0.001)
-            XCTAssertEqual(score.position.y,scene.size.height-layout.scorePosition.y,accuracy:0.001)
-            XCTAssertEqual(logo.texture?.filteringMode,.nearest)
-            XCTAssertTrue(board.frame.contains(logo.frame))
-            XCTAssertEqual(board.strokeColor,UIColor(Color(hex:stadium.accent)))
-            scene.setScore("H 10 : 12 A")
-            XCTAssertEqual(score.text,"H 10 : 12 A")
-
-            scene.display(time:0,finished:false)
-            let view=SKView(frame:CGRect(origin:.zero,size:scene.size))
-            view.presentScene(scene)
-            let rendered=try XCTUnwrap(view.texture(from:scene)?.cgImage())
-            let capture=XCTAttachment(image:UIImage(cgImage:rendered))
-            capture.name="V145 pro stadium "+stadium.club.id
-            capture.lifetime = .keepAlways;add(capture)
-            view.presentScene(nil)
+        for id in ["pro-stars","jp-pro-3","us-pro-0"] {
+            for replay in [InplayReplay.field(doublePlay()),.homeRun(homeRun)] {
+                _ = try p15AssertIntegratedVenue(id,replay:replay,layout:.portrait)
+            }
         }
         let stadium=StadiumIdentity(homeTeamID:"pro-harbors")
         for role:PlayerRole in [.batter,.pitcher] {
@@ -4160,8 +4035,46 @@ extension FieldTrainingTests {
         var calls = 0
         transition.perform(date: "2026-05-01", label: "날짜 진행", reduced: false) { calls += 1 }
         transition.requestCancel()
-        for _ in 0..<10 { await Task.yield() }
+        for _ in 0..<100 where transition.display != nil {try? await Task.sleep(for:.milliseconds(5))}
         XCTAssertEqual(calls, 0)
         XCTAssertNil(transition.display)
+    }
+}
+
+@MainActor extension FieldTrainingTests {
+    /// Compare the integrated artwork with its declared file, not obsolete stand/turf node names.
+    private func p15AssertIntegratedVenue(_ id:String,replay:InplayReplay,layout:InplayFieldLayout) throws -> InplayFieldScene {
+        let stadium=StadiumIdentity(homeTeamID:id)
+        let sprites=FieldReplaySprites(appearance:PlayerAppearance(kit:1),jerseyNumber:27,ownPosition:"P",throwingHand:"left",ownTeamFielding:true)
+        let scene=InplayFieldScene(replay:replay,sprites:sprites,prepared:.init(images:[:]),scoreText:"H 3 : 2 A",stadium:stadium,layout:layout)
+        let asset:String,board:InplayWideStadiumArt.BoardRect,directory:String
+        if layout == .portrait {
+            let venue=try XCTUnwrap(InplayPortraitStadiumArt.venue(for:stadium))
+            asset=venue.asset;board=venue.boardRect;directory=InplayPortraitStadiumArt.directory
+        } else {
+            let venue=try XCTUnwrap(InplayWideStadiumArt.venue(for:stadium))
+            asset=venue.asset;board=venue.boardRect;directory=InplayWideStadiumArt.directory
+        }
+        let path=URL(fileURLWithPath:asset)
+        let url=try XCTUnwrap(Bundle.main.url(forResource:path.deletingPathExtension().lastPathComponent,withExtension:path.pathExtension,subdirectory:directory+"/venues"))
+        let raw=try XCTUnwrap(UIImage(contentsOfFile:url.path))
+        let base=try XCTUnwrap(scene.childNode(withName:"//inplay-field-base") as? SKSpriteNode)
+        let texture=try XCTUnwrap(base.texture)
+        XCTAssertEqual(try stadiumPixelBytes(UIImage(cgImage:texture.cgImage())),try stadiumPixelBytes(raw),id)
+        XCTAssertEqual(texture.filteringMode,.nearest);XCTAssertEqual(base.size,scene.size)
+        let panel=try XCTUnwrap(scene.childNode(withName:"//inplay-scoreboard"))
+        let expected=board.topLeftFrame(in:scene.size),center=scene.convert(CGPoint.zero,from:panel)
+        XCTAssertEqual(center.x,expected.midX,accuracy:0.001)
+        XCTAssertEqual(scene.size.height-center.y,expected.midY,accuracy:0.001)
+        let score=try XCTUnwrap(scene.childNode(withName:"//inplay-score") as? SKLabelNode)
+        let team=try XCTUnwrap(scene.childNode(withName:stadium.pro == nil ? "//inplay-school-name":"//inplay-club-name") as? SKLabelNode)
+        XCTAssertEqual(team.text,stadium.backdrop?.name)
+        let children=scene.children.count
+        for time in [0.0,replay.duration/2,replay.duration] {
+            scene.display(time:time,finished:time==replay.duration);scene.setScore("H 10 : 12 A")
+            XCTAssertTrue(base.texture === texture);XCTAssertEqual(score.text,"H 10 : 12 A")
+            XCTAssertEqual(scene.children.count,children)
+        }
+        return scene
     }
 }

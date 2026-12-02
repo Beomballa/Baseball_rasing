@@ -4282,6 +4282,9 @@ extension CareerFlowTests {
         var arguments = ["-live-career-autoplay", "-qa-session", session]
         if pitcher { arguments.append("-qa-pitcher") }
         XCTAssertFalse(arguments.contains("-live-career-performance"))
+        if ProcessInfo.processInfo.environment["BM_P15_SILENT"] == "1" {
+            arguments += ["-bm-music-enabled","NO","-bm-sound-enabled","NO","-bm-umpire-voice-enabled","NO"]
+        }
         return arguments
     }
 
@@ -4625,11 +4628,15 @@ extension CareerFlowTests {
     func testP08GameInformationPausesThenRestartsPreparation() throws {
         typealias S=V161CareerIntegrationScenario
         let app=launchP08Lifecycle(6);defer {app.terminate()}
-        S.tap(app,"gamePlaybackMenu");S.tap(app,"openGameDetails")
+        let pitchCount=S.element(app,"boardPitchCount").label
+        // 준비 5초 안에서 열어야 조회 중 정지를 검사할 수 있다.
+        app.buttons["gamePlaybackMenu"].tap();app.buttons["openGameDetails"].tap()
         XCTAssertTrue(app.scrollViews["gameInformationScroll"].waitForExistence(timeout:5))
         Thread.sleep(forTimeInterval:7)
         S.capture(app,name:"P08 · 경기 정보 조회 중 대기",test:self)
-        S.tap(app,"closeGameDetails");Thread.sleep(forTimeInterval:6)
+        app.buttons["closeGameDetails"].tap()
+        XCTAssertEqual(S.element(app,"boardPitchCount").label,pitchCount)
+        Thread.sleep(forTimeInterval:6)
         XCTAssertTrue(app.buttons["gameAutomatic"].isHittable)
         S.capture(app,name:"P08 · 경기 정보 닫은 뒤 복귀",test:self)
     }
@@ -4880,5 +4887,121 @@ extension CareerFlowTests {
             app.terminate()
         }
         try S.attach(rows,name:"Stadium board both-role state and reopen audit",test:self)
+    }
+}
+
+@MainActor extension CareerFlowTests {
+    func testV270PendingGameRegisterCoachReopenAndResumeFromNormalSchedule() throws {
+        continueAfterFailure=false
+        typealias Scenario=V161CareerIntegrationScenario
+        let app=XCUIApplication(bundleIdentifier:Scenario.bundleID)
+        app.launchArguments=Scenario.gameArguments(session:"B270B270-2026-4130-8000-000000000001",pitcher:false)+["-qa-full-career-root"]
+        app.launch();defer {app.terminate()}
+        func openRoster() {
+            Scenario.waitHome(app);Scenario.chooseTab(app,"game");Scenario.tap(app,"facility-analysis");Scenario.tap(app,"gameSection-schedule")
+            let button=app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@","openPendingResumeRoster-")).firstMatch
+            XCTAssertTrue(button.waitForExistence(timeout:15));button.tap()
+        }
+        openRoster()
+        let register=app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@","registerResumeCandidate-")).firstMatch
+        XCTAssertTrue(register.waitForExistence(timeout:15));register.tap()
+        let confirm=app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@","confirmResumeCandidate-")).firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout:15))
+        Scenario.capture(app,name:"V270 원 명단 후보 등록·출전 전",test:self)
+        app.terminate();app.launch();openRoster()
+        XCTAssertTrue(confirm.waitForExistence(timeout:15));confirm.tap()
+        XCTAssertTrue(Scenario.element(app,"resumeRosterNotice").waitForExistence(timeout:15))
+        Scenario.capture(app,name:"V270 코치 기용·재개일 배정",test:self)
+        Scenario.waitEnabled(app.buttons["resumeFromRoster"],app:app);Scenario.tap(app,"resumeFromRoster")
+        let next=app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@","continuePendingMatch-")).firstMatch
+        XCTAssertTrue(next.waitForExistence(timeout:15));next.tap()
+        XCTAssertTrue(app.buttons["finishAfterBenchExit"].waitForExistence(timeout:20))
+        Scenario.tap(app,"finishAfterBenchExit")
+        XCTAssertTrue(Scenario.element(app,"gameResultSaved").waitForExistence(timeout:45))
+        Scenario.capture(app,name:"V270 원 경기 재개·명시적 완료",test:self)
+    }
+}
+
+@MainActor extension CareerFlowTests {
+    func testP13BenchMenuBothRolesRequestReopenAndExplicitFinish() throws {
+        continueAfterFailure=false
+        typealias Scenario=V161CareerIntegrationScenario
+        for pitcher in [false,true] {
+            let app=XCUIApplication(bundleIdentifier:Scenario.bundleID)
+            app.launchArguments=Scenario.gameArguments(session:pitcher ? "B013B013-2026-4128-8000-000000000002":"B013B013-2026-4128-8000-000000000001",pitcher:pitcher)+["-qa-full-career-root"]
+            app.launch();defer {app.terminate()}
+            func enter() {
+                Scenario.waitHome(app);Scenario.openGame(app)
+            }
+            enter()
+            Scenario.tap(app,"gamePlaybackMenu",timeout:30);Scenario.tap(app,"openBench")
+            Scenario.tap(app,"benchReserveOpportunity")
+            Scenario.waitEnabled(app.buttons["benchSubmit"],app:app);Scenario.tap(app,"benchSubmit")
+            XCTAssertTrue(Scenario.element(app,"benchOwnExitReport").waitForExistence(timeout:10))
+            XCTAssertTrue(Scenario.element(app,"benchCoachResponse").exists)
+            Scenario.capture(app,name:"P13 \(pitcher ? "투수":"타자") 역할 요청·코치 수락",test:self)
+            Scenario.tap(app,"closeBench")
+            XCTAssertTrue(app.buttons["finishAfterBenchExit"].waitForExistence(timeout:10))
+            Scenario.capture(app,name:"P13 \(pitcher ? "투수":"타자") 명시적 자동 진행 대기",test:self)
+            app.terminate();app.launch();enter()
+            XCTAssertTrue(app.buttons["finishAfterBenchExit"].waitForExistence(timeout:20))
+            Scenario.tap(app,"gamePlaybackMenu");Scenario.tap(app,"openBench")
+            XCTAssertTrue(Scenario.element(app,"benchCoachResponse").waitForExistence(timeout:10))
+            Scenario.tap(app,"closeBench");Scenario.tap(app,"finishAfterBenchExit")
+            XCTAssertTrue(Scenario.element(app,"gameResultSaved").waitForExistence(timeout:40))
+            Scenario.capture(app,name:"P13 \(pitcher ? "투수":"타자") 결과 저장",test:self)
+        }
+    }
+}
+
+@MainActor extension CareerFlowTests {
+    func testP13OneAdditionalCandidateFromSavedDenialThroughNormalMenu() throws {
+        continueAfterFailure=false
+        typealias Scenario=V161CareerIntegrationScenario
+        let app=XCUIApplication(bundleIdentifier:Scenario.bundleID)
+        app.launchArguments=Scenario.gameArguments(session:"B013B013-2026-4128-8000-000000000003",pitcher:false)+["-qa-full-career-root"]
+        app.launch();defer {app.terminate()}
+        Scenario.waitHome(app);Scenario.openGame(app)
+        Scenario.tap(app,"gamePlaybackMenu");Scenario.tap(app,"openBench")
+        XCTAssertTrue(Scenario.element(app,"benchCoachResponse").waitForExistence(timeout:15))
+        XCTAssertTrue(Scenario.element(app,"benchProposalStatus").label.contains("1명"))
+        XCTAssertFalse(app.buttons["benchSubmit"].isEnabled)
+        Scenario.capture(app,name:"P13 저장된 거절·다른 후보 1명 안내",test:self)
+        Scenario.tap(app,"closeBench");Scenario.tap(app,"gamePlaybackMenu");Scenario.tap(app,"openBench")
+        XCTAssertFalse(app.buttons["benchSubmit"].isEnabled)
+        let preferred=app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@","희망 후보 ·")).firstMatch
+        preferred.tap()
+        let candidate=app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@","benchCandidate-")).firstMatch
+        XCTAssertTrue(candidate.waitForExistence(timeout:10));candidate.tap()
+        Scenario.waitEnabled(app.buttons["benchSubmit"],app:app);Scenario.tap(app,"benchSubmit")
+        XCTAssertTrue(Scenario.element(app,"benchOwnExitReport").waitForExistence(timeout:15))
+        Scenario.capture(app,name:"P13 추가 후보 1명·수락 1회",test:self)
+        Scenario.tap(app,"closeBench")
+        app.terminate();app.launch();Scenario.waitHome(app);Scenario.openGame(app)
+        XCTAssertTrue(app.buttons["finishAfterBenchExit"].waitForExistence(timeout:15))
+        Scenario.tap(app,"finishAfterBenchExit")
+        XCTAssertTrue(Scenario.element(app,"gameResultSaved").waitForExistence(timeout:40))
+        Scenario.capture(app,name:"P13 재열기·명시적 경기 완료",test:self)
+    }
+}
+
+@MainActor extension CareerFlowTests {
+    func testP08PhysicalScreenLockAndUnlockReturnsToFreshCountdown() throws {
+        guard ProcessInfo.processInfo.environment["BM_P15_MANUAL_LOCK"] == "1" else {throw XCTSkip("사용자가 준비한 실제 측면 잠금 검사 전용")}
+        #if targetEnvironment(simulator)
+        throw XCTSkip("실제 화면 잠금은 연결된 iPhone에서 검증")
+        #else
+        let app=launchP08Lifecycle(4);defer {app.terminate()}
+        // 홈으로 이동해 준비를 멈춘 뒤 사용자가 실제 측면 버튼 잠금·해제를 수행한다.
+        XCUIDevice.shared.press(.home)
+        print("BM_P08_LOCK_NOW")
+        Thread.sleep(forTimeInterval:20)
+        let locked=XCTAttachment(screenshot:XCUIScreen.main.screenshot())
+        locked.name="P08 · 실제 잠금 화면";locked.lifetime = .keepAlways;add(locked)
+        Thread.sleep(forTimeInterval:35)
+        app.activate();Thread.sleep(forTimeInterval:6)
+        XCTAssertTrue(app.buttons["gameAutomatic"].isHittable)
+        V161CareerIntegrationScenario.capture(app,name:"P08 · 실제 잠금 해제 후 복귀",test:self)
+        #endif
     }
 }
