@@ -1,5 +1,6 @@
 import SpriteKit
 import UIKit
+import SwiftUI
 
 @MainActor enum StadiumTurfArt {
     static func name(stadium: StadiumIdentity, camera: StadiumSceneDress.Camera) -> String? {
@@ -206,6 +207,9 @@ import UIKit
         return UIImage(cgImage: crop)
     }()
 
+    #if DEBUG
+    static func resetCacheForValidation() {cache.removeAllObjects()}
+    #endif
     static func art(stadium: StadiumIdentity, role: PlayerRole) -> Artwork? {
         guard let venue = stadium.backdrop else { return nil }
         let key = "\(role.rawValue):\(stadium.key):\(venue.imageName)" as NSString
@@ -255,5 +259,183 @@ import UIKit
         let result = Artwork(image)
         cache.setObject(result, forKey: key, cost: Int(size.width * size.height) * 8)
         return result
+    }
+}
+
+/// 배경 캐시와 분리해 상단 경기 정보와 같은 표시 시점의 값만 전달한다.
+struct StadiumBoardContent: Equatable {
+    let homeID:String,awayID:String,homeName:String,awayName:String
+    let homeScore:Int,awayScore:Int,half:Int,balls:Int,strikes:Int,outs:Int
+    var completed=false
+    var inningText:String {completed ? "경기 종료":"\(half/2+1)회 \(half.isMultiple(of:2) ? "초":"말")"}
+    var situationText:String {"B\(balls) S\(strikes) O\(outs)"}
+    var description:String {"\(homeName) \(homeScore), \(awayName) \(awayScore), \(inningText), \(balls)볼 \(strikes)스트라이크 \(outs)아웃"}
+}
+
+@MainActor extension MatchStadiumBackdropArt {
+    struct BoardFace {
+        let imageSize:CGSize
+        let pixels:CGRect
+        let mask:UIImage
+        let slots:[CGRect]
+        let headerHeight:CGFloat
+        /// 원화의 좌상단 좌표를 현재 장면과 좌투의 실제 배경 반전에 맞춘다.
+        func sceneRect(_ rect:CGRect,in size:CGSize,mirrored:Bool) -> CGRect {
+            let raw=rect.offsetBy(dx:pixels.minX,dy:pixels.minY)
+            let x=raw.minX/imageSize.width*size.width,w=raw.width/imageSize.width*size.width
+            return CGRect(x:mirrored ? size.width-x-w:x,y:size.height-raw.maxY/imageSize.height*size.height,width:w,height:raw.height/imageSize.height*size.height)
+        }
+    }
+    /// 전광판도 구장 상단 그림과 같은 확대·중앙 정렬·클리핑을 적용한다.
+    static func boardFace(stadium:StadiumIdentity,role:PlayerRole) -> BoardFace? {
+        guard let venue=stadium.backdrop,let upper=InplayStadiumArt.upperArt(venue,stadium:stadium)?.image,
+              let original=MatchArt.image(role == .batter ? "batter-field-v52":"pitcher-field-v52") else {return nil}
+        let size=original.size,cutoff=size.height*(role == .pitcher ? 487.0/1290.0:280.0/1254.0)
+        let viewport=CGRect(x:0,y:0,width:size.width,height:cutoff)
+        let scale=max(viewport.width/upper.size.width,viewport.height/upper.size.height)
+        let origin=CGPoint(x:(viewport.width-upper.size.width*scale)/2,y:(viewport.height-upper.size.height*scale)/2)
+        let raw=CGRect(x:venue.board.minX/1024*upper.size.width,y:venue.board.minY/venue.height*upper.size.height,
+                       width:venue.board.width/1024*upper.size.width,height:venue.board.height/venue.height*upper.size.height)
+        let face=CGRect(x:origin.x+raw.minX*scale,y:origin.y+raw.minY*scale,width:raw.width*scale,height:raw.height*scale).intersection(viewport).integral.intersection(viewport.integral)
+        guard !face.isNull,face.width>0,face.height>0 else {return nil}
+        let format=UIGraphicsImageRendererFormat();format.scale=1;format.opaque=false;format.preferredRange = .standard
+        let mask=UIGraphicsImageRenderer(size:face.size,format:format).image {renderer in
+            UIColor.white.setFill();renderer.cgContext.fill(CGRect(origin:.zero,size:face.size))
+            if role == .pitcher,let umpire {
+                let box=CGRect(x:490,y:295,width:240,height:350)
+                let factor=min(box.width/umpire.size.width,box.height/umpire.size.height)
+                let target=CGSize(width:umpire.size.width*factor,height:umpire.size.height*factor)
+                let position=CGRect(x:box.midX-target.width/2-face.minX,y:box.maxY-target.height-face.minY,width:target.width,height:target.height)
+                // 심판 뒤의 글자는 그리지 않는다. 심판 그림을 덮거나 이동하지 않는다.
+                umpire.draw(in:position,blendMode:.destinationOut,alpha:1)
+            }
+        }
+        guard let cg=mask.cgImage else {return nil}
+        var values=[UInt8](repeating:0,count:cg.width*cg.height*4)
+        values.withUnsafeMutableBytes {buffer in
+            let info=CGImageAlphaInfo.premultipliedLast.rawValue|CGBitmapInfo.byteOrder32Big.rawValue
+            let context=CGContext(data:buffer.baseAddress,width:cg.width,height:cg.height,bitsPerComponent:8,bytesPerRow:cg.width*4,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:info)!
+            context.draw(cg,in:CGRect(x:0,y:0,width:cg.width,height:cg.height))
+        }
+        let pixelScale=320/size.width
+        let reserve=face.height*pixelScale>=23 && face.width*pixelScale>=62 ? Int(ceil(10/pixelScale)):0
+        let headerClear=reserve>0 && (0..<min(reserve,cg.height)).allSatisfy {y in (0..<cg.width).allSatisfy {x in values[(y*cg.width+x)*4+3]>=250}}
+        let header=headerClear ? reserve:0
+        let left=boardVisibleRect(values,width:cg.width,height:cg.height,columns:0..<(cg.width/2),firstRow:header)
+        let right=boardVisibleRect(values,width:cg.width,height:cg.height,columns:(cg.width/2)..<cg.width,firstRow:header)
+        return BoardFace(imageSize:size,pixels:face,mask:mask,slots:[left,right],headerHeight:CGFloat(header))
+    }
+    /// 좌우에서 실제로 보이는 가장 큰 직사각형을 찾아 심판 뒤에 숫자를 놓지 않는다.
+    private static func boardVisibleRect(_ pixels:[UInt8],width:Int,height:Int,columns:Range<Int>,firstRow:Int) -> CGRect {
+        var heights=[Int](repeating:0,count:columns.count),best=CGRect.zero,bestArea=0
+        for y in firstRow..<height {
+            for (i,x) in columns.enumerated() {heights[i]=pixels[(y*width+x)*4+3]>=250 ? heights[i]+1:0}
+            var stack:[Int]=[]
+            for i in 0...heights.count {
+                let current=i==heights.count ? 0:heights[i]
+                while let last=stack.last,heights[last]>current {
+                    _=stack.removeLast();let left=(stack.last ?? -1)+1,area=(i-left)*heights[last]
+                    if area>bestArea {bestArea=area;best=CGRect(x:columns.lowerBound+left,y:y-heights[last]+1,width:i-left,height:heights[last])}
+                }
+                stack.append(i)
+            }
+        }
+        return best
+    }
+}
+
+/// 구장 그림은 그대로 두고, 전광판의 실제 가시 영역 안에서만 기록을 갱신한다.
+@MainActor final class StadiumLiveScoreboardNode: SKNode {
+    @MainActor private final class TeamNodes {
+        let logo=SKSpriteNode(),name=SKLabelNode(fontNamed:"AppleSDGothicNeo-Bold"),score=SKLabelNode(fontNamed:"Menlo-Bold")
+    }
+    private let crop=SKCropNode(),header=SKLabelNode(fontNamed:"Menlo-Bold")
+    private let home=TeamNodes(),away=TeamNodes()
+    private let face:MatchStadiumBackdropArt.BoardFace
+    private let sceneSize:CGSize,mirrored:Bool
+    private(set) var content:StadiumBoardContent?
+    private static let logos:NSCache<NSString,SKTexture> = {let c=NSCache<NSString,SKTexture>();c.countLimit=12;return c}()
+    init(face:MatchStadiumBackdropArt.BoardFace,size:CGSize,mirrored:Bool) {
+        self.face=face;self.sceneSize=size;self.mirrored=mirrored;super.init()
+        name="liveStadiumScoreboard";zPosition=0.2;isHidden=true
+        let mask=SKSpriteNode(texture:SKTexture(image:face.mask))
+        let bounds=face.sceneRect(CGRect(origin:.zero,size:face.pixels.size),in:size,mirrored:mirrored)
+        mask.size=bounds.size;mask.position=CGPoint(x:bounds.midX,y:bounds.midY);mask.xScale=mirrored ? -1:1
+        crop.maskNode=mask;addChild(crop);crop.addChild(header);header.name="stadiumBoardContext"
+        for (key,team) in [("home",home),("away",away)] {
+            team.logo.name="stadiumBoardLogo-"+key;team.name.name="stadiumBoardName-"+key;team.score.name="stadiumBoardScore-"+key
+            team.name.fontColor=UIColor(GameTheme.paper);team.score.fontColor=UIColor(GameTheme.gold)
+            crop.addChild(team.logo);crop.addChild(team.name);crop.addChild(team.score)
+        }
+        header.fontColor=UIColor(GameTheme.paper)
+    }
+    required init?(coder:NSCoder) {fatalError("init(coder:) has not been implemented")}
+    func setContent(_ next:StadiumBoardContent?) {
+        guard content != next else {return};let previous=content;content=next;isHidden=next == nil
+        guard let next else {return}
+        let slots=face.slots.map {face.sceneRect($0,in:sceneSize,mirrored:mirrored)}.sorted {$0.minX<$1.minX}
+        update(home,id:next.homeID,name:next.homeName,score:next.homeScore,rect:slots[0],reload:previous?.homeID != next.homeID)
+        update(away,id:next.awayID,name:next.awayName,score:next.awayScore,rect:slots[1],reload:previous?.awayID != next.awayID)
+        header.isHidden=face.headerHeight==0
+        if !header.isHidden {
+            let rect=face.sceneRect(CGRect(x:0,y:0,width:face.pixels.width,height:face.headerHeight),in:sceneSize,mirrored:mirrored).insetBy(dx:1,dy:0.3)
+            header.text=next.inningText+"  "+next.situationText;header.fontSize=7
+            if header.frame.width>rect.width {header.text=next.inningText}
+            place(header,in:rect,font:7)
+        }
+    }
+    private func update(_ team:TeamNodes,id:String,name:String,score:Int,rect:CGRect,reload:Bool) {
+        let box=rect.insetBy(dx:rect.width<20 ? 0:0.6,dy:rect.height<12 ? 0:0.3)
+        if reload {team.logo.texture=Self.logo(id);team.logo.texture?.filteringMode = .nearest}
+        team.logo.isHidden=team.logo.texture == nil;team.name.isHidden=true;team.score.text=String(score)
+        if box.height>=22 || (box.height>=16 && box.width<28) {
+            let side=min(box.width,box.width<28 ? min(8,box.height*0.35):min(12,box.height*0.45))
+            team.logo.size=CGSize(width:side,height:side);team.logo.position=CGPoint(x:box.midX,y:box.maxY-side/2)
+            let scoreBox=CGRect(x:box.minX,y:box.minY,width:box.width,height:box.height-side-0.5)
+            place(team.score,in:scoreBox,font:12)
+        } else {
+            let side=min(9,box.height,box.width*0.25)
+            team.logo.size=CGSize(width:side,height:side);team.logo.position=CGPoint(x:box.minX+side/2,y:box.midY)
+            let scoreBox=CGRect(x:box.minX+side+1,y:box.minY,width:box.width-side-1,height:box.height)
+            place(team.score,in:scoreBox,font:12)
+        }
+        // 학교·구단명은 읽을 수 있는 폭이 있을 때만 추가한다. 전체 이름은 기존 HUD에도 유지한다.
+        if box.height>=29 {
+            team.name.text=name;team.name.fontSize=6.5
+            if team.name.frame.width<=box.width {
+                team.name.isHidden=false
+                let middle=CGRect(x:box.minX,y:box.midY-3.5,width:box.width,height:7)
+                place(team.name,in:middle,font:6.5)
+                place(team.score,in:CGRect(x:box.minX,y:box.minY,width:box.width,height:max(8,box.height/2-4)),font:12)
+            }
+        }
+    }
+    private func place(_ text:SKLabelNode,in rect:CGRect,font:CGFloat) {
+        let target=rect.insetBy(dx:rect.width<20 ? 0:0.5,dy:rect.height<11 ? 0:0.5)
+        text.position = .zero;text.fontSize=font
+        // 도트 글꼴의 정수 픽셀 반올림까지 실제 글자 경계로 확인한다.
+        for _ in 0..<4 {
+            while text.fontSize>1 && (text.frame.width>target.width || text.frame.height>target.height) {text.fontSize-=0.25}
+            text.position = .zero
+            let fitted=text.frame;text.position=CGPoint(x:target.midX-fitted.midX,y:target.midY-fitted.midY)
+            let actual=text.frame
+            if actual.width>target.width || actual.height>target.height {text.fontSize-=0.25;continue}
+            text.position.x+=max(0,target.minX-actual.minX)-max(0,actual.maxX-target.maxX)
+            text.position.y+=max(0,target.minY-actual.minY)-max(0,actual.maxY-target.maxY)
+            break
+        }
+    }
+
+    private static func logo(_ id:String) -> SKTexture? {
+        if let image=logos.object(forKey:id as NSString) {return image}
+        let image:UIImage?
+        if let club=ClubIdentity.resolve(teamID:id) {image=UIImage(named:club.asset)}
+        else if let school=SchoolCatalog.bundled.first(where:{$0.id==id}) {
+            let renderer=ImageRenderer(content:SchoolCrest(school:school).frame(width:32,height:32).environment(\.displayScale,1));renderer.scale=1;image=renderer.uiImage
+        } else {image=nil}
+        guard let image else {return nil}
+        let format=UIGraphicsImageRendererFormat();format.scale=1;format.opaque=false
+        let small=UIGraphicsImageRenderer(size:CGSize(width:32,height:32),format:format).image {c in c.cgContext.interpolationQuality = .none;image.draw(in:CGRect(x:0,y:0,width:32,height:32))}
+        let texture=SKTexture(image:small);texture.filteringMode = .nearest;logos.setObject(texture,forKey:id as NSString);return texture
     }
 }

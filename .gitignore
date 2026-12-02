@@ -660,3 +660,10 @@
 !/BM/Resources/Assets.xcassets/Audio/BaseballTrainingReadyMusicV1.dataset/
 !/BM/Resources/Assets.xcassets/Audio/BaseballTrainingReadyMusicV1.dataset/Contents.json
 !/BM/Resources/Assets.xcassets/Audio/BaseballTrainingReadyMusicV1.dataset/music.m4a
+
+# V275 approved portrait stadium package; screenshots remain private.
+!/BM/Resources/MatchArt/PortraitStadiums/
+!/BM/Resources/MatchArt/PortraitStadiums/venues.json
+!/BM/Resources/MatchArt/PortraitStadiums/venues/
+!/BM/Resources/MatchArt/PortraitStadiums/venues/*.jpg
+!/BM/Resources/MatchArt/PortraitStadiums/venues/hs-ref-001.png

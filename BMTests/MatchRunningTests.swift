@@ -1,6 +1,7 @@
 import XCTest
 import SwiftData
 import SwiftUI
+import UIKit
 @testable import BM
 
 @MainActor final class MatchRunningTests: XCTestCase {
@@ -249,15 +250,21 @@ import SwiftUI
 
     func testPrepareP08NormalEntryFixtures() throws {
         var report: [[String: String]] = []
-        for (index, role) in [PlayerRole.batter,.batter,.pitcher,.batter].enumerated() {
+        for (index, role) in [PlayerRole.batter,.batter,.pitcher,.batter,.batter,.pitcher].enumerated() {
             let session = String(format: "B008B008-2026-4124-8000-%012d", index + 1)
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("live-career-" + session + ".store")
             for suffix in ["","-wal","-shm"] { try? FileManager.default.removeItem(atPath: url.path + suffix) }
-            let container = try CareerStore.makeContainer(url: url), context = container.mainContext
-            var draft = PlayerDraft(); draft.name = "주루연결검증"; draft.role = role; draft.schoolID = "hs-ref-001"
-            let player = try CareerStore.create(draft, schools: SchoolCatalog.load(), in: context, currentLeagueRules: false)
-            if role == .batter { player.speed = index == 1 ? 15 : 100; try context.save() }
-            let calendar = try XCTUnwrap(context.fetch(FetchDescriptor<CareerCalendarState>()).first)
+            let container:ModelContainer,player:CareerPlayer,calendar:CareerCalendarState
+            if index>=4 {
+                (container,player,calendar)=try CareerCalendarTests().p14FirstTeamFixture(role,url:url)
+            } else {
+                container=try CareerStore.makeContainer(url:url)
+                var draft=PlayerDraft();draft.name="주루연결검증";draft.role=role;draft.schoolID="hs-ref-001"
+                player=try CareerStore.create(draft,schools:SchoolCatalog.load(),in:container.mainContext,currentLeagueRules:false)
+                calendar=try XCTUnwrap(container.mainContext.fetch(FetchDescriptor<CareerCalendarState>()).first)
+            }
+            let context=container.mainContext
+            if role == .batter {player.speed=index == 1 ? 15:100;try context.save()}
             try CalendarProgression.rest(player: player, state: calendar, revision: calendar.revision, in: context)
             let record = try CareerMatchStore.start(player: player, state: calendar, in: context)
             let initial = try record.snapshot()
@@ -287,7 +294,10 @@ import SwiftUI
             }
             let source = try XCTUnwrap(selected)
             record.payload = try JSONEncoder().encode(source); try context.save(); _ = try record.snapshot()
-            report.append(["session":session,"role":role.rawValue,"fixture":record.fixtureID,"state":source.inningLabel])
+            let home=try XCTUnwrap(source.playerRecords?.home.teamID)
+            let art=try XCTUnwrap(InplayPortraitStadiumArt.artwork(for:.init(homeTeamID:home)))
+            if index>=4 {XCTAssertTrue(art.canonicalID.hasPrefix("kbo-"));XCTAssertEqual(source.competition,"domestic-first-team")}
+            report.append(["session":session,"role":role.rawValue,"fixture":record.fixtureID,"state":source.inningLabel,"homeID":home,"portraitCanonical":art.canonicalID])
         }
         let attachment = XCTAttachment(data: try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted,.sortedKeys]), uniformTypeIdentifier: "public.json")
         attachment.name = "P08 native entry fixtures"; attachment.lifetime = .keepAlways; add(attachment)
@@ -414,4 +424,139 @@ import SwiftUI
         XCTAssertTrue(event.displayTimes.contains(goal))
     }
 
+}
+
+@MainActor extension MatchRunningTests {
+    /// 사용자 저장 대신 QA 전용 세션에 실제 저장 서비스로 주루 준비 장면을 만든다.
+    func testPrepareP08LifecycleOrdinaryFixtures() throws {
+        for index in 1...6 {
+            let session=String(format:"B286B286-2026-4130-8000-%012d",index)
+            let url=FileManager.default.temporaryDirectory.appendingPathComponent("live-career-"+session+".store")
+            for suffix in ["","-wal","-shm"] {try? FileManager.default.removeItem(atPath:url.path+suffix)}
+            try? FileManager.default.removeItem(at:FileManager.default.temporaryDirectory.appendingPathComponent("p08-lifecycle-"+session+".jsonl"))
+            try autoreleasepool {
+                let (db,p,state)=try CareerCalendarTests().p14FirstTeamFixture(.batter,url:url),c=db.mainContext
+                try CalendarProgression.rest(player:p,state:state,revision:state.revision,in:c)
+                let r=try CareerMatchStore.start(player:p,state:state,in:c)
+                var m=try r.snapshot();let helper=MatchExtraInningsTests()
+                for _ in 0..<40 where !m.ownAtBat && !m.completed {helper.plate(in:&m)}
+                XCTAssertTrue(m.ownAtBat);helper.plate("볼넷",in:&m);XCTAssertTrue(m.canPrepareRunning)
+                m.finalizeAbilityExperience();m.observeNPCWorkloadAtActiveDate()
+                r.payload=try JSONEncoder().encode(m);try c.save();_ = try r.snapshot()
+                XCTAssertEqual(m.bases,[true,false,false])
+            }
+        }
+    }
+}
+
+@MainActor extension MatchRunningTests {
+}
+
+@MainActor extension MatchRunningTests {
+    func testPrepareP13OrdinaryBenchFixtures() throws {
+        for (index,role) in PlayerRole.allCases.enumerated() {
+            let session=String(format:"B288B288-2026-4130-8000-%012d",index+1)
+            let url=FileManager.default.temporaryDirectory.appendingPathComponent("live-career-"+session+".store")
+            for suffix in ["","-wal","-shm"] {try? FileManager.default.removeItem(atPath:url.path+suffix)}
+            let (db,p,state)=try CareerCalendarTests().p14FirstTeamFixture(role,url:url),c=db.mainContext
+            try CalendarProgression.rest(player:p,state:state,revision:state.revision,in:c)
+            let r=try CareerMatchStore.start(player:p,state:state,in:c)
+            var m=try r.snapshot();m.weather=nil
+            XCTAssertTrue(role == .pitcher ? m.ownPitcherActive && !m.offense:m.ownAtBat)
+            m.observeNPCWorkloadAtActiveDate();r.payload=try JSONEncoder().encode(m);try c.save();_ = try r.snapshot()
+        }
+    }
+}
+
+@MainActor extension MatchRunningTests {
+    /// QA 앱의 음향만 임시로 끄며 원래 설정은 복원용 파일로 보존한다.
+    func testConfigureSilentReopenQA() throws {
+        guard ProcessInfo.processInfo.environment["BM_REOPEN_STEP01"] == "1" else { throw XCTSkip("1번 QA 실행 환경 전용") }
+        guard Bundle.main.bundleIdentifier == "dev.bm.career.performanceqa" else {
+            throw XCTSkip("QA 번들에서만 음향 설정을 준비")
+        }
+        let defaults = UserDefaults.standard
+        let keys = ["bm-music-enabled", "bm-sound-enabled", "bm-umpire-voice-enabled"]
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("reopen-step01-audio-before.json")
+        if !FileManager.default.fileExists(atPath: url.path) {
+            var before: [String: Any] = [:]
+            for key in keys { before[key] = defaults.object(forKey: key) ?? NSNull() }
+            try JSONSerialization.data(withJSONObject: before, options: .sortedKeys).write(to: url, options: .atomic)
+        }
+        for key in keys { defaults.set(false, forKey: key) }
+        XCTAssertTrue(defaults.synchronize())
+        for key in keys { XCTAssertEqual(defaults.object(forKey: key) as? Bool, false) }
+        XCTAssertFalse(UIAccessibility.isVoiceOverRunning)
+    }
+
+    func testRestoreReopenQAAudioPreferences() throws {
+        guard ProcessInfo.processInfo.environment["BM_REOPEN_STEP01"] == "1" else { throw XCTSkip("1번 QA 실행 환경 전용") }
+        guard Bundle.main.bundleIdentifier == "dev.bm.career.performanceqa" else {
+            throw XCTSkip("QA 번들에서만 음향 설정을 복원")
+        }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("reopen-step01-audio-before.json")
+        let before = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        for (key, value) in before {
+            if value is NSNull { UserDefaults.standard.removeObject(forKey: key) }
+            else { UserDefaults.standard.set(value, forKey: key) }
+        }
+        XCTAssertTrue(UserDefaults.standard.synchronize())
+        for (key, value) in before {
+            if value is NSNull { XCTAssertNil(UserDefaults.standard.object(forKey:key)) }
+            else { XCTAssertEqual(UserDefaults.standard.object(forKey:key) as? Bool,value as? Bool) }
+        }
+        XCTAssertFalse(UIAccessibility.isVoiceOverRunning)
+    }
+}
+
+@MainActor extension MatchRunningTests {
+    /// 연속 자동 준비가 가능한 같은 저장 장면을 두 관측 방식에 각각 제공한다.
+    func testPrepareP08ReopenObservationFixtures() throws {
+        guard ProcessInfo.processInfo.environment["BM_REOPEN_STEP01"] == "1" else { throw XCTSkip("1번 QA 실행 환경 전용") }
+        for index in 1...2 {
+            let session=String(format:"B292B292-2026-4130-8000-%012d",index)
+            let url=FileManager.default.temporaryDirectory.appendingPathComponent("live-career-"+session+".store")
+            for suffix in ["","-wal","-shm"] {try? FileManager.default.removeItem(atPath:url.path+suffix)}
+            try? FileManager.default.removeItem(at:FileManager.default.temporaryDirectory.appendingPathComponent("p08-lifecycle-"+session+".jsonl"))
+            let (db,p,state)=try CareerCalendarTests().p14FirstTeamFixture(.batter,url:url),c=db.mainContext
+            try CalendarProgression.rest(player:p,state:state,revision:state.revision,in:c)
+            let record=try CareerMatchStore.start(player:p,state:state,in:c)
+            var match=try record.snapshot();let helper=MatchExtraInningsTests()
+            for _ in 0..<40 where !match.ownAtBat && !match.completed {helper.plate(in:&match)}
+            XCTAssertTrue(match.ownAtBat);helper.plate("볼넷",in:&match)
+            XCTAssertTrue(match.canPrepareRunning)
+            var selected:UInt64?
+            for seed in UInt64(1)...4096 {
+                var trial=match;trial.random=seed
+                var fits=true
+                for ball in 1...3 {
+                    try trial.advanceRunning()
+                    if !trial.canPrepareRunning || trial.balls != ball {fits=false;break}
+                }
+                if fits {selected=seed;break}
+            }
+            match.random=try XCTUnwrap(selected,"자동 다음 공 세 번이 볼로 끝나는 QA 시드")
+            match.finalizeAbilityExperience();match.observeNPCWorkloadAtActiveDate()
+            record.payload=try JSONEncoder().encode(match);try c.save();_ = try record.snapshot()
+            print("REOPEN_FIXTURE",session,"seed",match.random,"revision",record.revision,"pitches",match.pitchLog?.pitches.count ?? -1)
+        }
+    }
+}
+
+@MainActor extension MatchRunningTests {
+    func testPrepareStadiumBoardNormalEntryFixtures() throws {
+        guard Bundle.main.bundleIdentifier == "dev.bm.career.performanceqa",ProcessInfo.processInfo.environment["BM_REOPEN_STEP01"] == "1" else {throw XCTSkip("전용 QA 경기 자료")}
+        for (index,role) in [PlayerRole.batter,.pitcher].enumerated() {
+            let session=String(format:"B003B003-2026-4125-8000-%012d",index+1)
+            let url=FileManager.default.temporaryDirectory.appendingPathComponent("live-career-"+session+".store")
+            for suffix in ["","-wal","-shm"] {try? FileManager.default.removeItem(atPath:url.path+suffix)}
+            let container=try CareerStore.makeContainer(url:url),context=container.mainContext
+            var draft=PlayerDraft();draft.name="전광판연결검증";draft.role=role;draft.schoolID="hs-ref-001"
+            let player=try CareerStore.create(draft,schools:SchoolCatalog.load(),in:context,currentLeagueRules:false)
+            let calendar=try XCTUnwrap(context.fetch(FetchDescriptor<CareerCalendarState>()).first)
+            try CalendarProgression.rest(player:player,state:calendar,revision:calendar.revision,in:context)
+            let record=try CareerMatchStore.start(player:player,state:calendar,in:context)
+            let match=try record.snapshot();XCTAssertTrue(match.canAdvanceToNextAppearance);XCTAssertFalse(match.canPrepareRunning)
+        }
+    }
 }

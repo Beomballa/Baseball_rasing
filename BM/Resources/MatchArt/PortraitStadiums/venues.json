@@ -1,0 +1,3749 @@
+{
+  "version": 275,
+  "coordinateOrigin": "topLeft",
+  "rectUnits": "normalized",
+  "sourceVersion": 241,
+  "approvedComposition": 274,
+  "pixelSize": {
+    "width": 1024,
+    "height": 1536
+  },
+  "anchors": {
+    "home": [
+      512,
+      1209
+    ],
+    "first": [
+      824,
+      928
+    ],
+    "second": [
+      512,
+      828
+    ],
+    "third": [
+      200,
+      928
+    ],
+    "mound": [
+      512,
+      956
+    ]
+  },
+  "venues": {
+    "hs-ref-001": {
+      "name": "서울북악고",
+      "league": "고교",
+      "asset": "venues/hs-ref-001.png",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "dcc23065f6b0bd8e2e33e9a9b90b6be2394f418d149dd064397e1170998eef9c",
+      "boardRect": {
+        "x": 0.4423828125,
+        "y": 0.2604166666666667,
+        "width": 0.115234375,
+        "height": 0.037109375
+      },
+      "turf": "park",
+      "primary": "#953e3f",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/school-stadium-v144-manual-wall.png",
+      "sourceSHA256": "930a210a266bc35f5723c433fb34a6ff824b79db0a76ad449abfb05944cab490",
+      "composition": {
+        "approvedSourceUnchanged": true
+      }
+    },
+    "hs-ref-002": {
+      "name": "한강청운고",
+      "league": "고교",
+      "asset": "venues/hs-ref-002.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "60fdd6acf06c238283a16612c9ec5c30055360423803e32a865d91a5592955be",
+      "boardRect": {
+        "x": 0.30422043144679156,
+        "y": 0.1060472662996546,
+        "width": 0.39033551480295936,
+        "height": 0.06607560438670786
+      },
+      "turf": "canopy",
+      "primary": "#245e7f",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/school-stadium-v144-steel-gantry.png",
+      "sourceSHA256": "935a037508998716084e4ee0f7b3bb9c956b0a6fed25474c524846515310e0f3",
+      "composition": {
+        "sourceScale": 1.2529892387405341,
+        "sourceLeft": -129.53049023515348,
+        "sourceFloor": 401.44,
+        "straightSourceEnd": 374.4,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          352,
+          130,
+          319,
+          81
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "hs-ref-003": {
+      "name": "동대문혜성고",
+      "league": "고교",
+      "asset": "venues/hs-ref-003.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "9160d0db29a0900944a218017a5dbd1ebcbaaf8aaa342c9588dfadc08dc4a714",
+      "boardRect": {
+        "x": 0.32012915071571235,
+        "y": 0.1892855769327765,
+        "width": 0.35974169856857524,
+        "height": 0.039640958519953196
+      },
+      "turf": "canopy",
+      "primary": "#364f85",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/school-stadium-v144-backstop-crossbeam.png",
+      "sourceSHA256": "bbdcbb550d3a18369a04ba2a35dea54370de53f32ab69cf30350288008beabd1",
+      "composition": {
+        "sourceScale": 1.5222128071662027,
+        "sourceLeft": -267.37295726909576,
+        "sourceFloor": 330.44,
+        "straightSourceEnd": 303.4,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          391,
+          191,
+          242,
+          40
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "hs-ref-004": {
+      "name": "성동은솔고",
+      "league": "고교",
+      "asset": "venues/hs-ref-004.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "b1895726b40f71bcf07f088f36ee1bf28b795de07b4c40f3da44ce8861acac99",
+      "boardRect": {
+        "x": 0.3615882583207789,
+        "y": 0.23297025827195625,
+        "width": 0.2781938966423948,
+        "height": 0.05298931364617044
+      },
+      "turf": "park",
+      "primary": "#377455",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/school-stadium-v144-manual-wall.png",
+      "sourceSHA256": "930a210a266bc35f5723c433fb34a6ff824b79db0a76ad449abfb05944cab490",
+      "composition": {
+        "sourceScale": 1.4033032027675483,
+        "sourceLeft": -206.49123981698472,
+        "sourceFloor": 358.44,
+        "straightSourceEnd": 331.4,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          411,
+          255,
+          203,
+          58
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "hs-ref-005": {
+      "name": "잠실가람고",
+      "league": "고교",
+      "asset": "venues/hs-ref-005.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "e62441c601588e8da195ff5564424f48dcfc5f19770d754b0ec959ecd54d2617",
+      "boardRect": {
+        "x": 0.30422043144679156,
+        "y": 0.1060472662996546,
+        "width": 0.39033551480295936,
+        "height": 0.06607560438670786
+      },
+      "turf": "canopy",
+      "primary": "#843b42",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/school-stadium-v144-steel-gantry.png",
+      "sourceSHA256": "935a037508998716084e4ee0f7b3bb9c956b0a6fed25474c524846515310e0f3",
+      "composition": {
+        "sourceScale": 1.2529892387405341,
+        "sourceLeft": -129.53049023515348,
+        "sourceFloor": 401.44,
+        "straightSourceEnd": 374.4,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          352,
+          130,
+          319,
+          81
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "hs-ref-006": {
+      "name": "강동명휘고",
+      "league": "고교",
+      "asset": "venues/hs-ref-006.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "6670988db4cb64eae663f0a3c451670c440ac80108ac9f408ba6da56b84a114d",
+      "boardRect": {
+        "x": 0.23319345177257328,
+        "y": 0.16448288994665733,
+        "width": 0.5350475402625278,
+        "height": 0.030601467897052526
+      },
+      "turf": "canopy",
+      "primary": "#58497c",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/school-stadium-v144-canopy-fascia.png",
+      "sourceSHA256": "34f6aa9de73c601d6784613bb9df5167cd490acacc7c9d526d402793ed6cdedf",
+      "composition": {
+        "sourceScale": 1.4688704590585213,
+        "sourceLeft": -240.0616750379629,
+        "sourceFloor": 342.44,
+        "straightSourceEnd": 315.4,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          326,
+          172,
+          373,
+          32
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "hs-ref-007": {
+      "name": "서초명륜고",
+      "league": "고교",
+      "asset": "venues/hs-ref-007.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "e50c883394b72d33afabd9e18c0e2a2ee8bb5a1c1dcafc9931eba921c41378bf",
+      "boardRect": {
+        "x": 0.2583972044303333,
+        "y": 0.20914868870209954,
+        "width": 0.4832055911393334,
+        "height": 0.10096833247687564
+      },
+      "turf": "brick",
+      "primary": "#386659",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/school-stadium-v144-brick-arch.png",
+      "sourceSHA256": "5191eb46a041dc8766cd8bec7a56cb79bf568fc1c341fb27494f9dab141fdd34",
+      "composition": {
+        "sourceScale": 1.8462780795771545,
+        "sourceLeft": -433.2943767435031,
+        "sourceFloor": 272.44,
+        "straightSourceEnd": 259,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          378,
+          174,
+          268,
+          84
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "hs-ref-008": {
+      "name": "마포월성고",
+      "league": "고교",
+      "asset": "venues/hs-ref-008.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "34bc9d0ae5af9be05dfad73db0a4cfce5222c7d5bfed1bc97831ee50894784b9",
+      "boardRect": {
+        "x": 0.3615882583207789,
+        "y": 0.23297025827195625,
+        "width": 0.2781938966423948,
+        "height": 0.05298931364617044
+      },
+      "turf": "park",
+      "primary": "#2f5270",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/school-stadium-v144-manual-wall.png",
+      "sourceSHA256": "930a210a266bc35f5723c433fb34a6ff824b79db0a76ad449abfb05944cab490",
+      "composition": {
+        "sourceScale": 1.4033032027675483,
+        "sourceLeft": -206.49123981698472,
+        "sourceFloor": 358.44,
+        "straightSourceEnd": 331.4,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          411,
+          255,
+          203,
+          58
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "hs-ref-009": {
+      "name": "송파백린고",
+      "league": "고교",
+      "asset": "venues/hs-ref-009.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "09c9997659cacc20b9c6c89a1f51bccb050348da06ac20cae7471b93c1d216fe",
+      "boardRect": {
+        "x": 0.32012915071571235,
+        "y": 0.1892855769327765,
+        "width": 0.35974169856857524,
+        "height": 0.039640958519953196
+      },
+      "turf": "canopy",
+      "primary": "#883f42",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/school-stadium-v144-backstop-crossbeam.png",
+      "sourceSHA256": "bbdcbb550d3a18369a04ba2a35dea54370de53f32ab69cf30350288008beabd1",
+      "composition": {
+        "sourceScale": 1.5222128071662027,
+        "sourceLeft": -267.37295726909576,
+        "sourceFloor": 330.44,
+        "straightSourceEnd": 303.4,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          391,
+          191,
+          242,
+          40
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "hs-ref-010": {
+      "name": "강북서광고",
+      "league": "고교",
+      "asset": "venues/hs-ref-010.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "f4b475db82d8fd1a7798c9f633b8ac3dcb5399b6e3d7fc730331194ec4d4e604",
+      "boardRect": {
+        "x": 0.32950296286993064,
+        "y": 0.1854529175800755,
+        "width": 0.33949848621513823,
+        "height": 0.06680293267669386
+      },
+      "turf": "terrace",
+      "primary": "#245e7f",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/school-stadium-v144-stone-terrace.png",
+      "sourceSHA256": "b90afcb37ce169b887c4509d0c4bd28c4522fa2e73e6aac7963c62db5d50e11d",
+      "composition": {
+        "sourceScale": 1.5314821580806235,
+        "sourceLeft": -272.1188649372792,
+        "sourceFloor": 328.44,
+        "straightSourceEnd": 301.4,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          398,
+          186,
+          227,
+          67
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "hs-ref-011": {
+      "name": "용산해오름고",
+      "league": "고교",
+      "asset": "venues/hs-ref-011.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "18dd4fbcf1f4697722d1c331223e38d1883c60346236ebc69039d2d3f7740396",
+      "boardRect": {
+        "x": 0.30422043144679156,
+        "y": 0.1060472662996546,
+        "width": 0.39033551480295936,
+        "height": 0.06607560438670786
+      },
+      "turf": "canopy",
+      "primary": "#364f85",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/school-stadium-v144-steel-gantry.png",
+      "sourceSHA256": "935a037508998716084e4ee0f7b3bb9c956b0a6fed25474c524846515310e0f3",
+      "composition": {
+        "sourceScale": 1.2529892387405341,
+        "sourceLeft": -129.53049023515348,
+        "sourceFloor": 401.44,
+        "straightSourceEnd": 374.4,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          352,
+          130,
+          319,
+          81
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "hs-ref-012": {
+      "name": "은평청솔고",
+      "league": "고교",
+      "asset": "venues/hs-ref-012.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "b061d67ad926de59db0b77e567099b5680da862e78fea1b8444ee0be84a29a33",
+      "boardRect": {
+        "x": 0.2824290793820796,
+        "y": 0.23064895409768613,
+        "width": 0.4333584730340546,
+        "height": 0.07133472807144932
+      },
+      "turf": "woodland",
+      "primary": "#377455",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/school-stadium-v144-forest-timber.png",
+      "sourceSHA256": "40c1d76ae1056af944b2e8fa79ca00fad12f46c9d88a3cc02e7399e8c3a3174b",
+      "composition": {
+        "sourceScale": 1.8261690386291025,
+        "sourceLeft": -422.9985477781005,
+        "sourceFloor": 275.44,
+        "straightSourceEnd": 255,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          390,
+          194,
+          243,
+          60
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "hs-ref-013": {
+      "name": "강남태성고",
+      "league": "고교",
+      "asset": "venues/hs-ref-013.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "020fd7c4541fb755f15c57eb1c3e1cf5bf3ef67c78e9e9043c2ecbc5af4230fd",
+      "boardRect": {
+        "x": 0.33007683247352904,
+        "y": 0.1654903892431717,
+        "width": 0.34280152057514135,
+        "height": 0.06501408148838887
+      },
+      "turf": "park",
+      "primary": "#843b42",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/school-stadium-v144-school-wall.png",
+      "sourceSHA256": "e856b7c1ea789256cec756403f9e6a932670efb3759145e47a895c0d06518d2f",
+      "composition": {
+        "sourceScale": 1.5130549873661412,
+        "sourceLeft": -262.6841535314643,
+        "sourceFloor": 332.44,
+        "straightSourceEnd": 305.4,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          397,
+          168,
+          232,
+          66
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "hs-ref-014": {
+      "name": "고양서린고",
+      "league": "고교",
+      "asset": "venues/hs-ref-014.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "78bc8acf7dbe25d27791ea2b396a6b973574a87c83af590c42a05f77c823bf59",
+      "boardRect": {
+        "x": 0.32950296286993064,
+        "y": 0.1854529175800755,
+        "width": 0.33949848621513823,
+        "height": 0.06680293267669386
+      },
+      "turf": "stone",
+      "primary": "#58497c",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/school-stadium-v144-stone-terrace.png",
+      "sourceSHA256": "b90afcb37ce169b887c4509d0c4bd28c4522fa2e73e6aac7963c62db5d50e11d",
+      "composition": {
+        "sourceScale": 1.5314821580806235,
+        "sourceLeft": -272.1188649372792,
+        "sourceFloor": 328.44,
+        "straightSourceEnd": 301.4,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          398,
+          186,
+          227,
+          67
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "hs-ref-015": {
+      "name": "수원화린고",
+      "league": "고교",
+      "asset": "venues/hs-ref-015.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "ef267b2af5cdbfa0da58759653c625180bb190ed27cb9f03124225447cef92fd",
+      "boardRect": {
+        "x": 0.3615882583207789,
+        "y": 0.23297025827195625,
+        "width": 0.2781938966423948,
+        "height": 0.05298931364617044
+      },
+      "turf": "park",
+      "primary": "#386659",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/school-stadium-v144-manual-wall.png",
+      "sourceSHA256": "930a210a266bc35f5723c433fb34a6ff824b79db0a76ad449abfb05944cab490",
+      "composition": {
+        "sourceScale": 1.4033032027675483,
+        "sourceLeft": -206.49123981698472,
+        "sourceFloor": 358.44,
+        "straightSourceEnd": 331.4,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          411,
+          255,
+          203,
+          58
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "hs-ref-017": {
+      "name": "화성비연고",
+      "league": "고교",
+      "asset": "venues/hs-ref-017.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "8a589f2cf0bb902781829887128f02cd47561858343b5be341669ba23a0d6a1b",
+      "boardRect": {
+        "x": 0.23319345177257328,
+        "y": 0.16448288994665733,
+        "width": 0.5350475402625278,
+        "height": 0.030601467897052526
+      },
+      "turf": "canopy",
+      "primary": "#2f5270",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/school-stadium-v144-canopy-fascia.png",
+      "sourceSHA256": "34f6aa9de73c601d6784613bb9df5167cd490acacc7c9d526d402793ed6cdedf",
+      "composition": {
+        "sourceScale": 1.4688704590585213,
+        "sourceLeft": -240.0616750379629,
+        "sourceFloor": 342.44,
+        "straightSourceEnd": 315.4,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          326,
+          172,
+          373,
+          32
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "hs-ref-018": {
+      "name": "시흥연성원고",
+      "league": "고교",
+      "asset": "venues/hs-ref-018.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "3439a9c13c2fcc4ebe2086a2d701e34b8a5c5ce1e9b6940f40986378fc4bb037",
+      "boardRect": {
+        "x": 0.4933333333333334,
+        "y": 0.2088888888888889,
+        "width": 0.3816666666666667,
+        "height": 0.08555555555555557
+      },
+      "turf": "coastal",
+      "primary": "#883f42",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/school-stadium-v144-harbor-corner.png",
+      "sourceSHA256": "de16dacd17d39ccee1bd014167f16a70e1c5d24388b58066f3a9f9eefe711904",
+      "composition": {
+        "sourceScale": 1.7066666666666668,
+        "sourceLeft": -723.6266666666668,
+        "sourceFloor": 350.44,
+        "straightSourceEnd": 323.4,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          720,
+          188,
+          229,
+          77
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "hs-ref-019": {
+      "name": "안산해송고",
+      "league": "고교",
+      "asset": "venues/hs-ref-019.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "037cf03f7ecbcd7af153537d9ff864d496c65dc19e46928c59ca95e88b1c18f3",
+      "boardRect": {
+        "x": 0.4933333333333334,
+        "y": 0.2088888888888889,
+        "width": 0.3816666666666667,
+        "height": 0.08555555555555557
+      },
+      "turf": "coastal",
+      "primary": "#245e7f",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/school-stadium-v144-harbor-corner.png",
+      "sourceSHA256": "de16dacd17d39ccee1bd014167f16a70e1c5d24388b58066f3a9f9eefe711904",
+      "composition": {
+        "sourceScale": 1.7066666666666668,
+        "sourceLeft": -723.6266666666668,
+        "sourceFloor": 350.44,
+        "straightSourceEnd": 323.4,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          720,
+          188,
+          229,
+          77
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "hs-ref-020": {
+      "name": "안양만휘고",
+      "league": "고교",
+      "asset": "venues/hs-ref-020.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "936f7c1e2388dc4a1ed2e630127beaa342b3e8057173e421c67ab3e30896f95d",
+      "boardRect": {
+        "x": 0.2583972044303333,
+        "y": 0.20914868870209954,
+        "width": 0.4832055911393334,
+        "height": 0.10096833247687564
+      },
+      "turf": "brick",
+      "primary": "#364f85",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/school-stadium-v144-brick-arch.png",
+      "sourceSHA256": "5191eb46a041dc8766cd8bec7a56cb79bf568fc1c341fb27494f9dab141fdd34",
+      "composition": {
+        "sourceScale": 1.8462780795771545,
+        "sourceLeft": -433.2943767435031,
+        "sourceFloor": 272.44,
+        "straightSourceEnd": 259,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          378,
+          174,
+          268,
+          84
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "hs-ref-021": {
+      "name": "의정부천봉고",
+      "league": "고교",
+      "asset": "venues/hs-ref-021.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "532b95878d6b4811113a169019e3c431370ceedc8b5858ec2e80158b9035b9da",
+      "boardRect": {
+        "x": 0.32950296286993064,
+        "y": 0.1854529175800755,
+        "width": 0.33949848621513823,
+        "height": 0.06680293267669386
+      },
+      "turf": "terrace",
+      "primary": "#377455",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/school-stadium-v144-stone-terrace.png",
+      "sourceSHA256": "b90afcb37ce169b887c4509d0c4bd28c4522fa2e73e6aac7963c62db5d50e11d",
+      "composition": {
+        "sourceScale": 1.5314821580806235,
+        "sourceLeft": -272.1188649372792,
+        "sourceFloor": 328.44,
+        "straightSourceEnd": 301.4,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          398,
+          186,
+          227,
+          67
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "hs-ref-022": {
+      "name": "성남문현고",
+      "league": "고교",
+      "asset": "venues/hs-ref-022.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "cb004bbf2d05a1de7506fa8330aba83a041ab1d99c1addfa763645986134cea2",
+      "boardRect": {
+        "x": 0.33007683247352904,
+        "y": 0.1654903892431717,
+        "width": 0.34280152057514135,
+        "height": 0.06501408148838887
+      },
+      "turf": "park",
+      "primary": "#843b42",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/school-stadium-v144-school-wall.png",
+      "sourceSHA256": "e856b7c1ea789256cec756403f9e6a932670efb3759145e47a895c0d06518d2f",
+      "composition": {
+        "sourceScale": 1.5130549873661412,
+        "sourceLeft": -262.6841535314643,
+        "sourceFloor": 332.44,
+        "straightSourceEnd": 305.4,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          397,
+          168,
+          232,
+          66
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "hs-ref-023": {
+      "name": "남양주정산고",
+      "league": "고교",
+      "asset": "venues/hs-ref-023.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "81bfb2ee561438ab2a78cdceefe650ef87965adc2d57e4fbb90dcc670052c73d",
+      "boardRect": {
+        "x": 0.32950296286993064,
+        "y": 0.1854529175800755,
+        "width": 0.33949848621513823,
+        "height": 0.06680293267669386
+      },
+      "turf": "terrace",
+      "primary": "#58497c",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/school-stadium-v144-stone-terrace.png",
+      "sourceSHA256": "b90afcb37ce169b887c4509d0c4bd28c4522fa2e73e6aac7963c62db5d50e11d",
+      "composition": {
+        "sourceScale": 1.5314821580806235,
+        "sourceLeft": -272.1188649372792,
+        "sourceFloor": 328.44,
+        "straightSourceEnd": 301.4,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          398,
+          186,
+          227,
+          67
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "hs-ref-024": {
+      "name": "평택항명고",
+      "league": "고교",
+      "asset": "venues/hs-ref-024.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "a204db1ba894b7561b8b1323efe881f27aa5e045bb9aa8e6e8d07a3acbc56965",
+      "boardRect": {
+        "x": 0.4933333333333334,
+        "y": 0.2088888888888889,
+        "width": 0.3816666666666667,
+        "height": 0.08555555555555557
+      },
+      "turf": "harbor",
+      "primary": "#1b665e",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/school-stadium-v144-harbor-corner.png",
+      "sourceSHA256": "de16dacd17d39ccee1bd014167f16a70e1c5d24388b58066f3a9f9eefe711904",
+      "composition": {
+        "sourceScale": 1.7066666666666668,
+        "sourceLeft": -723.6266666666668,
+        "sourceFloor": 350.44,
+        "straightSourceEnd": 323.4,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          720,
+          188,
+          229,
+          77
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "hs-ref-025": {
+      "name": "부천도원고",
+      "league": "고교",
+      "asset": "venues/hs-ref-025.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "9c1c4f75354b167a8c589572908010fd5c81c98efcb8634bbff3600f5530f32d",
+      "boardRect": {
+        "x": 0.30422043144679156,
+        "y": 0.1060472662996546,
+        "width": 0.39033551480295936,
+        "height": 0.06607560438670786
+      },
+      "turf": "canopy",
+      "primary": "#694d72",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/school-stadium-v144-steel-gantry.png",
+      "sourceSHA256": "935a037508998716084e4ee0f7b3bb9c956b0a6fed25474c524846515310e0f3",
+      "composition": {
+        "sourceScale": 1.2529892387405341,
+        "sourceLeft": -129.53049023515348,
+        "sourceFloor": 401.44,
+        "straightSourceEnd": 374.4,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          352,
+          130,
+          319,
+          81
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "hs-ref-026": {
+      "name": "인천제물진고",
+      "league": "고교",
+      "asset": "venues/hs-ref-026.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "dee3c39b38027b5bc845f859e615cd24a1563da0bdbf6cd7c54f378e6fb31ff8",
+      "boardRect": {
+        "x": 0.30422043144679156,
+        "y": 0.1060472662996546,
+        "width": 0.39033551480295936,
+        "height": 0.06607560438670786
+      },
+      "turf": "canopy",
+      "primary": "#953e3f",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/school-stadium-v144-steel-gantry.png",
+      "sourceSHA256": "935a037508998716084e4ee0f7b3bb9c956b0a6fed25474c524846515310e0f3",
+      "composition": {
+        "sourceScale": 1.2529892387405341,
+        "sourceLeft": -129.53049023515348,
+        "sourceFloor": 401.44,
+        "straightSourceEnd": 374.4,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          352,
+          130,
+          319,
+          81
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "hs-ref-027": {
+      "name": "인천송림원고",
+      "league": "고교",
+      "asset": "venues/hs-ref-027.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "11bbaaf81700ac0efbb65089ee773b0ad5ce376689f91ddcae60fa0fb2fa2a53",
+      "boardRect": {
+        "x": 0.32012915071571235,
+        "y": 0.1892855769327765,
+        "width": 0.35974169856857524,
+        "height": 0.039640958519953196
+      },
+      "turf": "canopy",
+      "primary": "#245e7f",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/school-stadium-v144-backstop-crossbeam.png",
+      "sourceSHA256": "bbdcbb550d3a18369a04ba2a35dea54370de53f32ab69cf30350288008beabd1",
+      "composition": {
+        "sourceScale": 1.5222128071662027,
+        "sourceLeft": -267.37295726909576,
+        "sourceFloor": 330.44,
+        "straightSourceEnd": 303.4,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          391,
+          191,
+          242,
+          40
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "hs-ref-028": {
+      "name": "강화고려빛고",
+      "league": "고교",
+      "asset": "venues/hs-ref-028.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "8622090a8d628071a66be8cc7e919bc18150aeb6c8cc4821e2d2a1a9ab2b95cc",
+      "boardRect": {
+        "x": 0.2824290793820796,
+        "y": 0.23064895409768613,
+        "width": 0.4333584730340546,
+        "height": 0.07133472807144932
+      },
+      "turf": "woodland",
+      "primary": "#364f85",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/school-stadium-v144-forest-timber.png",
+      "sourceSHA256": "40c1d76ae1056af944b2e8fa79ca00fad12f46c9d88a3cc02e7399e8c3a3174b",
+      "composition": {
+        "sourceScale": 1.8261690386291025,
+        "sourceLeft": -422.9985477781005,
+        "sourceFloor": 275.44,
+        "straightSourceEnd": 255,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          390,
+          194,
+          243,
+          60
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "hs-ref-029": {
+      "name": "강릉경포온고",
+      "league": "고교",
+      "asset": "venues/hs-ref-029.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "396fcb5d6c9541e8257a89be9b9a1185c1020f2ca33ef9ba9bc179dc4d29c220",
+      "boardRect": {
+        "x": 0.2824290793820796,
+        "y": 0.23064895409768613,
+        "width": 0.4333584730340546,
+        "height": 0.07133472807144932
+      },
+      "turf": "woodland",
+      "primary": "#377455",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/school-stadium-v144-forest-timber.png",
+      "sourceSHA256": "40c1d76ae1056af944b2e8fa79ca00fad12f46c9d88a3cc02e7399e8c3a3174b",
+      "composition": {
+        "sourceScale": 1.8261690386291025,
+        "sourceLeft": -422.9985477781005,
+        "sourceFloor": 275.44,
+        "straightSourceEnd": 255,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          390,
+          194,
+          243,
+          60
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "hs-ref-030": {
+      "name": "춘천의암솔고",
+      "league": "고교",
+      "asset": "venues/hs-ref-030.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "e8f51cb06199d0d0534c1c701466f1bc82e8a1293f447ced200bc0ba066c7f7c",
+      "boardRect": {
+        "x": 0.2824290793820796,
+        "y": 0.23064895409768613,
+        "width": 0.4333584730340546,
+        "height": 0.07133472807144932
+      },
+      "turf": "woodland",
+      "primary": "#843b42",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/school-stadium-v144-forest-timber.png",
+      "sourceSHA256": "40c1d76ae1056af944b2e8fa79ca00fad12f46c9d88a3cc02e7399e8c3a3174b",
+      "composition": {
+        "sourceScale": 1.8261690386291025,
+        "sourceLeft": -422.9985477781005,
+        "sourceFloor": 275.44,
+        "straightSourceEnd": 255,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          390,
+          194,
+          243,
+          60
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "hs-ref-031": {
+      "name": "대전한빛원고",
+      "league": "고교",
+      "asset": "venues/hs-ref-031.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "5bd677d8e9e07d1246b60457a3fc0ad2973f960daab5d2d1d57d0b6ba9f77535",
+      "boardRect": {
+        "x": 0.23319345177257328,
+        "y": 0.16448288994665733,
+        "width": 0.5350475402625278,
+        "height": 0.030601467897052526
+      },
+      "turf": "canopy",
+      "primary": "#315e78",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/school-stadium-v144-canopy-fascia.png",
+      "sourceSHA256": "34f6aa9de73c601d6784613bb9df5167cd490acacc7c9d526d402793ed6cdedf",
+      "composition": {
+        "sourceScale": 1.4688704590585213,
+        "sourceLeft": -240.0616750379629,
+        "sourceFloor": 342.44,
+        "straightSourceEnd": 315.4,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          326,
+          172,
+          373,
+          32
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "hs-ref-032": {
+      "name": "청주직운고",
+      "league": "고교",
+      "asset": "venues/hs-ref-032.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "4de6653da910c6bc500ee7f92c5d823640bfc6ce25a97b5f9d808d63d525f945",
+      "boardRect": {
+        "x": 0.23319345177257328,
+        "y": 0.16448288994665733,
+        "width": 0.5350475402625278,
+        "height": 0.030601467897052526
+      },
+      "turf": "canopy",
+      "primary": "#1b665e",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/school-stadium-v144-canopy-fascia.png",
+      "sourceSHA256": "34f6aa9de73c601d6784613bb9df5167cd490acacc7c9d526d402793ed6cdedf",
+      "composition": {
+        "sourceScale": 1.4688704590585213,
+        "sourceLeft": -240.0616750379629,
+        "sourceFloor": 342.44,
+        "straightSourceEnd": 315.4,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          326,
+          172,
+          373,
+          32
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "hs-ref-033": {
+      "name": "천안청룡원고",
+      "league": "고교",
+      "asset": "venues/hs-ref-033.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "c7c0f9bb2f47c81ce07bf98ac0aee13190deda398e61777b7aef0237b182f369",
+      "boardRect": {
+        "x": 0.33007683247352904,
+        "y": 0.1654903892431717,
+        "width": 0.34280152057514135,
+        "height": 0.06501408148838887
+      },
+      "turf": "park",
+      "primary": "#2f5270",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/school-stadium-v144-school-wall.png",
+      "sourceSHA256": "e856b7c1ea789256cec756403f9e6a932670efb3759145e47a895c0d06518d2f",
+      "composition": {
+        "sourceScale": 1.5130549873661412,
+        "sourceLeft": -262.6841535314643,
+        "sourceFloor": 332.44,
+        "straightSourceEnd": 305.4,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          397,
+          168,
+          232,
+          66
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "hs-ref-034": {
+      "name": "공주금휘고",
+      "league": "고교",
+      "asset": "venues/hs-ref-034.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "1446431ed897d8dc4ce94d95190bdb1db58601f3b275cf6d235ce4377d4cc311",
+      "boardRect": {
+        "x": 0.2583972044303333,
+        "y": 0.20914868870209954,
+        "width": 0.4832055911393334,
+        "height": 0.10096833247687564
+      },
+      "turf": "brick",
+      "primary": "#883f42",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/school-stadium-v144-brick-arch.png",
+      "sourceSHA256": "5191eb46a041dc8766cd8bec7a56cb79bf568fc1c341fb27494f9dab141fdd34",
+      "composition": {
+        "sourceScale": 1.8462780795771545,
+        "sourceLeft": -433.2943767435031,
+        "sourceFloor": 272.44,
+        "straightSourceEnd": 259,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          378,
+          174,
+          268,
+          84
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "hs-ref-035": {
+      "name": "아산온샘고",
+      "league": "고교",
+      "asset": "venues/hs-ref-035.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "abe6b52d4751a6d6c7b54fb2e8d918e27b1ff35fd175eb8a5aa05128fb2326f2",
+      "boardRect": {
+        "x": 0.23319345177257328,
+        "y": 0.16448288994665733,
+        "width": 0.5350475402625278,
+        "height": 0.030601467897052526
+      },
+      "turf": "canopy",
+      "primary": "#245e7f",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/school-stadium-v144-canopy-fascia.png",
+      "sourceSHA256": "34f6aa9de73c601d6784613bb9df5167cd490acacc7c9d526d402793ed6cdedf",
+      "composition": {
+        "sourceScale": 1.4688704590585213,
+        "sourceLeft": -240.0616750379629,
+        "sourceFloor": 342.44,
+        "straightSourceEnd": 315.4,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          326,
+          172,
+          373,
+          32
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "hs-ref-036": {
+      "name": "광주무등원고",
+      "league": "고교",
+      "asset": "venues/hs-ref-036.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "ae71a6e589def38daae4da00dafe9e583bb13c3533286dc820690361eb6e4f65",
+      "boardRect": {
+        "x": 0.3615882583207789,
+        "y": 0.23297025827195625,
+        "width": 0.2781938966423948,
+        "height": 0.05298931364617044
+      },
+      "turf": "park",
+      "primary": "#386659",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/school-stadium-v144-manual-wall.png",
+      "sourceSHA256": "930a210a266bc35f5723c433fb34a6ff824b79db0a76ad449abfb05944cab490",
+      "composition": {
+        "sourceScale": 1.4033032027675483,
+        "sourceLeft": -206.49123981698472,
+        "sourceFloor": 358.44,
+        "straightSourceEnd": 331.4,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          411,
+          255,
+          203,
+          58
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "hs-ref-037": {
+      "name": "전주한옥림고",
+      "league": "고교",
+      "asset": "venues/hs-ref-037.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "498fa3f0f756a020ca0778003f5c4304170bf8d888e41f6675d18098e0d34f4d",
+      "boardRect": {
+        "x": 0.2583972044303333,
+        "y": 0.20914868870209954,
+        "width": 0.4832055911393334,
+        "height": 0.10096833247687564
+      },
+      "turf": "brick",
+      "primary": "#377455",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/school-stadium-v144-brick-arch.png",
+      "sourceSHA256": "5191eb46a041dc8766cd8bec7a56cb79bf568fc1c341fb27494f9dab141fdd34",
+      "composition": {
+        "sourceScale": 1.8462780795771545,
+        "sourceLeft": -433.2943767435031,
+        "sourceFloor": 272.44,
+        "straightSourceEnd": 259,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          378,
+          174,
+          268,
+          84
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "hs-ref-038": {
+      "name": "군산금해고",
+      "league": "고교",
+      "asset": "venues/hs-ref-038.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "a3a0480b5f116026a40e6b733008480d33e624455495106f45815772f1a08890",
+      "boardRect": {
+        "x": 0.4933333333333334,
+        "y": 0.2088888888888889,
+        "width": 0.3816666666666667,
+        "height": 0.08555555555555557
+      },
+      "turf": "coastal",
+      "primary": "#843b42",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/school-stadium-v144-harbor-corner.png",
+      "sourceSHA256": "de16dacd17d39ccee1bd014167f16a70e1c5d24388b58066f3a9f9eefe711904",
+      "composition": {
+        "sourceScale": 1.7066666666666668,
+        "sourceLeft": -723.6266666666668,
+        "sourceFloor": 350.44,
+        "straightSourceEnd": 323.4,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          720,
+          188,
+          229,
+          77
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "hs-ref-039": {
+      "name": "순천만솔고",
+      "league": "고교",
+      "asset": "venues/hs-ref-039.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "38fbb6ae674357592d0cb37e72012565e2f4f8786cac11abdb0c82417aa2bedb",
+      "boardRect": {
+        "x": 0.6529769766980211,
+        "y": 0.11501192648525939,
+        "width": 0.22202302330197898,
+        "height": 0.12401285986236665
+      },
+      "turf": "terrace",
+      "primary": "#58497c",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/school-stadium-v144-basalt-side.png",
+      "sourceSHA256": "6ae102df8e553b68b4529f3bd2bd435d6e3e2881886040da3b2d778457cb93f5",
+      "composition": {
+        "sourceScale": 1.5361592963596384,
+        "sourceLeft": -354.4336672367456,
+        "sourceFloor": 327.44,
+        "straightSourceEnd": 300.4,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          666,
+          115,
+          148,
+          124
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "hs-ref-040": {
+      "name": "목포유달원고",
+      "league": "고교",
+      "asset": "venues/hs-ref-040.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "051b165446cdf827ac48a9cb20918273289461e1467572ceef56e0416ad7beec",
+      "boardRect": {
+        "x": 0.6529769766980211,
+        "y": 0.11501192648525939,
+        "width": 0.22202302330197898,
+        "height": 0.12401285986236665
+      },
+      "turf": "terrace",
+      "primary": "#1b665e",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/school-stadium-v144-basalt-side.png",
+      "sourceSHA256": "6ae102df8e553b68b4529f3bd2bd435d6e3e2881886040da3b2d778457cb93f5",
+      "composition": {
+        "sourceScale": 1.5361592963596384,
+        "sourceLeft": -354.4336672367456,
+        "sourceFloor": 327.44,
+        "straightSourceEnd": 300.4,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          666,
+          115,
+          148,
+          124
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "hs-ref-042": {
+      "name": "대구팔공원고",
+      "league": "고교",
+      "asset": "venues/hs-ref-042.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "43c3b35c7acf1acc41478b5372599f2863687bb7d208c957c5501f65b5d15778",
+      "boardRect": {
+        "x": 0.33007683247352904,
+        "y": 0.1654903892431717,
+        "width": 0.34280152057514135,
+        "height": 0.06501408148838887
+      },
+      "turf": "park",
+      "primary": "#2f5270",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/school-stadium-v144-school-wall.png",
+      "sourceSHA256": "e856b7c1ea789256cec756403f9e6a932670efb3759145e47a895c0d06518d2f",
+      "composition": {
+        "sourceScale": 1.5130549873661412,
+        "sourceLeft": -262.6841535314643,
+        "sourceFloor": 332.44,
+        "straightSourceEnd": 305.4,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          397,
+          168,
+          232,
+          66
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "hs-ref-043": {
+      "name": "부산동래온고",
+      "league": "고교",
+      "asset": "venues/hs-ref-043.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "bb9a88614978d48326d310fd771aa58533add3710f8720fd4fec0fa16d14764d",
+      "boardRect": {
+        "x": 0.32012915071571235,
+        "y": 0.1892855769327765,
+        "width": 0.35974169856857524,
+        "height": 0.039640958519953196
+      },
+      "turf": "canopy",
+      "primary": "#953e3f",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/school-stadium-v144-backstop-crossbeam.png",
+      "sourceSHA256": "bbdcbb550d3a18369a04ba2a35dea54370de53f32ab69cf30350288008beabd1",
+      "composition": {
+        "sourceScale": 1.5222128071662027,
+        "sourceLeft": -267.37295726909576,
+        "sourceFloor": 330.44,
+        "straightSourceEnd": 303.4,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          391,
+          191,
+          242,
+          40
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "hs-ref-044": {
+      "name": "경주서라빛고",
+      "league": "고교",
+      "asset": "venues/hs-ref-044.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "74c68fe3f2f33d6b7292ed35b8bb80866ab2fd970ad326c7b180ed48c3249416",
+      "boardRect": {
+        "x": 0.32950296286993064,
+        "y": 0.1854529175800755,
+        "width": 0.33949848621513823,
+        "height": 0.06680293267669386
+      },
+      "turf": "terrace",
+      "primary": "#245e7f",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/school-stadium-v144-stone-terrace.png",
+      "sourceSHA256": "b90afcb37ce169b887c4509d0c4bd28c4522fa2e73e6aac7963c62db5d50e11d",
+      "composition": {
+        "sourceScale": 1.5314821580806235,
+        "sourceLeft": -272.1188649372792,
+        "sourceFloor": 328.44,
+        "straightSourceEnd": 301.4,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          398,
+          186,
+          227,
+          67
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "hs-ref-045": {
+      "name": "포항해룡원고",
+      "league": "고교",
+      "asset": "venues/hs-ref-045.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "20a80574570f18c94b448b5a540a760bb223d0e44f18882f30c46bb8bbeadd20",
+      "boardRect": {
+        "x": 0.32012915071571235,
+        "y": 0.1892855769327765,
+        "width": 0.35974169856857524,
+        "height": 0.039640958519953196
+      },
+      "turf": "canopy",
+      "primary": "#364f85",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/school-stadium-v144-backstop-crossbeam.png",
+      "sourceSHA256": "bbdcbb550d3a18369a04ba2a35dea54370de53f32ab69cf30350288008beabd1",
+      "composition": {
+        "sourceScale": 1.5222128071662027,
+        "sourceLeft": -267.37295726909576,
+        "sourceFloor": 330.44,
+        "straightSourceEnd": 303.4,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          391,
+          191,
+          242,
+          40
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "hs-ref-046": {
+      "name": "김해가야온고",
+      "league": "고교",
+      "asset": "venues/hs-ref-046.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "25c922079db1d4dc55316d0a174004316562e1518325fe1bf59ffa6af0ecfdca",
+      "boardRect": {
+        "x": 0.2583972044303333,
+        "y": 0.20914868870209954,
+        "width": 0.4832055911393334,
+        "height": 0.10096833247687564
+      },
+      "turf": "brick",
+      "primary": "#377455",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/school-stadium-v144-brick-arch.png",
+      "sourceSHA256": "5191eb46a041dc8766cd8bec7a56cb79bf568fc1c341fb27494f9dab141fdd34",
+      "composition": {
+        "sourceScale": 1.8462780795771545,
+        "sourceLeft": -433.2943767435031,
+        "sourceFloor": 272.44,
+        "straightSourceEnd": 259,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          378,
+          174,
+          268,
+          84
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "hs-ref-047": {
+      "name": "울산태화림고",
+      "league": "고교",
+      "asset": "venues/hs-ref-047.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "217bf7f7345987d4afc32b4d8837c0d4822b069a51f8f113ae5094eae6a61361",
+      "boardRect": {
+        "x": 0.2824290793820796,
+        "y": 0.23064895409768613,
+        "width": 0.4333584730340546,
+        "height": 0.07133472807144932
+      },
+      "turf": "woodland",
+      "primary": "#843b42",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/school-stadium-v144-forest-timber.png",
+      "sourceSHA256": "40c1d76ae1056af944b2e8fa79ca00fad12f46c9d88a3cc02e7399e8c3a3174b",
+      "composition": {
+        "sourceScale": 1.8261690386291025,
+        "sourceLeft": -422.9985477781005,
+        "sourceFloor": 275.44,
+        "straightSourceEnd": 255,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          390,
+          194,
+          243,
+          60
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "hs-ref-048": {
+      "name": "창원진해솔고",
+      "league": "고교",
+      "asset": "venues/hs-ref-048.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "43dac34ee1db7290fc33cc95be046772016d5ece55e43ad18f4412ff79a56eec",
+      "boardRect": {
+        "x": 0.6529769766980211,
+        "y": 0.11501192648525939,
+        "width": 0.22202302330197898,
+        "height": 0.12401285986236665
+      },
+      "turf": "terrace",
+      "primary": "#58497c",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/school-stadium-v144-basalt-side.png",
+      "sourceSHA256": "6ae102df8e553b68b4529f3bd2bd435d6e3e2881886040da3b2d778457cb93f5",
+      "composition": {
+        "sourceScale": 1.5361592963596384,
+        "sourceLeft": -354.4336672367456,
+        "sourceFloor": 327.44,
+        "straightSourceEnd": 300.4,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          666,
+          115,
+          148,
+          124
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "hs-ref-049": {
+      "name": "마산합포원고",
+      "league": "고교",
+      "asset": "venues/hs-ref-049.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "5229d98e426c2e8a208208a473be24f88a8d1561a20e3819eb0a97d275b165d7",
+      "boardRect": {
+        "x": 0.6529769766980211,
+        "y": 0.11501192648525939,
+        "width": 0.22202302330197898,
+        "height": 0.12401285986236665
+      },
+      "turf": "terrace",
+      "primary": "#1b665e",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/school-stadium-v144-basalt-side.png",
+      "sourceSHA256": "6ae102df8e553b68b4529f3bd2bd435d6e3e2881886040da3b2d778457cb93f5",
+      "composition": {
+        "sourceScale": 1.5361592963596384,
+        "sourceLeft": -354.4336672367456,
+        "sourceFloor": 327.44,
+        "straightSourceEnd": 300.4,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          666,
+          115,
+          148,
+          124
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "hs-ref-050": {
+      "name": "제주한라온고",
+      "league": "고교",
+      "asset": "venues/hs-ref-050.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "d55b625a0464d534833192ae7a81e029dc35409c49d8859932b5d3348ba42c5d",
+      "boardRect": {
+        "x": 0.6529769766980211,
+        "y": 0.11501192648525939,
+        "width": 0.22202302330197898,
+        "height": 0.12401285986236665
+      },
+      "turf": "terrace",
+      "primary": "#694d72",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/school-stadium-v144-basalt-side.png",
+      "sourceSHA256": "6ae102df8e553b68b4529f3bd2bd435d6e3e2881886040da3b2d778457cb93f5",
+      "composition": {
+        "sourceScale": 1.5361592963596384,
+        "sourceLeft": -354.4336672367456,
+        "sourceFloor": 327.44,
+        "straightSourceEnd": 300.4,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          666,
+          115,
+          148,
+          124
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "hs-ref-051": {
+      "name": "진주남강원고",
+      "league": "고교",
+      "asset": "venues/hs-ref-051.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "ea5bdcab9b02d26f66d19ef3e613707484f29bdbaa81fabbbc465bf3d136e0ae",
+      "boardRect": {
+        "x": 0.33007683247352904,
+        "y": 0.1654903892431717,
+        "width": 0.34280152057514135,
+        "height": 0.06501408148838887
+      },
+      "turf": "park",
+      "primary": "#883f42",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/school-stadium-v144-school-wall.png",
+      "sourceSHA256": "e856b7c1ea789256cec756403f9e6a932670efb3759145e47a895c0d06518d2f",
+      "composition": {
+        "sourceScale": 1.5130549873661412,
+        "sourceLeft": -262.6841535314643,
+        "sourceFloor": 332.44,
+        "straightSourceEnd": 305.4,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          397,
+          168,
+          232,
+          66
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "hs-ref-052": {
+      "name": "여수오동빛고",
+      "league": "고교",
+      "asset": "venues/hs-ref-052.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "49fc9c9f6ccc3d0f329fa4691f6b71ffd77a34f3b907978b52110710f459bc1e",
+      "boardRect": {
+        "x": 0.4933333333333334,
+        "y": 0.2088888888888889,
+        "width": 0.3816666666666667,
+        "height": 0.08555555555555557
+      },
+      "turf": "coastal",
+      "primary": "#245e7f",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/school-stadium-v144-harbor-corner.png",
+      "sourceSHA256": "de16dacd17d39ccee1bd014167f16a70e1c5d24388b58066f3a9f9eefe711904",
+      "composition": {
+        "sourceScale": 1.7066666666666668,
+        "sourceLeft": -723.6266666666668,
+        "sourceFloor": 350.44,
+        "straightSourceEnd": 323.4,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          720,
+          188,
+          229,
+          77
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "kbo-0": {
+      "name": "인천 하버스",
+      "league": "KBO",
+      "asset": "venues/kbo-0.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "a6c22ef275b2e74b192782760fbf20055e6dc267b06f9837e909452a9f917541",
+      "boardRect": {
+        "x": 0.31758207396327626,
+        "y": 0.17566170655388214,
+        "width": 0.36483585207344754,
+        "height": 0.06333955765164019
+      },
+      "turf": "coastal",
+      "primary": "#358c85",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/pro-stadium-v145-kbo-0.png",
+      "sourceSHA256": "d0cbae1ba24ea5327ad63c29362b37c3211bdc406bae0183d051cf21679474aa",
+      "composition": {
+        "sourceScale": 1.729592187607455,
+        "sourceLeft": -152.16340004126266,
+        "sourceFloor": 290.82,
+        "straightSourceEnd": 268.2,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          276,
+          156,
+          216,
+          56.25
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "kbo-1": {
+      "name": "대전 코멧츠",
+      "league": "KBO",
+      "asset": "venues/kbo-1.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "1f6a1ede9e3a51cf35454e0e64d602352193d24a432478faff66c47056305fdf",
+      "boardRect": {
+        "x": 0.125,
+        "y": 0.1129808247221476,
+        "width": 0.3117281149268014,
+        "height": 0.05113000826841716
+      },
+      "turf": "canopy",
+      "primary": "#8c662c",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/pro-stadium-v145-kbo-1.png",
+      "sourceSHA256": "897509d59d5155bdbe65eb8105492e9c22978f549c2d2efbe1451bb3b53d9fc2",
+      "composition": {
+        "sourceScale": 1.6889396279631992,
+        "sourceLeft": -13.870928748908739,
+        "sourceFloor": 297.82,
+        "straightSourceEnd": 275.2,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          84,
+          102.75,
+          189,
+          46.5
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "kbo-2": {
+      "name": "부산 타이즈",
+      "league": "KBO",
+      "asset": "venues/kbo-2.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "d4e9d88682b9ac0a94972b999b576b71288eef8edbfad8e3de29b6a04142b17d",
+      "boardRect": {
+        "x": 0.2793212043087604,
+        "y": 0.12622158389915594,
+        "width": 0.43132673703287727,
+        "height": 0.06854417138894561
+      },
+      "turf": "coastal",
+      "primary": "#1d5f8c",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/pro-stadium-v145-kbo-2.png",
+      "sourceSHA256": "53a7efbf12d8775239e2cb4e3179b69b01749f330aaa3c882150abd7af024da4",
+      "composition": {
+        "sourceScale": 1.7119324756653733,
+        "sourceLeft": -145.3820706555034,
+        "sourceFloor": 293.82,
+        "straightSourceEnd": 271.2,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          252,
+          113.25,
+          258,
+          61.5
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "kbo-3": {
+      "name": "서울 스타즈",
+      "league": "KBO",
+      "asset": "venues/kbo-3.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "da80e1b6a616112c4c93420a07f4ecd1fab9780caf2adb0f4860429badf86654",
+      "boardRect": {
+        "x": 0.2716221636850617,
+        "y": 0.14314987566117512,
+        "width": 0.4517909370578128,
+        "height": 0.07529848950963547
+      },
+      "turf": "dome",
+      "primary": "#8c6e3f",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/pro-stadium-v145-kbo-3.png",
+      "sourceSHA256": "d020aae6bfa8bfe5ad6b91c1a35c90a3028094ddad787dee0874d055b8fcfb19",
+      "composition": {
+        "sourceScale": 1.6946297419311367,
+        "sourceLeft": -138.73782090155646,
+        "sourceFloor": 296.82,
+        "straightSourceEnd": 274.2,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          246,
+          129.75,
+          273,
+          68.25
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "kbo-4": {
+      "name": "광주 폭시스",
+      "league": "KBO",
+      "asset": "venues/kbo-4.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "938c4b8819e35c18ee34e6e3cbd10f4f20d33185eef1a229fd335c46aef05734",
+      "boardRect": {
+        "x": 0.33895823372720435,
+        "y": 0.14091154548869614,
+        "width": 0.3170509773495663,
+        "height": 0.0872309567310976
+      },
+      "turf": "brick",
+      "primary": "#8c222f",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/pro-stadium-v145-kbo-4.png",
+      "sourceSHA256": "07cc192dceaa70a07c3c23595bbb5f69caaaf7d717b0fd4e480621dcff5c9526",
+      "composition": {
+        "sourceScale": 1.7177788402431529,
+        "sourceLeft": -147.62707465337076,
+        "sourceFloor": 292.82,
+        "straightSourceEnd": 270.2,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          288,
+          126,
+          189,
+          78
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "kbo-5": {
+      "name": "대구 팔콘스",
+      "league": "KBO",
+      "asset": "venues/kbo-5.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "e0aa8f66a77ef9e427d984c46fd46e652cce6acf9c979ff86765db11321f2e47",
+      "boardRect": {
+        "x": 0.3423758981868056,
+        "y": 0.16355619166637914,
+        "width": 0.31016355518080185,
+        "height": 0.06779531260782555
+      },
+      "turf": "sunlit",
+      "primary": "#348578",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/pro-stadium-v145-kbo-5.png",
+      "sourceSHA256": "1a85672b51a2a43811dd3b028f3fbf0c1d9cccf4d0c7829c0bf3b8208af75850",
+      "composition": {
+        "sourceScale": 1.735560002760334,
+        "sourceLeft": -154.45504105996827,
+        "sourceFloor": 289.82,
+        "straightSourceEnd": 267.2,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          291,
+          144.75,
+          183,
+          60
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "kbo-6": {
+      "name": "수원 기어즈",
+      "league": "KBO",
+      "asset": "venues/kbo-6.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "a7a7f3d8b1bd53a0252dc389e9c6f46d87099b0b39754e89fe9a18e281f3052c",
+      "boardRect": {
+        "x": 0.44999999999999996,
+        "y": 0.10104166666666665,
+        "width": 0.425,
+        "height": 0.07604166666666666
+      },
+      "turf": "canopy",
+      "primary": "#8c4a2c",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/pro-stadium-v145-kbo-6.png",
+      "sourceSHA256": "1b91b8aa7fbcee6eb0b47248b61874356ca2dd75c20395a050621c2939d880da",
+      "composition": {
+        "sourceScale": 2.1333333333333333,
+        "sourceLeft": -614.4000000000001,
+        "sourceFloor": 295.82,
+        "straightSourceEnd": 273.2,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          504,
+          72.75,
+          204,
+          54.75
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "kbo-7": {
+      "name": "창원 실버혼즈",
+      "league": "KBO",
+      "asset": "venues/kbo-7.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "2b553b28daed460e283598cee3fbdb7d21df1ca53f6a91fe1cbdc2452a3731de",
+      "boardRect": {
+        "x": 0.34005070890712974,
+        "y": 0.17161226023505868,
+        "width": 0.3149001668390883,
+        "height": 0.06497939950647853
+      },
+      "turf": "terrace",
+      "primary": "#3f7363",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/pro-stadium-v145-kbo-7.png",
+      "sourceSHA256": "c4af39a4c9bf362d94eccab628279cd42907ebdc4a065a4a2f5a83ed029fd5df",
+      "composition": {
+        "sourceScale": 1.7061257716572824,
+        "sourceLeft": -143.15229631639647,
+        "sourceFloor": 294.82,
+        "straightSourceEnd": 272.2,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          288,
+          154.5,
+          189,
+          58.5
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "kbo-8": {
+      "name": "성남 오로라스",
+      "league": "KBO",
+      "asset": "venues/kbo-8.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "fe984f41cb6ff1a74791117bcb04e2de13ae305a85bf075e1089f1072e75a9b4",
+      "boardRect": {
+        "x": 0.31315737762147905,
+        "y": 0.14391931723750942,
+        "width": 0.373685244757042,
+        "height": 0.08248007654547324
+      },
+      "turf": "canopy",
+      "primary": "#3f308c",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/pro-stadium-v145-kbo-8.png",
+      "sourceSHA256": "266491017a82fcf9de18eabcd61eda01df7284def7395f2c1d93717fbe11aaaf",
+      "composition": {
+        "sourceScale": 1.723665273113563,
+        "sourceLeft": -149.8874648756082,
+        "sourceFloor": 291.82,
+        "straightSourceEnd": 269.2,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          273,
+          128.25,
+          222,
+          73.5
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "kbo-9": {
+      "name": "전주 크라운즈",
+      "league": "KBO",
+      "asset": "venues/kbo-9.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "69a8d55e14b6def337e2ce5b268aaa9d580724f85293f62b4b2dcdc17c634a9e",
+      "boardRect": {
+        "x": 0.3395063304063712,
+        "y": 0.1186984431369546,
+        "width": 0.3159719120124566,
+        "height": 0.0693800759180791
+      },
+      "turf": "brick",
+      "primary": "#8c6839",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/pro-stadium-v145-kbo-9.png",
+      "sourceSHA256": "572d67521c9adc7e2b6539e065185751a75f11afc18adc8363bdd0aabf1bc9da",
+      "composition": {
+        "sourceScale": 1.7119324756653733,
+        "sourceLeft": -145.3820706555034,
+        "sourceFloor": 293.82,
+        "straightSourceEnd": 271.2,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          288,
+          106.5,
+          189,
+          62.25
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "npb-0": {
+      "name": "동도 스카이스",
+      "league": "NPB",
+      "asset": "venues/npb-0.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "cbff921d83f2735ce1dc3f11b3f9484c866bddfd43df6bd3a101d580b9ddccb2",
+      "boardRect": {
+        "x": 0.31754596772665256,
+        "y": 0.20769143809800553,
+        "width": 0.36490806454669494,
+        "height": 0.05957682686476653
+      },
+      "turf": "park",
+      "primary": "#286b8c",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/pro-stadium-v145-npb-0.png",
+      "sourceSHA256": "3192b6ab9fe0cfc532f6a2b295b086c2e57c5e8b8d8237937a81da661b2cac40",
+      "composition": {
+        "sourceScale": 1.6946297419311367,
+        "sourceLeft": -138.73782090155646,
+        "sourceFloor": 296.82,
+        "straightSourceEnd": 274.2,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          273.75,
+          188.25,
+          220.5,
+          54
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "npb-1": {
+      "name": "항남 마리너즈",
+      "league": "NPB",
+      "asset": "venues/npb-1.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "a0706a8cf513a9b1de6727b3e342a661199e42346f0b8d2fdf7ab86b1808135f",
+      "boardRect": {
+        "x": 0.3450491242537819,
+        "y": 0.18160909092836308,
+        "width": 0.30865214765577303,
+        "height": 0.0566487072620582
+      },
+      "turf": "coastal",
+      "primary": "#8c6a26",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/pro-stadium-v145-npb-1.png",
+      "sourceSHA256": "b201b2399a64c91908b78e90ad9cd8c4924f1c2eda9adadeba17c24bf6ca4673",
+      "composition": {
+        "sourceScale": 1.7061257716572824,
+        "sourceLeft": -143.15229631639647,
+        "sourceFloor": 294.82,
+        "straightSourceEnd": 272.2,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          291,
+          163.5,
+          185.25,
+          51
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "npb-2": {
+      "name": "서경 피닉스",
+      "league": "NPB",
+      "asset": "venues/npb-2.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "0bcf4a5458882a7f98d60769c89f486335562ea545572c5eacd1238e2ca2df8d",
+      "boardRect": {
+        "x": 0.33911752356483393,
+        "y": 0.1621492675881989,
+        "width": 0.3204981617172994,
+        "height": 0.05996144791021938
+      },
+      "turf": "brick",
+      "primary": "#8c0f1c",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/pro-stadium-v145-npb-2.png",
+      "sourceSHA256": "7d9a565564085d9b5d0995b1326930d167806d0d209bb5855e177bdd1477f20b",
+      "composition": {
+        "sourceScale": 1.729592187607455,
+        "sourceLeft": -152.16340004126266,
+        "sourceFloor": 290.82,
+        "straightSourceEnd": 268.2,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          288.75,
+          144,
+          189.75,
+          53.25
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "npb-3": {
+      "name": "북해 스노우스",
+      "league": "NPB",
+      "asset": "venues/npb-3.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "a2a97a6e0db50e0cf2adb3bcd33b6ea50a90fe2258d1106d265f35ac16f2f15f",
+      "boardRect": {
+        "x": 0.32558069760048014,
+        "y": 0.1987472902046538,
+        "width": 0.34883860479903966,
+        "height": 0.05030533071570076
+      },
+      "turf": "canopy",
+      "primary": "#49788c",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/pro-stadium-v145-npb-3.png",
+      "sourceSHA256": "c67cd074feb45d0c7d0b5ee008f4b4eb7e10964f70637046e7e3537e1f8195f4",
+      "composition": {
+        "sourceScale": 1.6889396279631992,
+        "sourceLeft": -136.5528171378685,
+        "sourceFloor": 297.82,
+        "straightSourceEnd": 275.2,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          278.25,
+          180.75,
+          211.5,
+          45.75
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "npb-4": {
+      "name": "중앙 레일즈",
+      "league": "NPB",
+      "asset": "venues/npb-4.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "7857d7a4cbd20f9d86b2934c2447aa208c6621a3b56fecd42c0f3258d8596ce2",
+      "boardRect": {
+        "x": 0.3218396458364332,
+        "y": 0.2412017102522134,
+        "width": 0.3549502440643368,
+        "height": 0.057559499037460014
+      },
+      "turf": "canopy",
+      "primary": "#8c6628",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/pro-stadium-v145-npb-4.png",
+      "sourceSHA256": "ae7b08a2f905866d23689571918584ba48d5078e76187205c8ada88254bd2335",
+      "composition": {
+        "sourceScale": 1.8711405401383827,
+        "sourceLeft": -206.517967413139,
+        "sourceFloor": 268.82,
+        "straightSourceEnd": 246.25,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          286.5,
+          198,
+          194.25,
+          47.25
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "npb-5": {
+      "name": "남양 선즈",
+      "league": "NPB",
+      "asset": "venues/npb-5.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "d5fa084feb39300c51affb011a837d5d646891e34870035c7885b5e3c7a5a2c1",
+      "boardRect": {
+        "x": 0.346298728090445,
+        "y": 0.15828315264398615,
+        "width": 0.30865214765577303,
+        "height": 0.053316430364290075
+      },
+      "turf": "sunlit",
+      "primary": "#8c601a",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/pro-stadium-v145-npb-5.png",
+      "sourceSHA256": "1a04d502d5ffda5d99e40029f2a3925006dc998aa73dcb8b0fb47a0f8f8916d1",
+      "composition": {
+        "sourceScale": 1.7061257716572824,
+        "sourceLeft": -143.15229631639647,
+        "sourceFloor": 294.82,
+        "straightSourceEnd": 272.2,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          291.75,
+          142.5,
+          185.25,
+          48
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "npb-6": {
+      "name": "센다이 스피릿츠",
+      "league": "NPB",
+      "asset": "venues/npb-6.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "281a281d164e1c2027f57a9ee2bd59e9599e7eae857a4a6d3677df6cae0bdd1e",
+      "boardRect": {
+        "x": 0.3470294711685725,
+        "y": 0.17470404658889796,
+        "width": 0.307194914456555,
+        "height": 0.05349788986454292
+      },
+      "turf": "terrace",
+      "primary": "#8c6822",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/pro-stadium-v145-npb-6.png",
+      "sourceSHA256": "4a5f046e617ca9938b5c6d736bd2c945097d90119d9eafb465e17f680e9dac1a",
+      "composition": {
+        "sourceScale": 1.7119324756653733,
+        "sourceLeft": -145.3820706555034,
+        "sourceFloor": 293.82,
+        "straightSourceEnd": 271.2,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          292.5,
+          156.75,
+          183.75,
+          48
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "npb-7": {
+      "name": "치바 라군스",
+      "league": "NPB",
+      "asset": "venues/npb-7.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "8d0ca87d8bf5a66dc5c5f53c151ea52c72549c678ea537ad8e7c66ef85fb4fde",
+      "boardRect": {
+        "x": 0.33198318964416984,
+        "y": 0.18139128282196582,
+        "width": 0.3360336207116602,
+        "height": 0.054333794393676395
+      },
+      "turf": "coastal",
+      "primary": "#268c7f",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/pro-stadium-v145-npb-7.png",
+      "sourceSHA256": "98d8a0e9a6b9cdab82db0c856a3b9ca1aa1519ed05ad85be9f9d02db728f3555",
+      "composition": {
+        "sourceScale": 1.7119324756653733,
+        "sourceLeft": -145.3820706555034,
+        "sourceFloor": 293.82,
+        "straightSourceEnd": 271.2,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          283.5,
+          162.75,
+          201,
+          48.75
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "npb-8": {
+      "name": "사이타마 실버울브스",
+      "league": "NPB",
+      "asset": "venues/npb-8.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "eecefb27c4ea4299566a9edce084308da9b73b3677331c6fccb77fd029177942",
+      "boardRect": {
+        "x": 0.3363018973971406,
+        "y": 0.17244532945950072,
+        "width": 0.3261466013690557,
+        "height": 0.05248336113984805
+      },
+      "turf": "woodland",
+      "primary": "#39708c",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/pro-stadium-v145-npb-8.png",
+      "sourceSHA256": "d72bdbff1c2e9999b8d0c2230c899c12b52240f7d2c214fc7ee908aff3bc528d",
+      "composition": {
+        "sourceScale": 1.7061257716572824,
+        "sourceLeft": -143.15229631639647,
+        "sourceFloor": 294.82,
+        "straightSourceEnd": 272.2,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          285.75,
+          155.25,
+          195.75,
+          47.25
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "npb-9": {
+      "name": "고베 오리온즈",
+      "league": "NPB",
+      "asset": "venues/npb-9.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "73c6cfaa9d64849b6f4e27819f6a57ec3274083c6f9f193ba2022593687854ea",
+      "boardRect": {
+        "x": 0.3257139056756687,
+        "y": 0.16467319223929616,
+        "width": 0.34857218864866246,
+        "height": 0.058513317039343815
+      },
+      "turf": "coastal",
+      "primary": "#8c661e",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/pro-stadium-v145-npb-9.png",
+      "sourceSHA256": "3e0d4eee9ecb58b97bac26dac11352c5fc14d9f1f7b654ba2307b731ca8759a5",
+      "composition": {
+        "sourceScale": 1.7119324756653733,
+        "sourceLeft": -145.3820706555034,
+        "sourceFloor": 293.82,
+        "straightSourceEnd": 271.2,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          279.75,
+          147.75,
+          208.5,
+          52.5
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "npb-10": {
+      "name": "모리오카 아이언스",
+      "league": "NPB",
+      "asset": "venues/npb-10.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "c9f9bd0516fa09cd56e82cc3bf1fd0cf9ed899e571ae478c1e822aca8559c0b9",
+      "boardRect": {
+        "x": 0.31130982066387963,
+        "y": 0.1674469141128485,
+        "width": 0.3773803586722407,
+        "height": 0.058314845710942274
+      },
+      "turf": "terrace",
+      "primary": "#384a5d",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/pro-stadium-v147-npb-10.png",
+      "sourceSHA256": "7e61d59439974589e5906af28908d82ea1e68560d41877bf5e155ba081eab2f6",
+      "composition": {
+        "sourceScale": 1.7061257716572824,
+        "sourceLeft": -143.15229631639647,
+        "sourceFloor": 294.82,
+        "straightSourceEnd": 272.2,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          270.75,
+          150.75,
+          226.5,
+          52.5
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "npb-11": {
+      "name": "니가타 리드스",
+      "league": "NPB",
+      "asset": "venues/npb-11.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "a1de3f23e405c1242f1e961411e99782d977301adbb722d9bc7d2e99abde3101",
+      "boardRect": {
+        "x": 0.31194767537058005,
+        "y": 0.16439011159657899,
+        "width": 0.37610464925883985,
+        "height": 0.05313619768778311
+      },
+      "turf": "park",
+      "primary": "#346751",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/pro-stadium-v147-npb-11.png",
+      "sourceSHA256": "0a168b8f4e143c1ff531f90b61a5a6fa2c41b67bc1c02e94623b0e5582356fee",
+      "composition": {
+        "sourceScale": 1.7003583260090596,
+        "sourceLeft": -140.9375971874789,
+        "sourceFloor": 295.82,
+        "straightSourceEnd": 273.2,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          270.75,
+          148.5,
+          226.5,
+          48
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "npb-12": {
+      "name": "히로시마 메이플스",
+      "league": "NPB",
+      "asset": "venues/npb-12.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "dc52227f952da9dbcca67cfb200a837254011249d03d08b4388924f038589289",
+      "boardRect": {
+        "x": 0.31630137786752893,
+        "y": 0.17260273220500635,
+        "width": 0.36986299758215646,
+        "height": 0.058356161840740245
+      },
+      "turf": "brick",
+      "primary": "#8a2d35",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/pro-stadium-v147-npb-12.png",
+      "sourceSHA256": "9e9f11a9d7f08a59eae1cd9191bb8ecef937ee249cb7d553210aa60f1761049c",
+      "composition": {
+        "sourceScale": 1.6832875978850144,
+        "sourceLeft": -134.38243758784552,
+        "sourceFloor": 298.82,
+        "straightSourceEnd": 276.2,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          272.25,
+          157.5,
+          225,
+          53.25
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "npb-13": {
+      "name": "후쿠오카 게일스",
+      "league": "NPB",
+      "asset": "venues/npb-13.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "944b582b77fa651dd99f4d13256c6e7167f763f1dd5d2db66081de41abbfdb12",
+      "boardRect": {
+        "x": 0.3273972677949936,
+        "y": 0.20547944310119803,
+        "width": 0.3452054644100127,
+        "height": 0.04520547748226356
+      },
+      "turf": "coastal",
+      "primary": "#20676b",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/pro-stadium-v147-npb-13.png",
+      "sourceSHA256": "24ab35011ecca7f96c3baa57f79a1b05904b3e8eb59fced774b3bd6e447af833",
+      "composition": {
+        "sourceScale": 1.6832875978850144,
+        "sourceLeft": -134.38243758784552,
+        "sourceFloor": 298.82,
+        "straightSourceEnd": 276.2,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          279,
+          187.5,
+          210,
+          41.25
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "npb-14": {
+      "name": "마쓰야마 시트러스",
+      "league": "NPB",
+      "asset": "venues/npb-14.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "b017747169f1b70a0989230d9ca6b1d7c4c35919ba8fb64ed685680628534ed7",
+      "boardRect": {
+        "x": 0.3163117353450925,
+        "y": 0.1736231542628577,
+        "width": 0.3673765293098149,
+        "height": 0.057035625554948434
+      },
+      "turf": "sunlit",
+      "primary": "#bb571f",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/pro-stadium-v147-npb-14.png",
+      "sourceSHA256": "934aa573e45e1e90f63b97d2a73ec5dc291ae78739e876ce6cff0ae95987add9",
+      "composition": {
+        "sourceScale": 1.7177788402431529,
+        "sourceLeft": -147.62707465337076,
+        "sourceFloor": 292.82,
+        "straightSourceEnd": 270.2,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          274.5,
+          155.25,
+          219,
+          51
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "mlb-0": {
+      "name": "퍼시픽 웨이브스",
+      "league": "MLB",
+      "asset": "venues/mlb-0.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "afd28fe5eae7415423214897a51bf46b89ca799d822a42a50a2ce0735d14ca9e",
+      "boardRect": {
+        "x": 0.30356089491722066,
+        "y": 0.16814540681982756,
+        "width": 0.3940907972339708,
+        "height": 0.04931187411543019
+      },
+      "turf": "pacific",
+      "primary": "#38878c",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/pro-stadium-v145-mlb-0.png",
+      "sourceSHA256": "8953601f012e2fa477411d703d08305ba19997be1cd6659af0923aab8e6156c6",
+      "composition": {
+        "sourceScale": 1.655585544072148,
+        "sourceLeft": -123.74484892370492,
+        "sourceFloor": 303.82,
+        "straightSourceEnd": 281.2,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          262.5,
+          156,
+          243.75,
+          45.75
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "mlb-1": {
+      "name": "캐니언 호크스",
+      "league": "MLB",
+      "asset": "venues/mlb-1.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "9e7594917dda1bea9e3b368e24c343171c947240e2e93273c615fd4a4ea467e6",
+      "boardRect": {
+        "x": 0.125,
+        "y": 0.10046062375346494,
+        "width": 0.25903896372794266,
+        "height": 0.04400341371019539
+      },
+      "turf": "terrace",
+      "primary": "#8c311f",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/pro-stadium-v145-mlb-1.png",
+      "sourceSHA256": "1045845b8d977aed05225adb08da6fd17c55fd11e0f936d9c0bde3b024d4d83f",
+      "composition": {
+        "sourceScale": 1.7003583260090596,
+        "sourceLeft": -4.627949428706643,
+        "sourceFloor": 295.82,
+        "straightSourceEnd": 273.2,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          78,
+          90.75,
+          156,
+          39.75
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "mlb-2": {
+      "name": "레이크 베어스",
+      "league": "MLB",
+      "asset": "venues/mlb-2.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "77856606da618c72bd7d463ec9a94842842874ddfea4631b217843d3541a892b",
+      "boardRect": {
+        "x": 0.3281376106035765,
+        "y": 0.08717657433151917,
+        "width": 0.3462155380594618,
+        "height": 0.07140176564295855
+      },
+      "turf": "woodland",
+      "primary": "#8c532d",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/pro-stadium-v145-mlb-2.png",
+      "sourceSHA256": "36d988b9b8e73143022e599ca811bb95d77f579d53b41d833e0f9e6488aa507b",
+      "composition": {
+        "sourceScale": 1.7003583260090596,
+        "sourceLeft": -140.9375971874789,
+        "sourceFloor": 295.82,
+        "straightSourceEnd": 273.2,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          280.5,
+          78.75,
+          208.5,
+          64.5
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "mlb-3": {
+      "name": "메트로 나이츠",
+      "league": "MLB",
+      "asset": "venues/mlb-3.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "70bfbdef740755937cb44202a1d427eba9a495ea826223d13d78943f853cd8aa",
+      "boardRect": {
+        "x": 0.256681723053299,
+        "y": 0.16140112370797835,
+        "width": 0.474470640046067,
+        "height": 0.057585325544052574
+      },
+      "turf": "park",
+      "primary": "#34578c",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/pro-stadium-v145-mlb-3.png",
+      "sourceSHA256": "48dad4e2b5b9e25d4a08b9c0170c25b39a2e93545b2ea97c76b681bbcc4b37ce",
+      "composition": {
+        "sourceScale": 1.6610527706228122,
+        "sourceLeft": -125.84426391915986,
+        "sourceFloor": 302.82,
+        "straightSourceEnd": 280.2,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          234,
+          149.25,
+          292.5,
+          53.25
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "mlb-4": {
+      "name": "애틀랜틱 세일러스",
+      "league": "MLB",
+      "asset": "venues/mlb-4.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "6a3710fa858a3bfa664afc5ce8ea7b6deebb7f18683be38e12e88ca8d3986b81",
+      "boardRect": {
+        "x": 0.30643836459867146,
+        "y": 0.12410958363312362,
+        "width": 0.39452053075430027,
+        "height": 0.06493150401997859
+      },
+      "turf": "coastal",
+      "primary": "#8c4f21",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/pro-stadium-v145-mlb-4.png",
+      "sourceSHA256": "e630399f6fa23b1f4ae94edc105bab4d1b6c53bcb95de1e21f06d6cd5c940d73",
+      "composition": {
+        "sourceScale": 1.6832875978850144,
+        "sourceLeft": -134.38243758784552,
+        "sourceFloor": 298.82,
+        "straightSourceEnd": 276.2,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          266.25,
+          113.25,
+          240,
+          59.25
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "mlb-5": {
+      "name": "프레리 버팔로스",
+      "league": "MLB",
+      "asset": "venues/mlb-5.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "7cd8810a94d2348e56eb54e0e07df139a6a618c19ba7ba2ad70d964acd43eeb2",
+      "boardRect": {
+        "x": 0.3767023976973908,
+        "y": 0.09729606712314733,
+        "width": 0.24785334340422444,
+        "height": 0.08471467913308517
+      },
+      "turf": "park",
+      "primary": "#8c4a24",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/pro-stadium-v145-mlb-5.png",
+      "sourceSHA256": "73e18aaf7b8ecd0bd92d509050552a5efe1a1d02fd54aa323095e17a7664033d",
+      "composition": {
+        "sourceScale": 1.7177788402431529,
+        "sourceLeft": -147.62707465337076,
+        "sourceFloor": 292.82,
+        "straightSourceEnd": 270.2,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          310.5,
+          87,
+          147.75,
+          75.75
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "mlb-6": {
+      "name": "텍사스 아르마딜로스",
+      "league": "MLB",
+      "asset": "venues/mlb-6.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "60b938fc82192cc7bd8cc098020a40e6775e17a02053a55800a29d516770326b",
+      "boardRect": {
+        "x": 0.31689213630567004,
+        "y": 0.12448122312553138,
+        "width": 0.365011070390671,
+        "height": 0.057020431238146624
+      },
+      "turf": "canopy",
+      "primary": "#8c4720",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/pro-stadium-v145-mlb-6.png",
+      "sourceSHA256": "7ac5574ab3be84896396de56aac63fc2b10325662c64d6d6d8e52fd867d8f896",
+      "composition": {
+        "sourceScale": 1.644758354587666,
+        "sourceLeft": -119.58720816166374,
+        "sourceFloor": 305.82,
+        "straightSourceEnd": 283.2,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          270,
+          116.25,
+          227.25,
+          53.25
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "mlb-7": {
+      "name": "마이애미 코럴스",
+      "league": "MLB",
+      "asset": "venues/mlb-7.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "b9139d6690743c418133bf3a34c8ea60c8b672e6e5ac77eebeb54e8b1cdd7775",
+      "boardRect": {
+        "x": 0.5737287481924407,
+        "y": 0.15757547858769363,
+        "width": 0.30127125180755937,
+        "height": 0.060417541012898084
+      },
+      "turf": "coastal",
+      "primary": "#8c2e1f",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/pro-stadium-v145-mlb-7.png",
+      "sourceSHA256": "bc1026a1dde298ba26d7838a831c25bc143b037e24ae61c67322b089e95e56b3",
+      "composition": {
+        "sourceScale": 1.672096270194801,
+        "sourceLeft": -250.221993218536,
+        "sourceFloor": 300.82,
+        "straightSourceEnd": 278.2,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          501,
+          144.75,
+          184.5,
+          55.5
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "mlb-8": {
+      "name": "볼티모어 라이트하우스",
+      "league": "MLB",
+      "asset": "venues/mlb-8.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "91708954802b3c3dcc2e621e1980b064b12f66198ac69443153cd40d153c226f",
+      "boardRect": {
+        "x": 0.1338583878076195,
+        "y": 0.09796986448685012,
+        "width": 0.24035826922833142,
+        "height": 0.06060847548762761
+      },
+      "turf": "brick",
+      "primary": "#8c6729",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/pro-stadium-v145-mlb-8.png",
+      "sourceSHA256": "e77574744d32fb8a813c2ab1cf3052526f3685d321da1d0439ec1af595fef448",
+      "composition": {
+        "sourceScale": 1.7003583260090596,
+        "sourceLeft": -140.9375971874789,
+        "sourceFloor": 295.82,
+        "straightSourceEnd": 273.2,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          163.5,
+          88.5,
+          144.75,
+          54.75
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "mlb-9": {
+      "name": "덴버 서밋츠",
+      "league": "MLB",
+      "asset": "venues/mlb-9.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "a134646d02886b67bab039fc86778c6a87f754ec44232ae347bfe6f4d3e32fcb",
+      "boardRect": {
+        "x": 0.33834225512765115,
+        "y": 0.17635390349710792,
+        "width": 0.325764849515491,
+        "height": 0.060417541012898084
+      },
+      "turf": "terrace",
+      "primary": "#51498c",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/pro-stadium-v145-mlb-9.png",
+      "sourceSHA256": "795d94bee6936b148d5859359d4a0eae1c0bc2752bdf939c44b2fdc9b2ea1fdc",
+      "composition": {
+        "sourceScale": 1.672096270194801,
+        "sourceLeft": -130.08496775480353,
+        "sourceFloor": 300.82,
+        "straightSourceEnd": 278.2,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          285,
+          162,
+          199.5,
+          55.5
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "mlb-10": {
+      "name": "보스턴 브라스",
+      "league": "MLB",
+      "asset": "venues/mlb-10.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "f08d5c98600b9394f02d4cc823341c2dc67553386f1f0957cef4421c9c35bde3",
+      "boardRect": {
+        "x": 0.125,
+        "y": 0.15751341256883353,
+        "width": 0.34883860479903966,
+        "height": 0.04700662050483514
+      },
+      "turf": "brick",
+      "primary": "#31565a",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/pro-stadium-v147-mlb-10.png",
+      "sourceSHA256": "9202bff83e4c6f0701fa69e914a76212f4a838408e873a0b4c63cbe329e4d50f",
+      "composition": {
+        "sourceScale": 1.6889396279631992,
+        "sourceLeft": -87.3398025653079,
+        "sourceFloor": 297.82,
+        "straightSourceEnd": 275.2,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          127.5,
+          143.25,
+          211.5,
+          42.75
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "mlb-11": {
+      "name": "롤리 오크스",
+      "league": "MLB",
+      "asset": "venues/mlb-11.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "6e972d3826dc866d861cc090a751a333babcaefa555f8ba24bce2375cbb4fe0a",
+      "boardRect": {
+        "x": 0.2734408590329894,
+        "y": 0.1681060292674241,
+        "width": 0.45183828678731497,
+        "height": 0.046933155379230075
+      },
+      "turf": "woodland",
+      "primary": "#4c6236",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/pro-stadium-v147-mlb-11.png",
+      "sourceSHA256": "0cfd4b7d6833209f58382f7a53165dfd437006ff9beb954f2218067f084e594e",
+      "composition": {
+        "sourceScale": 1.7476200403029671,
+        "sourceLeft": -159.08609547633932,
+        "sourceFloor": 287.82,
+        "straightSourceEnd": 265.2,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          251.25,
+          147.75,
+          264.75,
+          41.25
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "mlb-12": {
+      "name": "포틀랜드 에버그린스",
+      "league": "MLB",
+      "asset": "venues/mlb-12.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "7efd40f83177fb6e316bbe75183792b6c70a8528bd639d5ce788bee81be1689d",
+      "boardRect": {
+        "x": 0.2805217406173885,
+        "y": 0.16733701544088606,
+        "width": 0.43653134462839843,
+        "height": 0.050928656873313154
+      },
+      "turf": "woodland",
+      "primary": "#275848",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/pro-stadium-v147-mlb-12.png",
+      "sourceSHA256": "fea08ea3fc7a86ccf0678c6dbabf711a2916146a0433eff56abc72a9ef6447c8",
+      "composition": {
+        "sourceScale": 1.655585544072148,
+        "sourceLeft": -123.74484892370492,
+        "sourceFloor": 303.82,
+        "straightSourceEnd": 281.2,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          248.25,
+          155.25,
+          270,
+          47.25
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "mlb-13": {
+      "name": "샌디에이고 선레이스",
+      "league": "MLB",
+      "asset": "venues/mlb-13.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "d72d409440a939f39e6c447301d105e9dbdcd01345e3a2ed074a4a924826fa87",
+      "boardRect": {
+        "x": 0.2558755528957657,
+        "y": 0.21564326160874028,
+        "width": 0.4882488942084686,
+        "height": 0.04638364494980452
+      },
+      "turf": "sunlit",
+      "primary": "#214c76",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/pro-stadium-v147-mlb-13.png",
+      "sourceSHA256": "65346e5e0990233057a5cdf158ff2f24575b08ae4f41cf49225c5094a426ab22",
+      "composition": {
+        "sourceScale": 1.6665562255649062,
+        "sourceLeft": -127.957590616924,
+        "sourceFloor": 301.82,
+        "straightSourceEnd": 279.2,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          234,
+          198.75,
+          300,
+          42.75
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    },
+    "mlb-14": {
+      "name": "라스베이거스 미라지스",
+      "league": "MLB",
+      "asset": "venues/mlb-14.jpg",
+      "pixelSize": {
+        "width": 1024,
+        "height": 1536
+      },
+      "sha256": "66934a170571b0619fb560818df6c034bc5704b8087aa5bf3641b6a97a511ede",
+      "boardRect": {
+        "x": 0.28779726302786185,
+        "y": 0.17461253785135936,
+        "width": 0.42440547394427625,
+        "height": 0.050928656873313154
+      },
+      "turf": "sunlit",
+      "primary": "#58387a",
+      "sourceBackdrop": "ios/BM/Resources/MatchArt/pro-stadium-v147-mlb-14.png",
+      "sourceSHA256": "18750450b776b701bc4975c82fb97452b7e2b63b69a92cdcf5c364a1ab7b567e",
+      "composition": {
+        "sourceScale": 1.655585544072148,
+        "sourceLeft": -123.74484892370492,
+        "sourceFloor": 303.82,
+        "straightSourceEnd": 281.2,
+        "filledPixels": 542507,
+        "unfilledPixels": 0,
+        "edgeReplication": false,
+        "boardUniformScale": true,
+        "fieldGeometryChanged": false,
+        "sourceBoardPixels": [
+          252.75,
+          162,
+          262.5,
+          47.25
+        ],
+        "seamRange": [
+          503,
+          661
+        ]
+      }
+    }
+  },
+  "aliases": {
+    "pro-harbors": "kbo-0",
+    "pro-comets": "kbo-1",
+    "pro-tides": "kbo-2",
+    "pro-stars": "kbo-3",
+    "pro-foxes": "kbo-4",
+    "pro-falcons": "kbo-5",
+    "pro-gears": "kbo-6",
+    "pro-silverhorns": "kbo-7",
+    "pro-auroras": "kbo-8",
+    "pro-crowns": "kbo-9",
+    "jp-pro-0": "npb-0",
+    "jp-pro-1": "npb-1",
+    "jp-pro-2": "npb-2",
+    "jp-pro-3": "npb-3",
+    "jp-pro-4": "npb-4",
+    "jp-pro-5": "npb-5",
+    "jp-pro-6": "npb-6",
+    "jp-pro-7": "npb-7",
+    "jp-pro-8": "npb-8",
+    "jp-pro-9": "npb-9",
+    "jp-pro-10": "npb-10",
+    "jp-pro-11": "npb-11",
+    "jp-pro-12": "npb-12",
+    "jp-pro-13": "npb-13",
+    "jp-pro-14": "npb-14",
+    "us-pro-0": "mlb-0",
+    "us-pro-1": "mlb-1",
+    "us-pro-2": "mlb-2",
+    "us-pro-3": "mlb-3",
+    "us-pro-4": "mlb-4",
+    "us-pro-5": "mlb-5",
+    "us-pro-6": "mlb-6",
+    "us-pro-7": "mlb-7",
+    "us-pro-8": "mlb-8",
+    "us-pro-9": "mlb-9",
+    "us-pro-10": "mlb-10",
+    "us-pro-11": "mlb-11",
+    "us-pro-12": "mlb-12",
+    "us-pro-13": "mlb-13",
+    "us-pro-14": "mlb-14"
+  }
+}

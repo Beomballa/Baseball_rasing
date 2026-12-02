@@ -1492,23 +1492,39 @@ enum FieldMisplayAnimation {
 
 // Calibrated to the clean backdrop's home, first/third, second and mound landmarks.
 // Shared by actors, bases and the ball; it never changes simulation geometry.
+enum InplayFieldLayout: String {
+    case wide, portrait
+    // 세로 원화와 표시 영역의 비율을 같게 유지한다.
+    var sceneSize: CGSize {self == .portrait ? CGSize(width:400,height:600):CGSize(width:600,height:400)}
+    var aspectRatio: CGFloat {sceneSize.width/sceneSize.height}
+    func frame(in available: CGSize) -> CGRect {
+        let scale=min(available.width/sceneSize.width,available.height/sceneSize.height)
+        let size=CGSize(width:sceneSize.width*scale,height:sceneSize.height*scale)
+        return CGRect(x:(available.width-size.width)/2,y:(available.height-size.height)/2,width:size.width,height:size.height)
+    }
+}
+
 enum InplayFieldProjection {
-    static func viewport(_ size:CGSize) -> CGRect { CGRect(origin:.zero,size:size) }
-    /// 세계 좌표의 베이스·투수판을 와이드 원화의 발 위치에 한 번만 대응시킨다.
+    static func viewport(_ size:CGSize) -> CGRect {CGRect(origin:.zero,size:size)}
+    /// 승인 원화의 베이스·투수판에 표시 좌표만 맞추며 실제 경기 좌표는 유지한다.
     static func point(_ p:FieldPoint,size:CGSize) -> CGPoint {
         let d=DetailedFieldRules.diagonal
-        let anchors:[(Double,Double)]=[(-6,0.89),(0,0.792),(18,0.5535),(d,0.541),(2*d,0.441),(74,0.27),(110,0.245),(160,0.15)]
+        let portrait=size.height>size.width
+        let anchors:[(Double,Double)]=portrait
+            ? [(-6,0.86),(0,1209.0/1536),(18,956.0/1536),(d,928.0/1536),(2*d,828.0/1536),(74,0.35),(110,0.30),(160,0.23)]
+            : [(-6,0.89),(0,0.792),(18,0.5535),(d,0.541),(2*d,0.441),(74,0.27),(110,0.245),(160,0.15)]
         let y=max(-6,p.y)
         let upper=anchors.firstIndex(where:{$0.0 >= y}) ?? (anchors.count-1)
         let i=max(1,upper),a=anchors[i-1],b=anchors[i]
         let curve=min(1,abs(p.x)/max(1,y))*max(0,min(1,(y-2*d)/35))*0.045
         let vertical=a.1+(b.1-a.1)*(y-a.0)/(b.0-a.0)+curve
-        let horizontal=0.499+0.223*(p.x/d)*(37+d)/(37+y)
+        let convergence=portrait ? 17.0:37.0
+        let horizontal=(portrait ? 0.5:0.499)+(portrait ? 312.0/1024:0.223)*(p.x/d)*(convergence+d)/(convergence+y)
         return CGPoint(x:horizontal*size.width,y:vertical*size.height)
     }
     static func actorScale(_ p:FieldPoint,size:CGSize) -> Double {
         // 와이드 원화의 먼 외야수는 전광판 앞을 가리지 않도록 같은 원근 깊이로 축소한다.
-        viewport(size).width/310*(1.12-0.70*min(1,max(0,p.y)/80))
+        size.width/310*(1.12-0.70*min(1,max(0,p.y)/80))
     }
     static func facing(_ facing:FieldFacing,at p:FieldPoint,size:CGSize) -> FieldFacing {
         let a=point(p,size:size)
@@ -1551,6 +1567,27 @@ enum InplayFieldProjection {
     }
 }
 
+private struct InplayCanvasLayout:ViewModifier {
+    let layout:InplayFieldLayout
+    let width:CGFloat?
+    let fillsHeight:Bool
+    @ViewBuilder func body(content:Content) -> some View {
+        if fillsHeight {content.aspectRatio(layout.aspectRatio,contentMode:.fit).frame(maxWidth:width,maxHeight:.infinity)}
+        else {content.aspectRatio(layout.aspectRatio,contentMode:.fit).frame(width:width,height:width.map {$0/layout.aspectRatio})}
+    }
+}
+/// 경기장과 같은 표시 영역을 판정 표식에도 적용한다.
+private struct InplayGraphicOverlay<Content:View>:View {
+    let layout:InplayFieldLayout
+    @ViewBuilder let content:()->Content
+    var body:some View {
+        GeometryReader {geometry in
+            let frame=layout.frame(in:geometry.size)
+            content().frame(width:frame.width,height:frame.height).position(x:frame.midX,y:frame.midY)
+        }.allowsHitTesting(false)
+    }
+}
+
 // The bundled art contains no players, ball or score; live layers own every moving object.
 @MainActor enum InplayStadiumArt {
     static let size=CGSize(width:1536,height:1024)
@@ -1559,21 +1596,27 @@ enum InplayFieldProjection {
         guard let image else {return nil}
         let texture=SKTexture(image:image);texture.filteringMode = .nearest;return texture
     }()
-    static func backgroundImage(for stadium:StadiumIdentity) -> UIImage? {
-        InplayWideStadiumArt.artwork(for:stadium)?.image ?? image
+    /// 미등록 홈은 기존 기본 구장 구도와 좌표를 함께 유지한다.
+    static func layout(for stadium:StadiumIdentity,requested:InplayFieldLayout = .portrait) -> InplayFieldLayout {
+        requested == .portrait && InplayPortraitStadiumArt.artwork(for:stadium) == nil ? .wide:requested
     }
-    static func backgroundTexture(for stadium:StadiumIdentity) -> SKTexture? {
-        InplayWideStadiumArt.artwork(for:stadium)?.texture ?? baseTexture
+    static func backgroundImage(for stadium:StadiumIdentity,layout:InplayFieldLayout = .wide) -> UIImage? {
+        if layout == .portrait,let art=InplayPortraitStadiumArt.artwork(for:stadium) {return art.image}
+        return InplayWideStadiumArt.artwork(for:stadium)?.image ?? image
+    }
+    static func backgroundTexture(for stadium:StadiumIdentity,layout:InplayFieldLayout = .wide) -> SKTexture? {
+        if layout == .portrait,let art=InplayPortraitStadiumArt.artwork(for:stadium) {return art.texture}
+        return InplayWideStadiumArt.artwork(for:stadium)?.texture ?? baseTexture
     }
 
-    static func prewarm(_ stadium:StadiumIdentity) async -> Bool {
+    static func prewarm(_ stadium:StadiumIdentity,layout:InplayFieldLayout = .wide) async -> Bool {
         guard !Task.isCancelled else {return false}
         #if DEBUG
         let began=MatchRenderMetrics.begin()
         MatchRenderMetrics.mark("field.assets.prewarm.begin")
         defer {MatchRenderMetrics.end("fieldAssetPrewarm",started:began)}
         #endif
-        var textures=backgroundTexture(for:stadium).map {[$0]} ?? []
+        var textures=backgroundTexture(for:stadium,layout:layout).map {[$0]} ?? []
         for role in [PlayerRole.batter, .pitcher] {
             if let venue = MatchStadiumBackdropArt.art(stadium: stadium, role: role) { textures.append(venue.texture) }
         }
@@ -1657,7 +1700,7 @@ enum InplayFieldProjection {
         frame(for:CGRect(x:0,y:0,width:size.width,height:venue.height),in:canvas)
     }
     static func legacyScoreFrame(in canvas:CGSize,homeRun:Bool) -> CGRect {
-        CGRect(x:canvas.width*0.454,y:canvas.height*0.16,width:canvas.width*0.094,height:canvas.height*0.067)
+        return CGRect(x:canvas.width*0.454,y:canvas.height*0.16,width:canvas.width*0.094,height:canvas.height*0.067)
     }
 
     struct Scoreboard {
@@ -1695,12 +1738,16 @@ enum InplayFieldProjection {
     }
     static func scoreboard(_ stadium:StadiumIdentity,in canvas:CGSize) -> Scoreboard? {
         guard let venue=stadium.backdrop else {return nil}
-        let frame=InplayWideStadiumArt.artwork(for:stadium)?.venue.boardRect.topLeftFrame(in:canvas)
-            ?? legacyScoreFrame(in:canvas,homeRun:false)
+        let frame:CGRect
+        if canvas.height>canvas.width,let portrait=InplayPortraitStadiumArt.venue(for:stadium) {
+            frame=portrait.boardRect.topLeftFrame(in:canvas)
+        } else {
+            frame=InplayWideStadiumArt.artwork(for:stadium)?.venue.boardRect.topLeftFrame(in:canvas) ?? legacyScoreFrame(in:canvas,homeRun:false)
+        }
         return Scoreboard(venue:venue,frame:frame)
     }
     static func draw(in context:GraphicsContext,size:CGSize,stadium:StadiumIdentity) -> Scoreboard? {
-        if let image=backgroundImage(for:stadium) {context.draw(Image(uiImage:image).interpolation(.none),in:InplayFieldProjection.viewport(size))}
+        if let image=backgroundImage(for:stadium,layout:size.height>size.width ? .portrait:.wide) {context.draw(Image(uiImage:image).interpolation(.none),in:CGRect(origin:.zero,size:size))}
         return scoreboard(stadium,in:size)
     }
 
@@ -1797,12 +1844,11 @@ enum InplayFieldProjection {
         let own:Bool,teamOwn:Bool,back:Bool,mirrored:Bool,garmentBack:Bool,garmentMirrored:Bool
         let number:Int
     }
-    func requests(duration:Double,reduced:Bool,actorsAt:(Double)->[Actor]) async -> [String:FieldRasterArt.Request]? {
+    func requests(duration:Double,reduced:Bool,layout:InplayFieldLayout = .wide,actorsAt:(Double)->[Actor]) async -> [String:FieldRasterArt.Request]? {
         var result:[String:FieldRasterArt.Request]=[:],seen=Set<Selection>()
         let ownKit=appearance.uniformColor,opponent=appearance.opponentUniformColor
         let ownStyle=appearance.uniformStyle,opponentStyle=appearance.opponentUniformStyle
-        // Both field canvases use 2:3; perspective direction is independent of pixel resolution.
-        let size=CGSize(width:400,height:600)
+        let size=layout.sceneSize
         let steps=Int(ceil(duration*120))
         #if DEBUG
         var chunkStart=MatchRenderMetrics.begin()
@@ -1852,16 +1898,17 @@ enum InplayFieldProjection {
 
 @MainActor final class FieldReplayPreparation {
     let eventID:String
+    let layout:InplayFieldLayout
     let backupRoutes: [Int: FieldBackupRoutes.Route]
     private let task:Task<FieldRasterArt.Prepared?,Never>
     private var cancelled=false
-    init(replay:InplayReplay,sprites:FieldReplaySprites) {
-        eventID=replay.eventID
+    init(replay:InplayReplay,sprites:FieldReplaySprites,layout:InplayFieldLayout = .wide) {
+        eventID=replay.eventID;self.layout=layout
         let routes = replay.backupRoutes
         backupRoutes = routes
         task=Task(priority:.utility) {
             // 확정 뒤 짧은 묶음으로 준비한다. 각 묶음의 suspension이 표시 작업에 틈을 준다.
-            guard let requests=await sprites.requests(duration:replay.duration,reduced:false,actorsAt:{
+            guard let requests=await sprites.requests(duration:replay.duration,reduced:false,layout:layout,actorsAt:{
                 replay.actors(sprites,time:$0,reduced:false,finished:false,backupRoutes:routes)
             }),!Task.isCancelled else {return nil}
             return await FieldRasterArt.prepare(requests)
@@ -1894,6 +1941,8 @@ struct DetailedFieldReplayBoard:View {
     var preparesMotion=false
     var preparation:FieldReplayPreparation?=nil
     var canvasWidth: CGFloat? = nil
+    var layout:InplayFieldLayout = .wide
+    var fillsAvailableHeight=false
     var showsHitReceipt = true
     var officialRecordLabel: String? = nil
     var onProgress: @MainActor (Double) -> Void = { _ in }
@@ -1936,7 +1985,7 @@ struct DetailedFieldReplayBoard:View {
         .task(id:replay.eventID+(animated ? ":live":":still")) {
             let began=ProcessInfo.processInfo.systemUptime
             let playback = replay
-            let matchingPreparation = preparation.flatMap { $0.eventID == playback.eventID ? $0 : nil }
+            let matchingPreparation = preparation.flatMap { $0.eventID == playback.eventID && $0.layout == layout ? $0 : nil }
             let routes = matchingPreparation?.backupRoutes ?? playback.backupRoutes
             #if DEBUG
             MatchRenderMetrics.mark("requestBegin")
@@ -1944,7 +1993,7 @@ struct DetailedFieldReplayBoard:View {
             let images:FieldRasterArt.Prepared?
             if let matchingPreparation {images=await matchingPreparation.images(for:playback.eventID)}
             else {
-                guard let requests=await sprites.requests(duration:playback.duration,reduced:false,actorsAt:{playback.actors(sprites,time:$0,reduced:false,finished:false,backupRoutes:routes)}) else {return}
+                guard let requests=await sprites.requests(duration:playback.duration,reduced:false,layout:layout,actorsAt:{playback.actors(sprites,time:$0,reduced:false,finished:false,backupRoutes:routes)}) else {return}
                 images=await FieldRasterArt.prepare(requests)
             }
             #if DEBUG
@@ -1955,7 +2004,7 @@ struct DetailedFieldReplayBoard:View {
             MatchRenderMetrics.mark("imagesReady")
             #endif
             if usesSpriteKit {
-                let next=InplayFieldScene(replay:playback,sprites:sprites,prepared:images,scoreText:scoreText,stadium:stadium,backupRoutes:routes,officialRecordLabel:officialRecordLabel)
+                let next=InplayFieldScene(replay:playback,sprites:sprites,prepared:images,scoreText:scoreText,stadium:stadium,backupRoutes:routes,officialRecordLabel:officialRecordLabel,layout:layout)
                 #if DEBUG
                 MatchRenderMetrics.mark("sceneCreated")
                 #endif
@@ -2015,16 +2064,20 @@ struct DetailedFieldReplayBoard:View {
             GeometryReader {geometry in
                 if usesSpriteKit {
                     if let scene {InplayFieldSurface(scene:scene,scoreText:scoreText,finished:finished,reduced:reduced,effectsReduced:effectsReduced,previewTime:previewTime ?? (!animated ? play.duration:nil),preparing:animated && previewTime == nil && start == nil,showsContactPoints:showsContactPoints)}
-                    else {InplayPreparationView(stadium:stadium,scoreText:scoreText,homeRun:false)}
+                    else {InplayPreparationView(stadium:stadium,scoreText:scoreText,homeRun:false,layout:layout)}
                 } else {
                     #if DEBUG
-                    legacyFrame(geometry:geometry,now:now,time:time,finished:finished)
+                    if fillsAvailableHeight {
+                        InplayGraphicOverlay(layout:layout) {GeometryReader { fitted in legacyFrame(geometry:fitted,now:now,time:time,finished:finished) }}
+                    } else {legacyFrame(geometry:geometry,now:now,time:time,finished:finished)}
                     #endif
                 }
-            }.aspectRatio(3.0/2,contentMode:.fit)
-                .frame(width: canvasWidth, height: canvasWidth.map { $0 * 2/3 })
-                .overlay {MatchFieldRulingOverlay(play:play,time:time)}
-                .overlay {MatchInplayRuleOverlay(play:play,time:time)}
+            }.modifier(InplayCanvasLayout(layout:layout,width:canvasWidth,fillsHeight:fillsAvailableHeight))
+                .overlay {
+                    if play.review != nil || play.special != nil {
+                        InplayGraphicOverlay(layout:layout) {ZStack {MatchFieldRulingOverlay(play:play,time:time);MatchInplayRuleOverlay(play:play,time:time)}}
+                    }
+                }
                 .accessibilityLabel(finished ? "도트 수비 주루 재생 · "+(officialRecordLabel ?? play.summary):"인플레이 · "+(play.runningEvent?.label ?? play.pitchEvent?.summary ?? (play.fly == nil ? "땅볼":"공중 타구")))
                 .accessibilityValue(finished ? officialRecordLabel ?? FieldReplayPresentation.errorDetail(play,ownTeamFielding:ownTeamFielding ?? !play.ownBatter) ?? "플레이 완료":"진행 \(Int(min(1,time/max(0.001,play.duration))*100))%")
                 .accessibilityIdentifier("fieldReplayCanvas").id("fieldGraphic")
@@ -2127,7 +2180,7 @@ struct DetailedFieldReplayBoard:View {
                     if finished && FieldReplayPresentation.confirmedHitLabel(play) == nil {
                         let label=FieldReplayPresentation.resultTitle(play,officialRecordLabel:officialRecordLabel)
                         let detail=FieldReplayPresentation.errorDetail(play,ownTeamFielding:defenseOwn,officialRecordLabel:officialRecordLabel)
-                        let frame=CGRect(x:size.width*(detail == nil ? 0.18:0.04),y:size.height*0.27,width:size.width*(detail == nil ? 0.64:0.92),height:detail == nil ? 32:78)
+                        let frame=CGRect(x:size.width*(detail == nil ? 0.18:0.04),y:size.height*(size.height>size.width ? 0.38:0.27),width:size.width*(detail == nil ? 0.64:0.92),height:detail == nil ? 32:78)
                         context.fill(Path(frame),with:.color(GameTheme.board.opacity(0.96)))
                         context.stroke(Path(frame),with:.color(GameTheme.gold),lineWidth:2)
                         context.draw(Text(label).font(.system(size:18,weight:.black,design:.monospaced)).foregroundStyle(GameTheme.paper),at:CGPoint(x:frame.midX,y:detail == nil ? frame.midY:frame.minY+16))
@@ -2327,7 +2380,7 @@ enum HomeRunPresentation {
     }
 
     static func resultFrame(size: CGSize) -> CGRect {
-        CGRect(x: size.width * 0.175, y: size.height * 0.269,
+        CGRect(x: size.width * 0.175, y: size.height * (size.height>size.width ? 0.38:0.269),
                width: size.width * 0.65, height: max(46, min(64, size.width * 0.156)))
     }
 
@@ -2374,6 +2427,8 @@ struct HomeRunReplayBoard:View {
     var preparation:FieldReplayPreparation?=nil
     var playsSound=false
     var canvasWidth: CGFloat? = nil
+    var layout:InplayFieldLayout = .wide
+    var fillsAvailableHeight=false
     var onProgress:@MainActor (Double) -> Void = { _ in }
     var onResolved:@MainActor () -> Void = {}
     var complete:@MainActor () -> Void = {}
@@ -2418,7 +2473,7 @@ struct HomeRunReplayBoard:View {
             let images:FieldRasterArt.Prepared?
             if let preparation,preparation.eventID==replay.eventID {images=await preparation.images(for:replay.eventID)}
             else {
-                guard let requests=await sprites.requests(duration:replay.duration,reduced:false,actorsAt:{replay.actors(sprites,time:$0,reduced:false,finished:false)}) else {return}
+                guard let requests=await sprites.requests(duration:replay.duration,reduced:false,layout:layout,actorsAt:{replay.actors(sprites,time:$0,reduced:false,finished:false)}) else {return}
                 images=await FieldRasterArt.prepare(requests)
             }
             #if DEBUG
@@ -2429,7 +2484,7 @@ struct HomeRunReplayBoard:View {
             MatchRenderMetrics.mark("imagesReady")
             #endif
             if usesSpriteKit {
-                let next=InplayFieldScene(replay:replay,sprites:sprites,prepared:images,scoreText:scoreText,stadium:stadium)
+                let next=InplayFieldScene(replay:replay,sprites:sprites,prepared:images,scoreText:scoreText,stadium:stadium,layout:layout)
                 if playsSound,animated,previewTime == nil {
                     next.onHomeRunFenceCrossed={GameSound.shared.play(.crowd)}
                 }
@@ -2502,18 +2557,19 @@ struct HomeRunReplayBoard:View {
             GeometryReader {geometry in
                 if usesSpriteKit {
                     if let scene {InplayFieldSurface(scene:scene,scoreText:scoreText,finished:finished,reduced:reduced,effectsReduced:effectsReduced,previewTime:previewTime ?? (!animated ? event.duration:nil),preparing:animated && previewTime == nil && start == nil)}
-                    else {InplayPreparationView(stadium:stadium,scoreText:scoreText,homeRun:true)}
+                    else {InplayPreparationView(stadium:stadium,scoreText:scoreText,homeRun:true,layout:layout)}
                 } else {
                     #if DEBUG
-                    legacyFrame(geometry:geometry,now:now,time:time,finished:finished)
+                    if fillsAvailableHeight {
+                        InplayGraphicOverlay(layout:layout) {GeometryReader { fitted in legacyFrame(geometry:fitted,now:now,time:time,finished:finished) }}
+                    } else {legacyFrame(geometry:geometry,now:now,time:time,finished:finished)}
                     #endif
                 }
-            }.aspectRatio(3.0/2,contentMode:.fit)
-                .frame(width: canvasWidth, height: canvasWidth.map { $0 * 2/3 })
+            }.modifier(InplayCanvasLayout(layout:layout,width:canvasWidth,fillsHeight:fillsAvailableHeight))
                 .accessibilityElement(children:.ignore)
                 .accessibilityLabel(specialTitle.map { "\($0) · \(fieldLabel)" } ?? fieldLabel)
                 .accessibilityValue(finished ? "홈 도착 완료":"진행 \(Int(time/event.duration*100))%")
-                .overlay {MatchHomeRunRulingOverlay(event:event,time:time)}
+                .overlay {if event.review != nil {InplayGraphicOverlay(layout:layout) {MatchHomeRunRulingOverlay(event:event,time:time)}}}
                 .accessibilityIdentifier("homeRunCanvas").id("fieldGraphic")
             progress(for: stage)
         }.padding(4).background(GameTheme.board).overlay(Rectangle().strokeBorder(GameTheme.boardLine,lineWidth:2))
@@ -2604,9 +2660,12 @@ private struct InplayPreparationView:View {
     let stadium:StadiumIdentity
     let scoreText:String
     let homeRun:Bool
+    var layout:InplayFieldLayout = .wide
     var body:some View {
         ZStack {
-            if stadium.backdrop != nil {
+            if layout == .portrait,let image=InplayStadiumArt.backgroundImage(for:stadium,layout:layout) {
+                Image(uiImage:image).resizable().interpolation(.none)
+            } else if stadium.backdrop != nil {
                 Canvas {context,size in
                     let board=InplayStadiumArt.draw(in:context,size:size,stadium:stadium)
                     InplayStadiumArt.drawScore(scoreText,in:context,size:size,board:board,homeRun:homeRun)
@@ -2788,6 +2847,7 @@ struct InplayStartupReadiness {
     }
     private let replay:InplayReplay,sprites:FieldReplaySprites,prepared:FieldRasterArt.Prepared
     private let backupRoutes: [Int: FieldBackupRoutes.Route]
+    private let layout:InplayFieldLayout
     private let content=SKNode(),score=SKLabelNode(fontNamed:"Menlo-Bold")
     private let target=SKShapeNode(ellipseOf:CGSize(width:20,height:10))
     private let ball=SKSpriteNode(texture:PixelBaseball.texture),ballShadow=SKShapeNode(ellipseOf:CGSize(width:6,height:2))
@@ -2853,13 +2913,15 @@ struct InplayStartupReadiness {
         self.init(replay:.homeRun(event),sprites:sprites,prepared:prepared,scoreText:scoreText,stadium:stadium)
     }
     init(replay:InplayReplay,sprites:FieldReplaySprites,prepared:FieldRasterArt.Prepared,scoreText:String,stadium:StadiumIdentity = .legacy,
-         backupRoutes:[Int:FieldBackupRoutes.Route]? = nil, officialRecordLabel:String? = nil) {
+         backupRoutes:[Int:FieldBackupRoutes.Route]? = nil, officialRecordLabel:String? = nil, layout:InplayFieldLayout = .wide) {
+        let layout=InplayStadiumArt.layout(for:stadium,requested:layout)
+        self.layout=layout
         self.replay=replay;self.sprites=sprites;self.prepared=prepared;self.stadium=stadium
         self.backupRoutes=backupRoutes ?? replay.backupRoutes;self.officialRecordLabel=officialRecordLabel
-        super.init(size:Self.fieldSize)
+        super.init(size:layout.sceneSize)
         scaleMode = .aspectFit;backgroundColor=UIColor(GameTheme.board);addChild(content)
-        if let texture=InplayStadiumArt.backgroundTexture(for:stadium) {
-            addBackdrop(texture,frame:InplayFieldProjection.viewport(size),depth:-1000,name:"inplay-field-base")
+        if let texture=InplayStadiumArt.backgroundTexture(for:stadium,layout:layout) {
+            addBackdrop(texture,frame:CGRect(origin:.zero,size:size),depth:-1000,name:"inplay-field-base")
         }
         venueScoreboard=InplayStadiumArt.scoreboard(stadium,in:size)
         let isHomeRun:Bool
@@ -2946,13 +3008,14 @@ struct InplayStartupReadiness {
         content.addChild(hitSafe)
     }
     private func configureResult() {
-        let frame:CGRect,title:String,detail:String?,home:Bool
+        var frame:CGRect
+        let title:String,detail:String?,home:Bool
         switch replay {
         case .field(let p):
             guard FieldReplayPresentation.confirmedHitLabel(p) == nil else { return }
             let doublePlay=p.secondThrow?.out == true
             detail=doublePlay ? "2루 아웃 → 1루 아웃" : FieldReplayPresentation.errorDetail(p,ownTeamFielding:sprites.ownTeamFielding ?? !p.ownBatter,officialRecordLabel:officialRecordLabel)
-            frame=CGRect(x:size.width*(detail == nil ? 0.18:0.04),y:size.height*0.27,width:size.width*(detail == nil ? 0.64:0.92),height:detail == nil ? 32:78)
+            frame=CGRect(x:size.width*(detail == nil ? 0.18:0.04),y:size.height*(size.height>size.width ? 0.38:0.27),width:size.width*(detail == nil ? 0.64:0.92),height:detail == nil ? 32:78)
             title=doublePlay ? "DOUBLE PLAY · 병살" : FieldReplayPresentation.resultTitle(p,officialRecordLabel:officialRecordLabel);home=false
         case .homeRun(let h):
             frame = HomeRunPresentation.resultFrame(size: size)
@@ -3024,9 +3087,11 @@ struct InplayStartupReadiness {
         display(time:replay.time(elapsed:elapsed,reduced:reduced),finished:false)
         emitHomeRunFeedbackIfNeeded(time:displayedTime)
         if let handoff,canvasFrame.width>0,canvasFrame.height>0 {
-            let point=replay.ballPoint(time:max(0,handoff.cutAt-handoff.startedAt),size:canvasFrame.size,leftIndex:leftIndex)
+            let frame=layout.frame(in:canvasFrame.size),scale=frame.width/size.width
+            let source=replay.ballPoint(time:max(0,handoff.cutAt-handoff.startedAt),size:size,leftIndex:leftIndex)
+            let point=CGPoint(x:frame.minX+source.x*scale,y:frame.minY+source.y*scale)
             let offset=FieldContactPresentation.cameraOffset(handoff,fieldPoint:point,canvas:canvasFrame,now:now,reduced:effectsReduced)
-            content.position=CGPoint(x:offset.x*size.width/canvasFrame.width,y:-offset.y*size.height/canvasFrame.height)
+            content.position=CGPoint(x:offset.x/scale,y:-offset.y/scale)
         }
     }
     func emitHomeRunFeedbackIfNeeded(time:Double) {
@@ -3117,6 +3182,7 @@ struct InplayStartupReadiness {
     var visibleActorCount:Int {actors.filter {!$0.root.isHidden}.count}
     var actorIDs:[ObjectIdentifier] {actors.map {ObjectIdentifier($0.root)}}
     var actorPositions:[CGPoint] {actors.map {$0.root.position}}
+    var actorFrames:[CGRect] {actors.filter {!$0.root.isHidden}.map {$0.body.frame.offsetBy(dx:$0.root.position.x,dy:$0.root.position.y)}}
     var ballPosition:CGPoint {ball.position}
     var ballVisible:Bool {!ball.isHidden}
     var resultVisible:Bool {!result.isHidden}

@@ -4197,7 +4197,7 @@ extension CareerFlowTests {
 @MainActor private enum V161CareerIntegrationScenario {
     static let bundleID = "dev.bm.career.performanceqa"
 
-    static func game(test: XCTestCase) throws {
+    static func game(test: XCTestCase, reopenOnly: Bool = false) throws {
         let app = XCUIApplication(bundleIdentifier: bundleID)
         defer { app.terminate() }
         var audits: [[String: Any]] = []
@@ -4213,21 +4213,36 @@ extension CareerFlowTests {
             app.terminate()
 
             // The first direct launch created this UUID store; full-root never needs a fixed fixture.
-            let root = direct + ["-qa-full-career-root"]
+            let root = direct + ["-qa-full-career-root", "-qa-running-lifecycle", "-qa-reopen-audit"]
             app.launchArguments = root
             app.launch()
             waitHome(app)
             let homeBefore = homeState(app)
             openGame(app)
             let inputs = driveToInplay(app, pitcher: pitcher, test: test)
-            let live = labels(app, ["careerGameCount", "careerGameScore", "boardPitchCount"])
+            print("REOPEN_PROBE",role,session,"live-read-start",ProcessInfo.processInfo.systemUptime)
+            let liveAudit = try pausedReopenAudit(app)
+            let live = try XCTUnwrap(liveAudit["current"])
+            print("REOPEN_PROBE",role,session,"live-read-end",ProcessInfo.processInfo.systemUptime,live)
             app.terminate()
+            print("REOPEN_PROBE",role,session,"terminated",ProcessInfo.processInfo.systemUptime)
             XCTAssertFalse(app.launchArguments.contains("-qa-prepare-inputs"))
             app.launch()
             waitHome(app)
             XCTAssertEqual(homeState(app), homeBefore, "An unfinished game must not consume another daily action or fatigue.")
             openGame(app)
-            XCTAssertEqual(labels(app, ["careerGameCount", "careerGameScore", "boardPitchCount"]), live)
+            print("REOPEN_PROBE",role,session,"reopened-read-start",ProcessInfo.processInfo.systemUptime)
+            let reopenedAudit = try pausedReopenAudit(app)
+            let reopened = try XCTUnwrap(reopenedAudit["loaded"])
+            print("REOPEN_PROBE",role,session,"reopened-read-end",ProcessInfo.processInfo.systemUptime,reopened)
+            XCTAssertEqual(reopened, live,"추가 공이 진행되기 전 저장된 같은 revision을 복원해야 한다")
+            if reopenOnly {
+                audits.append(["role":role,"session":session,"uiInputsUntilInplay":inputs,
+                    "before":live,"loaded":reopened,"currentAfterObservation":reopenedAudit["current"] ?? [:]])
+                app.terminate()
+                continue
+            }
+            tap(app, "closeGameDetails")
             tap(app, "gameAutomatic")
             tap(app, "진행하고 결과 저장")
             let saved = element(app, "gameResultSaved")
@@ -4260,7 +4275,7 @@ extension CareerFlowTests {
                            "scope": "XCTest UI inputs until one inplay, then remaining entire game automatic. No in-app QA autoplay driver or user store."])
             app.terminate()
         }
-        try attach(audits, name: "V161 isolated both-role game resume and one-result audit", test: test)
+        try attach(audits, name: reopenOnly ? "타자·투수 동일 저장 시점 재열기" : "V161 isolated both-role game resume and one-result audit", test: test)
     }
 
     static func gameArguments(session: String, pitcher: Bool) -> [String] {
@@ -4332,17 +4347,27 @@ extension CareerFlowTests {
         }
     }
 
+    /// 실제 정보 시트로 진행을 멈추고 현재 저장과 입장 직후 복원 상태를 한 번에 읽는다.
+    static func pausedReopenAudit(_ app:XCUIApplication) throws -> [String:[String:String]] {
+        tap(app,"gamePlaybackMenu")
+        tap(app,"openGameDetails")
+        let close=app.buttons["closeGameDetails"]
+        waitEnabled(close,app:app)
+        let value=try XCTUnwrap(close.value as? String)
+        return try XCTUnwrap(JSONSerialization.jsonObject(with:Data(value.utf8)) as? [String:[String:String]])
+    }
+
     static func homeState(_ app: XCUIApplication) -> [String] {
         labels(app, ["calendarDate", "homeFatigue", "calendarAction"])
     }
 
-    static func openGame(_ app: XCUIApplication, completed: Bool = false) {
+    static func openGame(_ app: XCUIApplication, completed: Bool = false, prepared: Bool = false) {
         chooseTab(app, "game")
         tap(app, completed ? "facility-gameRecords" : "facility-analysis")
         tap(app, "gameSection-schedule")
         tap(app, "openCareerGame", timeout: 30)
         let plan = app.buttons["opponentTab-plan"]
-        if plan.waitForExistence(timeout: 2) {
+        if !prepared, plan.waitForExistence(timeout: 2) {
             tap(app, "opponentTab-plan"); tap(app, "confirmGamePlan")
         }
         XCTAssertTrue(element(app, completed ? "gameResultSaved" : "gameAutomatic").waitForExistence(timeout: 60))
@@ -4374,7 +4399,8 @@ extension CareerFlowTests {
                     let context=element(app,"inplayContext").label
                     let inning=Int(context.prefix(while:{$0.isNumber}))
                     if let inning,inning < 9 {
-                        let score=element(app,"careerGameScore").label
+                        // 확정 시안의 고정 R 전광판과 인플레이 화면에 실제 노출된 문구를 읽는다.
+                        let score=app.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator:" ")
                         for future in (inning+1)...9 {
                             XCTAssertFalse(score.range(of:"\(future)회 [1-9][0-9]*점",options:.regularExpression) != nil,"미래 이닝 득점을 먼저 공개하지 않는다: "+score)
                         }
@@ -4561,5 +4587,298 @@ extension CareerFlowTests {
             XCTAssertFalse(S.element(app,"weatherNotice").exists)
             XCTAssertTrue(S.element(app,"weatherCarryStatus").exists)
         }
+    }
+}
+
+@MainActor extension CareerFlowTests {
+    private func launchP08Lifecycle(_ index:Int,large:Bool=false) -> XCUIApplication {
+        continueAfterFailure=false
+        typealias S=V161CareerIntegrationScenario
+        let app=XCUIApplication(bundleIdentifier:S.bundleID)
+        app.launchArguments=S.gameArguments(session:String(format:"B286B286-2026-4130-8000-%012d",index),pitcher:false)
+            + ["-qa-full-career-root","-qa-running-lifecycle"]
+        if large {app.launchArguments += ["-UIPreferredContentSizeCategoryName","UICTContentSizeCategoryAccessibilityXXXL"]}
+        app.launch();S.waitHome(app);S.openGame(app)
+        return app
+    }
+    /// 실제 앱 전환을 수행하고 시계의 재시작·투구는 앱의 QA 단조시각 로그와 함께 대조한다.
+    func testP08BackgroundReturnsToFreshFiveSecondPreparation() throws {
+        let app=launchP08Lifecycle(1);defer {app.terminate()}
+        XCUIDevice.shared.press(.home)
+        Thread.sleep(forTimeInterval:7)
+        app.activate();Thread.sleep(forTimeInterval:6)
+        XCTAssertTrue(app.buttons["gameAutomatic"].isHittable)
+        V161CareerIntegrationScenario.capture(app,name:"P08 · 앱 전환 후 복귀",test:self)
+    }
+    func testP08RunnerInformationPausesThenRestartsPreparation() throws {
+        typealias S=V161CareerIntegrationScenario
+        let app=launchP08Lifecycle(2);defer {app.terminate()}
+        let runners=app.buttons.matching(NSPredicate(format:"label CONTAINS %@","주자 정보 보기")).firstMatch
+        XCTAssertTrue(runners.waitForExistence(timeout:5));runners.tap()
+        XCTAssertTrue(S.element(app,"runnerDetailsSheet").waitForExistence(timeout:5))
+        Thread.sleep(forTimeInterval:7)
+        S.capture(app,name:"P08 · 주자 정보 조회 중 대기",test:self)
+        S.tap(app,"closeRunnerDetails");Thread.sleep(forTimeInterval:6)
+        XCTAssertTrue(app.buttons["gameAutomatic"].isHittable)
+        S.capture(app,name:"P08 · 주자 정보 닫은 뒤 복귀",test:self)
+    }
+    func testP08GameInformationPausesThenRestartsPreparation() throws {
+        typealias S=V161CareerIntegrationScenario
+        let app=launchP08Lifecycle(6);defer {app.terminate()}
+        S.tap(app,"gamePlaybackMenu");S.tap(app,"openGameDetails")
+        XCTAssertTrue(app.scrollViews["gameInformationScroll"].waitForExistence(timeout:5))
+        Thread.sleep(forTimeInterval:7)
+        S.capture(app,name:"P08 · 경기 정보 조회 중 대기",test:self)
+        S.tap(app,"closeGameDetails");Thread.sleep(forTimeInterval:6)
+        XCTAssertTrue(app.buttons["gameAutomatic"].isHittable)
+        S.capture(app,name:"P08 · 경기 정보 닫은 뒤 복귀",test:self)
+    }
+}
+
+@MainActor extension CareerFlowTests {
+}
+
+@MainActor extension CareerFlowTests {
+    func testP13BothRolesOrdinaryBenchRequestExitAndExplicitFinish() throws {
+        continueAfterFailure=false
+        typealias S=V161CareerIntegrationScenario
+        for index in [1,2] {
+            let app=XCUIApplication(bundleIdentifier:S.bundleID);defer {app.terminate()}
+            app.launchArguments=S.gameArguments(session:String(format:"B288B288-2026-4130-8000-%012d",index),pitcher:index==2)+["-qa-full-career-root"]
+            app.launch();S.waitHome(app);S.openGame(app)
+            S.tap(app,"gamePlaybackMenu");S.tap(app,"openBench")
+            S.tap(app,"benchReserveOpportunity");S.tap(app,"benchSubmit")
+            XCTAssertTrue(app.staticTexts["코치 수락"].waitForExistence(timeout:15))
+            XCTAssertTrue(S.element(app,"benchOwnExitReport").exists)
+            S.capture(app,name:"P13 일반 교체 코치 수락",test:self)
+            S.tap(app,"closeBench")
+            S.waitEnabled(app.buttons["finishAfterBenchExit"],app:app)
+            S.capture(app,name:"P13 내 기록과 명시적 자동 마무리",test:self)
+            S.tap(app,"finishAfterBenchExit")
+            XCTAssertTrue(S.element(app,"gameResultSaved").waitForExistence(timeout:60))
+            app.terminate();app.launch();S.waitHome(app);S.openGame(app,completed:true)
+            XCTAssertTrue(S.element(app,"gameResultSaved").exists)
+        }
+    }
+}
+
+@MainActor extension CareerFlowTests {
+}
+
+@MainActor extension CareerFlowTests {
+    func testOrdinaryBothRolesManualInplaySaveReopenAndOneResult() throws {
+        continueAfterFailure = false
+        try V161CareerIntegrationScenario.game(test: self)
+    }
+}
+
+@MainActor extension CareerFlowTests {
+    private func launchReopenObservation(_ index:Int,prepared:Bool) -> XCUIApplication {
+        typealias S=V161CareerIntegrationScenario
+        let app=XCUIApplication(bundleIdentifier:S.bundleID)
+        app.launchArguments=S.gameArguments(session:String(format:"B292B292-2026-4130-8000-%012d",index),pitcher:false)
+            + ["-qa-full-career-root","-qa-running-lifecycle","-qa-reopen-audit"]
+        app.launch();S.waitHome(app);S.openGame(app,prepared:prepared)
+        return app
+    }
+    /// 오래된 화면 값과 이후 자동 진행된 저장을 비교하면 같은 상태 검사가 되지 않는다.
+    func testP08ReopenLegacyObservationCrossesAutomaticAdvance() throws {
+        guard ProcessInfo.processInfo.environment["BM_REOPEN_STEP01"] == "1" else { throw XCTSkip("1번 재열기 검증 전용") }
+        continueAfterFailure=false
+        typealias S=V161CareerIntegrationScenario
+        let app=launchReopenObservation(1,prepared:false);defer {app.terminate()}
+        let ids=["careerGameCount","boardFixedRuns","boardPitchCount"]
+        print("REOPEN_BOUNDARY","legacy","before-start",ProcessInfo.processInfo.systemUptime)
+        let before=S.labels(app,ids)
+        print("REOPEN_BOUNDARY","legacy","before-end",ProcessInfo.processInfo.systemUptime,before)
+        Thread.sleep(forTimeInterval:6)
+        app.terminate();app.launch();S.waitHome(app);S.openGame(app)
+        let after=S.labels(app,ids)
+        print("REOPEN_BOUNDARY","legacy","after",ProcessInfo.processInfo.systemUptime,after)
+        XCTAssertNotEqual(after,before,"자동 진행 후의 상태를 과거 관측과 같은 값으로 요구할 수 없다")
+        try S.attach(["before":before,"after":after],name:"P08 자동 진행을 가로지른 관측",test:self)
+    }
+    func testP08ReopenAtPausedInformationBoundaryKeepsSameState() throws {
+        guard ProcessInfo.processInfo.environment["BM_REOPEN_STEP01"] == "1" else { throw XCTSkip("1번 재열기 검증 전용") }
+        continueAfterFailure=false
+        typealias S=V161CareerIntegrationScenario
+        let app=launchReopenObservation(2,prepared:true);defer {app.terminate()}
+        let beforeAudit=try S.pausedReopenAudit(app)
+        let before=try XCTUnwrap(beforeAudit["current"])
+        print("REOPEN_BOUNDARY","stable","before",ProcessInfo.processInfo.systemUptime,before)
+        Thread.sleep(forTimeInterval:6)
+        app.terminate();app.launch();S.waitHome(app);S.openGame(app,prepared:true)
+        let afterAudit=try S.pausedReopenAudit(app)
+        let after=try XCTUnwrap(afterAudit["loaded"])
+        print("REOPEN_BOUNDARY","stable","after",ProcessInfo.processInfo.systemUptime,after)
+        XCTAssertEqual(after,before,"입장 후 새 공이 진행되기 전의 원문·revision·카운트를 비교한다")
+        try S.attach(["before":before,"after":after],name:"P08 동일 준비 시점 재열기",test:self)
+    }
+}
+
+@MainActor extension CareerFlowTests {
+    func testOrdinaryBothRolesReopenUsesStoredBoundary() throws {
+        guard ProcessInfo.processInfo.environment["BM_REOPEN_STEP01"] == "1" else { throw XCTSkip("1번 재열기 검증 전용") }
+        continueAfterFailure=false
+        try V161CareerIntegrationScenario.game(test:self,reopenOnly:true)
+    }
+}
+
+@MainActor extension CareerFlowTests {
+    /// 같은 일반 경기 진입점에서 공통 인플레이의 실제 프레임을 측정한다.
+    func testStep02PortraitWholeFieldMatchesGameStructure() throws {
+        guard ProcessInfo.processInfo.environment["BM_REOPEN_STEP01"] == "1" else {
+            throw XCTSkip("별도 QA 저장과 무음 설정을 준비한 실행에서만 측정합니다.")
+        }
+        continueAfterFailure=false
+        typealias S=V161CareerIntegrationScenario
+        var measurements:[[String:Any]]=[]
+        for index in 0..<6 {
+            let pitcher=index == 2 || index == 5
+            let app=XCUIApplication(bundleIdentifier:S.bundleID)
+            app.launchArguments=S.gameArguments(session:String(format:"B008B008-2026-4124-8000-%012d",index+1),pitcher:pitcher)+["-qa-full-career-root","-qa-reopen-audit","-qa-running-lifecycle"]
+            if index == 3 {app.launchArguments += ["-UIPreferredContentSizeCategoryName","UICTContentSizeCategoryAccessibilityXXXL"]}
+            app.launch()
+            S.waitHome(app);S.chooseTab(app,"game")
+            S.tap(app,"facility-analysis");S.tap(app,"gameSection-schedule");S.tap(app,"openCareerGame",timeout:30)
+            if pitcher {S.tap(app,"gamePitch")}
+            else {
+                // 기준 사진을 찍다 5초 자동 진행을 넘지 않도록 입력 직전 대기를 중복하지 않는다.
+                let reserve=app.buttons["reserveSteal"]
+                S.waitEnabled(reserve,app:app);reserve.tap()
+                let saved=XCTNSPredicateExpectation(predicate:NSPredicate(format:"label == %@","예약 취소"),object:reserve)
+                XCTAssertEqual(XCTWaiter.wait(for:[saved],timeout:5),.completed,"예약 저장 응답을 확인한다.")
+                let next=app.buttons["runningNextPitch"]
+                XCTAssertTrue(next.isHittable && next.isEnabled);next.tap()
+            }
+            let stage=S.element(app,"inplayFieldStage"),canvas=S.element(app,"fieldReplayCanvas")
+            XCTAssertTrue(stage.waitForExistence(timeout:30))
+            XCTAssertTrue(canvas.waitForExistence(timeout:15))
+            S.capture(app,name:"V275 field moving \(index)",test:self)
+            XCTAssertTrue(app.buttons["pitchEventContinue"].waitForExistence(timeout:40))
+            if index == 3 {
+                S.tap(app,"inplayJumpField")
+                let scroll=S.element(app,"inplayFieldScroll").frame
+                XCTAssertGreaterThanOrEqual(canvas.frame.minY,scroll.minY-1)
+                XCTAssertLessThanOrEqual(canvas.frame.maxY,scroll.maxY+1)
+            }
+            func rect(_ value:CGRect)->[String:Double] {
+                ["x":value.minX,"y":value.minY,"width":value.width,"height":value.height]
+            }
+            let summary=S.element(app,"inplayLastPlaySummary").label
+            let row:[String:Any]=["case":index,"role":pitcher ? "pitcher":"batter","summary":summary,
+                                 "window":rect(app.windows.firstMatch.frame),"stage":rect(stage.frame),
+                                 "canvas":rect(canvas.frame),"scroll":S.element(app,"inplayFieldScroll").exists ? rect(S.element(app,"inplayFieldScroll").frame):[:],
+                                 "continue":rect(app.buttons["pitchEventContinue"].frame)]
+            measurements.append(row)
+            XCTAssertGreaterThan(canvas.frame.height/canvas.frame.width,1.30,"승인된 세로 원화 비율을 유지한다.")
+            if index != 3 {
+                XCTAssertGreaterThan(canvas.frame.height/stage.frame.height,0.55,"큰 상하 여백 없이 경기 영역을 사용한다.")
+                let actualHeight=min(canvas.frame.height,canvas.frame.width*1.5)
+                XCTAssertGreaterThan(actualHeight/canvas.frame.height,0.90,"세로 원화가 표시 영역을 채운다.")
+            }
+            XCTAssertTrue(app.windows.firstMatch.frame.insetBy(dx:-1,dy:-1).contains(canvas.frame))
+            if index != 3 {
+                XCTAssertTrue(app.windows.firstMatch.frame.contains(app.buttons["pitchEventContinue"].frame))
+                XCTAssertGreaterThanOrEqual(app.buttons["pitchEventContinue"].frame.height,44)
+            }
+            XCTAssertTrue(summary.contains(pitcher ? "견제":index == 1 ? "협살":"도루"),summary)
+            S.capture(app,name:"V275 field resolved \(index)",test:self)
+            S.tap(app,"inplayReplayAgain")
+            XCTAssertTrue(app.buttons["pitchEventContinue"].waitForExistence(timeout:40))
+            XCTAssertEqual(S.element(app,"inplayLastPlaySummary").label,summary)
+            S.tap(app,"pitchEventContinue")
+            XCTAssertFalse(stage.exists)
+            app.terminate()
+        }
+        let attachment=XCTAttachment(data:try JSONSerialization.data(withJSONObject:measurements,options:[.prettyPrinted,.sortedKeys]),uniformTypeIdentifier:"public.json")
+        attachment.name="V275 viewport measurements";attachment.lifetime = .keepAlways;add(attachment)
+    }
+}
+
+@MainActor extension CareerFlowTests {
+    /// 현재 전광판과 저장 원문으로 파울 표식·다시 보기·재열기를 함께 확인한다.
+    func testStep02PortraitFoulAndSameBoundary() throws {
+        guard ProcessInfo.processInfo.environment["BM_REOPEN_STEP01"] == "1" else {throw XCTSkip("격리 QA 자료가 필요합니다.")}
+        continueAfterFailure=false
+        typealias S=V161CareerIntegrationScenario
+        let app=XCUIApplication(bundleIdentifier:S.bundleID)
+        app.launchArguments=S.gameArguments(session:"B009B010-2026-4125-8000-000000000002",pitcher:true)+["-qa-full-career-root","-qa-reopen-audit"]
+        app.launch();defer {app.terminate()}
+        S.waitHome(app);S.openGame(app)
+        S.waitEnabled(app.buttons["gamePitch"],app:app)
+        let touch=app.buttons["gamePitch"].coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.5))
+        touch.tap();touch.tap()
+        let stage=S.element(app,"inplayFieldStage"),canvas=S.element(app,"fieldReplayCanvas")
+        XCTAssertTrue(stage.waitForExistence(timeout:25))
+        XCTAssertTrue(app.buttons["pitchEventContinue"].waitForExistence(timeout:45))
+        let summary=S.element(app,"inplayLastPlaySummary").label
+        XCTAssertTrue(summary.contains("파울"),summary)
+        XCTAssertGreaterThan(canvas.frame.height/canvas.frame.width,1.30)
+        XCTAssertTrue(app.windows.firstMatch.frame.insetBy(dx:-1,dy:-1).contains(canvas.frame))
+        S.capture(app,name:"Portrait final foul ruling",test:self)
+        S.tap(app,"inplayReplayAgain")
+        XCTAssertTrue(app.buttons["pitchEventContinue"].waitForExistence(timeout:45))
+        XCTAssertEqual(S.element(app,"inplayLastPlaySummary").label,summary)
+        S.tap(app,"pitchEventContinue")
+        let before=try XCTUnwrap(S.pausedReopenAudit(app)["current"])
+        app.terminate();app.launch();S.waitHome(app);S.openGame(app)
+        let after=try XCTUnwrap(S.pausedReopenAudit(app)["loaded"])
+        XCTAssertEqual(after,before,"조회·재생·재열기에서 같은 저장 원문과 revision을 복원한다.")
+        let attachment=XCTAttachment(data:try JSONSerialization.data(withJSONObject:["before":before,"loaded":after],options:[.prettyPrinted,.sortedKeys]),uniformTypeIdentifier:"public.json")
+        attachment.name="Step02 foul same-boundary audit";attachment.lifetime = .keepAlways;add(attachment)
+    }
+}
+
+@MainActor extension CareerFlowTests {
+    /// 일반 준비 화면의 전광판 값을 현재 HUD/저장 경계와 대조한다. VoiceOver는 켜지 않는다.
+    func testStadiumBoardBothRolesTracksVisibleStateAndReopensWithoutChanges() throws {
+        guard ProcessInfo.processInfo.environment["BM_REOPEN_STEP01"] == "1" else {throw XCTSkip("전용 QA 자료")}
+        continueAfterFailure=false;typealias S=V161CareerIntegrationScenario
+        var rows:[[String:Any]]=[]
+        for pitcher in [false,true] {
+            let app=XCUIApplication(bundleIdentifier:S.bundleID)
+            let session=String(format:"B003B003-2026-4125-8000-%012d",pitcher ? 2:1)
+            app.launchArguments=S.gameArguments(session:session,pitcher:pitcher)+["-qa-full-career-root","-qa-reopen-audit"]
+            app.launch();S.waitHome(app);S.openGame(app)
+            func observed(_ key:String) throws -> ([String:String],String) {
+                let raw=try XCTUnwrap(S.pausedReopenAudit(app)[key]);S.tap(app,"closeGameDetails")
+                let field=S.element(app,"careerMatchField")
+                XCTAssertTrue(field.waitForExistence(timeout:15))
+                let value=try XCTUnwrap(field.value as? String)
+                XCTAssertTrue(value.contains("\(raw["balls"] ?? "?")볼 \(raw["strikes"] ?? "?")스트라이크 \(raw["outs"] ?? "?")아웃"),value)
+                let half=try XCTUnwrap(Int(raw["half"] ?? ""))
+                XCTAssertTrue(value.contains("\(half/2+1)회 \(half.isMultiple(of:2) ? "초":"말")"),value)
+                XCTAssertFalse(value.isEmpty);return(raw,value)
+            }
+            let before=try observed("current")
+            S.capture(app,name:"Stadium board ready \(pitcher ? "pitcher":"batter")",test:self)
+            if pitcher {
+                S.waitEnabled(app.buttons["gamePitch"],app:app)
+                let point=app.buttons["gamePitch"].coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.5));point.tap();point.tap()
+            } else {
+                S.tap(app,"gameInput-watch")
+                let surface=app.buttons["battingTouchSurface"]
+                S.waitEnabled(surface,app:app);surface.tap()
+            }
+            let stage=S.element(app,"inplayFieldStage"),homer=S.element(app,"homeRunStage")
+            // 경기장 위 입력층 때문에 배경의 hit-test 대신 실제 조작부의 준비 상태를 읽는다.
+            let arrived=XCTNSPredicateExpectation(predicate:NSPredicate {_,_ in
+                app.buttons["pitchEventContinue"].exists || app.buttons["homeRunContinue"].exists || (!stage.exists && !homer.exists && app.buttons["gameAutomatic"].isEnabled && (pitcher ? app.buttons["gamePitch"].isEnabled : app.buttons["battingTouchSurface"].label == "경기장 · 투구 요청"))
+            },object:nil)
+            XCTAssertEqual(XCTWaiter.wait(for:[arrived],timeout:50),.completed)
+            if app.buttons["pitchEventContinue"].exists {S.tap(app,"pitchEventContinue")}
+            if app.buttons["homeRunContinue"].exists {S.tap(app,"homeRunContinue")}
+            let after=try observed("current")
+            XCTAssertNotEqual(after.0["payloadSHA256"],before.0["payloadSHA256"],"실제 공 입력이 저장되어야 한다.")
+            S.capture(app,name:"Stadium board after pitch \(pitcher ? "pitcher":"batter")",test:self)
+            let saved=try XCTUnwrap(S.pausedReopenAudit(app)["current"])
+            app.terminate();app.launch();S.waitHome(app);S.openGame(app)
+            let reopened=try observed("loaded")
+            XCTAssertEqual(reopened.0,saved,"재열기는 같은 원문/revision과 전광판 상태를 복원한다.")
+            rows.append(["role":pitcher ? "pitcher":"batter","before":before.0,"after":after.0,"reopened":reopened.0,"display":reopened.1])
+            app.terminate()
+        }
+        try S.attach(rows,name:"Stadium board both-role state and reopen audit",test:self)
     }
 }

@@ -29,6 +29,8 @@ import SwiftUI
     private var batRecovery: Double?
     private(set) var stadium = StadiumIdentity.legacy
     private var dress: StadiumSceneDress?
+    private var liveScoreboard: StadiumLiveScoreboardNode?
+    private(set) var stadiumBoardContent: StadiumBoardContent?
     enum PitchStage { case idle, preparing, flight, received }
     private(set) var pitchStage = PitchStage.idle
     private var contactAt = 0.0
@@ -338,6 +340,7 @@ import SwiftUI
         fullBodyPitcher = nil
         size = MatchPitchProjection(role: role).size(width: 320)
         removeAllChildren()
+        liveScoreboard=nil;stadiumBoardContent=nil
         guard let image = MatchArt.image(role == .batter ? "batter-field-v52" : "pitcher-field-v52") else {
             ready = false
             return
@@ -448,6 +451,7 @@ import SwiftUI
     }
     /// 선수 동작은 유지하고 연습장 배경으로 바꾸며 경기용 장식을 제거한다.
     func usePracticeSetting() {
+        liveScoreboard?.removeFromParent();liveScoreboard=nil;stadiumBoardContent=nil
         guard let field = childNode(withName: "fixedStadiumBackground") as? SKSpriteNode else { return }
         field.childNode(withName: "clubStadiumBackdrop")?.removeFromParent()
         let image = role == .batter ? MatchArt.image("batting-practice-v75") : TrainingEnvironmentArt.image(.bullpen)
@@ -465,6 +469,7 @@ import SwiftUI
     func setStadium(_ value: StadiumIdentity) {
         stadium = value
         dress?.removeFromParent()
+        liveScoreboard?.removeFromParent();liveScoreboard=nil
         guard ready else { return }
         let field = childNode(withName: "fixedStadiumBackground") as? SKSpriteNode
         field?.childNode(withName: "clubStadiumBackdrop")?.removeFromParent()
@@ -479,6 +484,14 @@ import SwiftUI
         next.zPosition = 1
         addChild(next)
         dress = next
+        if let face=MatchStadiumBackdropArt.boardFace(stadium:value,role:role) {
+            let board=StadiumLiveScoreboardNode(face:face,size:size,mirrored:role == .pitcher && hand == "left")
+            addChild(board);liveScoreboard=board;board.setContent(stadiumBoardContent)
+        }
+    }
+    /// 투구 연출과 별도로 같은 장면의 확정 전·후 표시 값만 전달한다.
+    func setStadiumBoard(_ value:StadiumBoardContent?) {
+        stadiumBoardContent=value;liveScoreboard?.setContent(value)
     }
     func setAutomaticRunner(_ profile: FieldRunnerProfile?, battingOwn: Bool, appearance: PlayerAppearance, number: Int) {
         childNode(withName: "automaticRunner-2")?.removeFromParent()

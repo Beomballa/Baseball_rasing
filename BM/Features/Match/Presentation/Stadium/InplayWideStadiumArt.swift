@@ -85,3 +85,64 @@ import SpriteKit
         return value
     }
 }
+
+/// 승인된 세로 원화만 선택한다. 기존 와이드 목록과 저장된 홈 ID는 보존한다.
+@MainActor enum InplayPortraitStadiumArt {
+    struct Venue: Decodable {
+        let asset: String
+        let pixelSize: InplayWideStadiumArt.PixelSize
+        let sha256: String
+        let boardRect: InplayWideStadiumArt.BoardRect
+        var valid: Bool {
+            pixelSize.size == CGSize(width:1024,height:1536) && boardRect.valid
+                && asset.hasPrefix("venues/") && !asset.contains("..")
+        }
+    }
+    struct Catalog: Decodable {
+        let version: Int
+        let coordinateOrigin: String
+        let rectUnits: String
+        let venues: [String:Venue]
+        let aliases: [String:String]
+        func canonicalID(_ homeID:String) -> String? {
+            let id=aliases[homeID] ?? homeID
+            return venues[id] == nil ? nil:id
+        }
+    }
+    final class Artwork {
+        let canonicalID:String
+        let venue:Venue
+        let image:UIImage
+        init(id:String,venue:Venue,image:UIImage) {canonicalID=id;self.venue=venue;self.image=image}
+        lazy var texture:SKTexture = {
+            let value=SKTexture(image:image);value.filteringMode = .nearest;return value
+        }()
+    }
+    static let directory="MatchArt/PortraitStadiums"
+    static let catalog:Catalog? = {
+        guard let url=Bundle.main.url(forResource:"venues",withExtension:"json",subdirectory:directory),
+              let data=try? Data(contentsOf:url),let value=try? JSONDecoder().decode(Catalog.self,from:data),
+              value.version == 275,value.coordinateOrigin == "topLeft",value.rectUnits == "normalized",
+              value.venues.values.allSatisfy(\.valid),value.aliases.values.allSatisfy({value.venues[$0] != nil}) else {return nil}
+        return value
+    }()
+    private static let cache:NSCache<NSString,Artwork> = {
+        let value=NSCache<NSString,Artwork>();value.countLimit=2;value.totalCostLimit=16*1024*1024;return value
+    }()
+    static func venue(for stadium:StadiumIdentity) -> Venue? {
+        guard let catalog,let id=catalog.canonicalID(stadium.key) else {return nil}
+        return catalog.venues[id]
+    }
+    static func artwork(for stadium:StadiumIdentity) -> Artwork? {
+        guard let catalog,let id=catalog.canonicalID(stadium.key),let venue=catalog.venues[id] else {return nil}
+        if let value=cache.object(forKey:id as NSString) {return value}
+        let path=URL(fileURLWithPath:venue.asset)
+        guard let url=Bundle.main.url(forResource:path.deletingPathExtension().lastPathComponent,
+                withExtension:path.pathExtension,subdirectory:directory+"/venues"),
+              let image=UIImage(contentsOfFile:url.path),image.size == venue.pixelSize.size else {return nil}
+        let value=Artwork(id:id,venue:venue,image:image)
+        // 현재 홈 구장만 읽고 별칭은 같은 캐시 항목을 공유한다.
+        cache.setObject(value,forKey:id as NSString,cost:Int(image.size.width*image.size.height)*4)
+        return value
+    }
+}

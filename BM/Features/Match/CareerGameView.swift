@@ -1,6 +1,7 @@
 import SwiftUI
 import SwiftData
 import SpriteKit
+import CryptoKit
 
 /// 경기 화면과 작은 화면/큰 글자 검수에서 같은 주루 준비 컴포넌트를 사용한다.
 struct MatchRunningPreparationBar: View {
@@ -50,6 +51,7 @@ struct CareerGameView: View {
         let match: CareerMatch
     }
     @State private var gameDetailsSnapshot: GameInformationSnapshot?
+    @State private var qaLoadedReadState: [String: String] = [:]
     @State private var informationFixtureID: String?
     @State private var informationTab = MatchRecordTab.lineup
     @State private var historySelection = MatchHistorySelection()
@@ -278,6 +280,7 @@ struct CareerGameView: View {
         let ownID = presentationTeamID ?? player.schoolID
         return StadiumIdentity(homeTeamID: snapshot?.playerRecords?.home.teamID ?? (snapshot?.isHome == true ? ownID : record?.opponentID ?? ownID))
     }
+    private var commonFieldLayout:InplayFieldLayout {InplayStadiumArt.layout(for:stadium)}
     private var renderAppearance: PlayerAppearance {
         let match = displaySnapshot.match
         let fixedTeam = match.flatMap { $0.isHome ? $0.playerRecords?.home.teamID : $0.playerRecords?.away.teamID }
@@ -296,6 +299,7 @@ struct CareerGameView: View {
         scene.configure(hand: player.throwingHandRaw, kit: player.kit, role: player.role, appearance: renderAppearance,
                         jerseyNumber: player.jerseyNumber, batterSide: opponentSide)
         scene.setStadium(stadium)
+        scene.setStadiumBoard(stadiumBoardContent)
         updateAutomaticRunner()
     }
     private func updateAutomaticRunner() {
@@ -311,7 +315,7 @@ struct CareerGameView: View {
         let token=UUID(),venue=stadium
         fieldAssetsToken=token;fieldAssetsReady=false
         fieldAssetsTask=Task {@MainActor in
-            _ = await InplayStadiumArt.prewarm(venue)
+            _ = await InplayStadiumArt.prewarm(venue,layout:commonFieldLayout)
             guard fieldAssetsToken==token,!Task.isCancelled else {return}
             fieldAssetsReady=true;fieldAssetsTask=nil
         }
@@ -336,6 +340,8 @@ struct CareerGameView: View {
             }
             let match=try displaySnapshot.refresh(saved)
             record = saved
+            if qaLoadedReadState.isEmpty { qaLoadedReadState = qaReopenState ?? [:] }
+            recordRunningLifecycle("record-loaded")
             // 같은 경기의 소속은 공마다 바뀌지 않는다. 옛 원장만 입장 시 과거 소속을 조회한다.
             presentationTeamID=(match.isHome ? match.playerRecords?.home.teamID:match.playerRecords?.away.teamID)
                 ?? (try? calendar.teamID(for:player,on:GameDate(saved.gameDate))) ?? player.schoolID
@@ -400,6 +406,54 @@ struct CareerGameView: View {
             pitchCode = next; pitchTarget = nil
         } catch { self.error = error.localizedDescription }
     }
+    /// 같은 저장 revision을 비교할 QA 계측이다. 실제 화면 배치·진행에는 사용하지 않는다.
+    private var qaReopenState: [String: String]? {
+        #if DEBUG
+        guard Bundle.main.bundleIdentifier == "dev.bm.career.performanceqa",
+              ProcessInfo.processInfo.arguments.contains("-qa-reopen-audit"),
+              let record, let match = displaySnapshot.match else { return nil }
+        return ["revision":String(record.revision),
+            "payloadSHA256":SHA256.hash(data:record.payload).map {String(format:"%02x",$0)}.joined(),
+            "balls":String(match.balls),"strikes":String(match.strikes),"outs":String(match.outs),
+            "half":String(match.half),"awayScore":String(match.awayScore),"homeScore":String(match.homeScore),
+            "pitchCount":String(match.pitchLog?.pitches.count ?? -1)]
+        #else
+        return nil
+        #endif
+    }
+    private var qaReopenReadValue: String {
+        guard let current = qaReopenState,
+              let data = try? JSONSerialization.data(withJSONObject:["loaded":qaLoadedReadState,"current":current], options:.sortedKeys),
+              let value = String(data:data,encoding:.utf8) else { return "" }
+        return value
+    }
+
+    /// QA 앱에서만 실제 주루 시계·화면 상태를 남긴다. 일반 앱과 판정에는 사용하지 않는다.
+    private func recordRunningLifecycle(_ event: String) {
+        #if DEBUG
+        let args=ProcessInfo.processInfo.arguments
+        guard Bundle.main.bundleIdentifier == "dev.bm.career.performanceqa",args.contains("-qa-running-lifecycle"),
+              let index=args.firstIndex(of:"-qa-session"),args.indices.contains(index+1),
+              let session=UUID(uuidString:args[index+1]),let record,let match=displaySnapshot.match else {return}
+        let visible = arrivedSnapshot ?? visualSnapshot ?? match
+        var row:[String:Any] = ["event":event,"uptime":ProcessInfo.processInfo.systemUptime,
+            "balls":match.balls,"strikes":match.strikes,"outs":match.outs,"half":match.half,
+            "awayScore":match.awayScore,"homeScore":match.homeScore,
+            "visibleBalls":visible.balls,"visibleStrikes":visible.strikes,"visibleOuts":visible.outs,
+            "visibleAwayScore":visible.awayScore,"visibleHomeScore":visible.homeScore,
+            "presenting":presenting,"fieldResolved":fieldResolved,
+            "phase":String(describing:scenePhase),"voiceOver":runningVoiceOver,"countdown":runningCountdown,
+            "revision":record.revision,"pitchCount":match.pitchLog?.pitches.count ?? -1,
+            "runningReady":match.canPrepareRunning,"timerAllowed":runningTimerToken != nil,
+            "reserved":match.running?.reservation != nil]
+        if let state = qaReopenState { row["storedState"] = state }
+        let url=FileManager.default.temporaryDirectory.appendingPathComponent("p08-lifecycle-"+session.uuidString+".jsonl")
+        if let encoded=try? JSONSerialization.data(withJSONObject:row,options:.sortedKeys) {
+            var data=(try? Data(contentsOf:url)) ?? Data();data.append(encoded);data.append(0x0A)
+            try? data.write(to:url,options:.atomic)
+        }
+        #endif
+    }
     private var runningTimerToken: String? {
         guard historyRecordKey == nil, assessmentID == nil, scenePhase == .active, !runningVoiceOver,
               !inputLocked, runnerDetails == nil, gameDetailsSnapshot == nil, gameHistory == nil,
@@ -419,6 +473,7 @@ struct CareerGameView: View {
             let committed = try CareerMatchStore.running(player: player, state: calendar, record: record,
                 revision: command.revision, reserve: command.reserve, pickoff: command.pickoff, in: context)
             let updated = try displaySnapshot.refresh(record, committed: committed)
+            recordRunningLifecycle(command.reserve == nil ? "running-advanced":"reservation-saved")
             runningRetry = nil; error = nil; runningCountdown = 5
             if let event = MatchRunningEvent.committedAction(previous: committed.previous, updated: updated) {
                 openRunningEvent(event, match: updated)
@@ -547,7 +602,7 @@ struct CareerGameView: View {
                     case .homeRun(let h):fielding=(h.half%2 == 0) == previous.isHome}
                     fieldPreparation=FieldReplayPreparation(replay:inplay,sprites:FieldReplaySprites(appearance:renderAppearance,
                         jerseyNumber:player.jerseyNumber,ownPosition:player.role == .pitcher ? "P":player.positionRaw,
-                        throwingHand:player.throwingHandRaw,ownTeamFielding:fielding))
+                        throwingHand:player.throwingHandRaw,ownTeamFielding:fielding),layout:commonFieldLayout)
                 }
                 if let result = updated.lastManual {
                     visualSnapshot = previous; presenting = true; judgment = nil; arrivedSnapshot = nil
@@ -611,6 +666,7 @@ struct CareerGameView: View {
         pitchCameraTask?.cancel(); pitchCameraTask = nil
         replay = nil; fieldHandoff = nil; presenting = false
         visualSnapshot = nil; arrivedSnapshot = nil; fieldResolved = false; activePitchEvent = nil; activeRunningEvent = nil
+        recordRunningLifecycle("presentation-finished")
     }
     private func cancelInput() {
         pitchCameraTask?.cancel(); pitchCameraTask = nil; activePitchEvent = nil; activeRunningEvent = nil
@@ -696,6 +752,15 @@ struct CareerGameView: View {
         if !fieldAssetsReady {
             Text("경기장 준비 중…").font(.caption).accessibilityIdentifier("gameFieldAssetsPreparing")
         }
+        // 실기기의 조작부 타입 생성 스택을 줄이되 기존 뷰 배치는 유지한다.
+        if (match.weather?.pending != nil && match.weather?.needsCarry != true)
+            || match.canContinueWeatherCPU || (match.continuation != nil && !match.continuationInputAllowed) {
+            AnyView(weatherInputControls(match))
+        } else {
+            AnyView(activeInputControls(match,compactPitcher:compactPitcher))
+        }
+    }
+    @ViewBuilder private func weatherInputControls(_ match:CareerMatch) -> some View {
         if let stop = match.weather?.pending, match.weather?.needsCarry != true {
             MatchWeatherResumeControls(ready: weatherWait.remaining <= 0 || reduced || runningVoiceOver,
                 nextPitch: stop.nextPitch, saving: weatherSaving || !fieldAssetsReady, acknowledged: stop.noticeSeen,
@@ -732,7 +797,10 @@ struct CareerGameView: View {
                     .disabled(continuation.resumeDate != player.gameDate || (match.requiresResumePreparation && !calendar.hasAction(on: player.gameDate)) || committing || presenting)
                     .accessibilityIdentifier("resumeDeferredGame")
             }
-        } else if let exit=match.ownBenchExit {
+        }
+    }
+    @ViewBuilder private func activeInputControls(_ match:CareerMatch,compactPitcher:Bool) -> some View {
+        if let exit=match.ownBenchExit {
             MatchBenchExitReport(match:match,exit:exit)
             Button("남은 경기 자동 진행") {advance(.automatic)}
                 .buttonStyle(MatchPixelButtonStyle(primary:true)).disabled(inputLocked).accessibilityIdentifier("finishAfterBenchExit")
@@ -757,6 +825,10 @@ struct CareerGameView: View {
             Button("남은 경기 자동 진행") {advance(.automatic)}
                 .buttonStyle(MatchPixelButtonStyle(primary:true)).disabled(inputLocked).accessibilityIdentifier("finishAfterPitcherChange")
         } else if record?.appearance == true {
+            AnyView(playerInputControls(match,compactPitcher:compactPitcher))
+        }
+    }
+    @ViewBuilder private func playerInputControls(_ match:CareerMatch,compactPitcher:Bool) -> some View {
             if player.role == .pitcher {
                 let mastery = match.mastery[pitchCode] ?? 60
                 let layout = compactPitcher ? AnyLayout(HStackLayout(spacing: 8)) : AnyLayout(VStackLayout(spacing: 5))
@@ -786,7 +858,6 @@ struct CareerGameView: View {
                         .accessibilityFocused($weatherInputFocused)
                 }
             }
-        }
     }
     private func teamNames(_ match: CareerMatch, record: CareerMatchRecord) -> (home: String, away: String) {
         let ownID = presentationTeamID ?? player.schoolID
@@ -795,6 +866,15 @@ struct CareerGameView: View {
         let home = match.playerRecords.map {CareerTeamDirectory.name($0.home.teamID, schools: schools)} ?? (match.isHome ? ownName : opponent)
         let away = match.playerRecords.map {CareerTeamDirectory.name($0.away.teamID, schools: schools)} ?? (match.isHome ? opponent : ownName)
         return (home, away)
+    }
+    /// 상단 HUD와 같은 표시 스냅샷을 쓴다. 진행 중인 공의 결과를 먼저 읽지 않는다.
+    private var stadiumBoardContent:StadiumBoardContent? {
+        guard historyRecordKey == nil,let record,let match=arrivedSnapshot ?? visualSnapshot ?? displaySnapshot.match else {return nil}
+        let names=teamNames(match,record:record),ownID=presentationTeamID ?? player.schoolID
+        let homeID=match.playerRecords?.home.teamID ?? (match.isHome ? ownID:record.opponentID)
+        let awayID=match.playerRecords?.away.teamID ?? (match.isHome ? record.opponentID:ownID)
+        return StadiumBoardContent(homeID:homeID,awayID:awayID,homeName:names.home,awayName:names.away,
+            homeScore:match.homeScore,awayScore:match.awayScore,half:match.half,balls:match.balls,strikes:match.strikes,outs:match.outs,completed:match.completed)
     }
     private func broadcast(_ match: CareerMatch, record: CareerMatchRecord, inplay: MatchBroadcastBoard.Inplay? = nil) -> some View {
         let (home, away) = teamNames(match, record: record)
@@ -1141,7 +1221,9 @@ struct CareerGameView: View {
         return GeometryReader { geometry in
             let canvasWidth = max(1, min(geometry.size.width - 16, 500))
             VStack(spacing: 0) {
+                if typeSize.isAccessibilitySize {
                 ScrollViewReader { proxy in
+                    GeometryReader { scrollGeometry in
                     ScrollView {
                         VStack(spacing: 6) {
                             let header = typeSize.isAccessibilitySize
@@ -1154,22 +1236,46 @@ struct CareerGameView: View {
                                     .foregroundStyle(usesPlayContext ? GameTheme.boardMuted : GameTheme.gold)
                                     .fixedSize(horizontal: false, vertical: true)
                                     .accessibilityIdentifier("inplayContext")
-                            }.foregroundStyle(GameTheme.gold).frame(width: canvasWidth, alignment: .leading)
+                            }.foregroundStyle(GameTheme.gold).frame(width: canvasWidth - 16, alignment: .leading)
                             if typeSize.isAccessibilitySize {
                                 Button("경기장 보기") { proxy.scrollTo("fieldGraphic", anchor: .center) }
                                     .buttonStyle(MatchPixelButtonStyle()).accessibilityIdentifier("inplayJumpField")
                             }
-                            if usesPlayContext, !alreadySaved || reviewsField, let record {
+                            if usesPlayContext, !alreadySaved || reviewsField || activeRunningEvent != nil || activePitchEvent != nil, let record {
                                 broadcast(arrivedSnapshot ?? match, record: record, inplay: .init(half: half, scoringHome: scoringHome))
                                     .frame(width: canvasWidth)
                             }
-                            board(canvasWidth)
+                            board(min(canvasWidth,max(100,(scrollGeometry.size.height-110)*2/3)))
                             if let event = activePitchEvent, event.play?.review == nil || fieldResolved {
                                 MatchPitchEventNotice(event: event, resolved: fieldResolved, name: { pitchEventName($0, match: match) },
                                     openComparison: { catchComparison = event })
                             }
                         }.padding(.horizontal, 4).padding(.vertical, 8)
                     }.accessibilityIdentifier("inplayFieldScroll")
+                    }
+                }
+                } else {
+                    VStack(spacing: 4) {
+                        HStack {
+                            Text("인플레이").font(.headline.monospaced())
+                            Spacer()
+                            Text(usesPlayContext ? context : player.name + " #" + String(player.jerseyNumber))
+                                .font(.subheadline).foregroundStyle(usesPlayContext ? GameTheme.boardMuted : GameTheme.gold)
+                                .accessibilityIdentifier("inplayContext")
+                        }.foregroundStyle(GameTheme.gold).padding(.horizontal,16).padding(.top,8)
+                        if usesPlayContext, !alreadySaved || reviewsField || activeRunningEvent != nil || activePitchEvent != nil, let record {
+                            broadcast(arrivedSnapshot ?? match, record: record, inplay: .init(half:half,scoringHome:scoringHome))
+                                .padding(.horizontal,8)
+                        }
+                        // 기존 와이드 구장의 높이만 늘려 상단 안내와 하단 조작 사이를 사용한다.
+                        board(max(1,geometry.size.width - 16))
+                            .frame(maxWidth:.infinity,maxHeight:.infinity)
+                            .padding(.horizontal,4)
+                        if let event=activePitchEvent,event.play?.review == nil || fieldResolved {
+                            MatchPitchEventNotice(event:event,resolved:fieldResolved,name:{pitchEventName($0,match:match)},openComparison:{catchComparison=event})
+                                .padding(.horizontal,8)
+                        }
+                    }.padding(.bottom,4)
                 }
                 if let summary, activeRunningEvent == nil || fieldResolved {
                     let showsHit = fieldResolved && emphasizesHit
@@ -1238,7 +1344,7 @@ struct CareerGameView: View {
                 ownTeamFielding: (play.half % 2 == 0) == match.isHome, stadium: stadium,
                 scoreText: "H \((arrivedSnapshot ?? match).homeScore) : \((arrivedSnapshot ?? match).awayScore) A",
                 handoff: fieldHandoff, playbackMode: fieldPlaybackMode, preparesMotion: preparesFieldMotion,
-                preparation: fieldPreparation, canvasWidth: width, showsHitReceipt: false, officialRecordLabel: displaySnapshot.match?.officialLabel(for:play), onProgress: { time in
+                preparation: fieldPreparation, canvasWidth: width, layout:commonFieldLayout, fillsAvailableHeight:!typeSize.isAccessibilitySize, showsHitReceipt: false, officialRecordLabel: displaySnapshot.match?.officialLabel(for:play), onProgress: { time in
                     if let event = activeRunningEvent, event.id == play.eventID, let saved = displaySnapshot.match {
                         arrivedSnapshot = event.displayMatch(at: time, saved: saved)
                     } else if let saved = displaySnapshot.match,play.review != nil {
@@ -1270,7 +1376,7 @@ struct CareerGameView: View {
                 ownTeamFielding: (event.half % 2 == 0) == match.isHome, stadium: stadium,
                 scoreText: "H \((arrivedSnapshot ?? match).homeScore) : \((arrivedSnapshot ?? match).awayScore) A",
                 handoff: fieldHandoff, playbackMode: fieldPlaybackMode, preparesMotion: preparesFieldMotion,
-                preparation: fieldPreparation, playsSound: true, canvasWidth: width, onProgress: {time in
+                preparation: fieldPreparation, playsSound: true, canvasWidth: width, layout:commonFieldLayout, fillsAvailableHeight:!typeSize.isAccessibilitySize, onProgress: {time in
                     if let saved=displaySnapshot.match {arrivedSnapshot=event.reviewDisplayMatch(at:time,saved:saved)}
                 }, onResolved: {
                     #if DEBUG
@@ -1316,6 +1422,7 @@ struct CareerGameView: View {
                 .onPreferenceChange(MatchArenaFrameKey.self) {arenaFrame=$0}
                 .accessibilityLabel(player.role == .batter ? "도트 타자 경기장" : "도트 투수 경기장")
                 .accessibilityIdentifier("careerMatchField")
+                .accessibilityValue(stadiumBoardContent?.description ?? "")
                 .overlay {
                     if player.role == .batter, !match.completed, !fieldCoversArena, !match.canPrepareRunning {
                         battingSurface(field)
@@ -1582,6 +1689,7 @@ struct CareerGameView: View {
             historySelection = MatchHistorySelection()
         }
         gameDetailsSnapshot = GameInformationSnapshot(match: match)
+        recordRunningLifecycle("information-opened")
     }
     private func historyProjection(_ match: CareerMatch, record: CareerMatchRecord) -> MatchGameHistory {
         let names = teamNames(match, record: record)
@@ -1636,6 +1744,7 @@ struct CareerGameView: View {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button("닫기") { gameDetailsSnapshot = nil }.frame(minWidth: 44, minHeight: 44)
                             .accessibilityIdentifier("closeGameDetails")
+                            .accessibilityValue(qaReopenReadValue)
                     }
                 }
         }.preferredColorScheme(.dark)
@@ -1737,7 +1846,11 @@ struct CareerGameView: View {
         #endif
         gameSurface
         .managementAlert("경기 공지", isPresented: $weatherNotice, identifier: "weatherNotice") {
-            Button("확인") { performWeather(resume: false) }.accessibilityIdentifier("weatherNoticeConfirm")
+            Button("확인") {
+                // 접근성 실행에서도 공지만 닫고, 경기 재개는 별도 입력으로 남긴다.
+                weatherNotice = false
+                performWeather(resume: false)
+            }.accessibilityIdentifier("weatherNoticeConfirm")
         } message: {
             if let match = displaySnapshot.match, let event = weatherNoticeEvent {
                 Text(match.weather?.kind == .snow ? "강설로 경기 중단" : "우천으로 경기 중단").font(.headline)
@@ -1846,19 +1959,24 @@ struct CareerGameView: View {
             }.preferredColorScheme(.dark).presentationDragIndicator(.visible)
         }
         .task(id: runningTimerToken) {
+            recordRunningLifecycle("gate-changed")
             guard let token = runningTimerToken else { return }
             runningCountdown = 5
+            recordRunningLifecycle("countdown-start")
             do {
                 for remaining in (1...5).reversed() {
                     runningCountdown = remaining
+                    recordRunningLifecycle("tick")
                     try await Task.sleep(for: .seconds(1))
                     guard !Task.isCancelled, token == runningTimerToken else { return }
                 }
+                recordRunningLifecycle("automatic-next")
                 performRunning()
-            } catch { }
+            } catch { recordRunningLifecycle("countdown-cancelled") }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIAccessibility.voiceOverStatusDidChangeNotification)) { _ in
             runningVoiceOver = UIAccessibility.isVoiceOverRunning
+            recordRunningLifecycle("voiceover-changed")
         }
         .onChange(of: clock.running) { _, running in if running { runnerDetails = nil; gameDetailsSnapshot = nil; gameHistory = nil } }
         .onChange(of: committing) { _, saving in if saving { runnerDetails = nil; gameDetailsSnapshot = nil; gameHistory = nil } }
@@ -1905,6 +2023,7 @@ struct CareerGameView: View {
         .onChange(of: opponentSide) { _, _ in
             if historyRecordKey == nil { configureScene() }
         }
+        .onChange(of: stadiumBoardContent) { _, value in scene.setStadiumBoard(value) }
         .onChange(of: displayedBatterTurn) { old, new in
             // 같은 타석의 파울 자세는 유지하고, 새 타자가 표시될 때만 준비 자세로 돌아간다.
             if old != nil, new != nil, !presenting { scene.cancelDelivery() }
@@ -1931,6 +2050,7 @@ struct CareerGameView: View {
             matchVisibility?(false)
         }
         .onChange(of: scenePhase) { _, phase in
+            recordRunningLifecycle("scene-changed")
             guard historyRecordKey == nil else { return }
             if phase != .active {
                 #if DEBUG

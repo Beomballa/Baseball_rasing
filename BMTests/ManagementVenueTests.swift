@@ -137,6 +137,7 @@ import SwiftData
     }
 
     func testV166VenueCacheAndSceneKeepCameraProjectionAndPracticeIndependent() throws {
+        MatchStadiumBackdropArt.resetCacheForValidation()
         let first = StadiumIdentity(homeTeamID: "kbo-0"), second = StadiumIdentity(homeTeamID: "npb-12")
         let art = try XCTUnwrap(MatchStadiumBackdropArt.art(stadium: first, role: .pitcher))
         XCTAssertTrue(art === MatchStadiumBackdropArt.art(stadium: first, role: .pitcher))
