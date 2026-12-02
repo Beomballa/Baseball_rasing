@@ -16,32 +16,34 @@ final class MatchDrawableProbe:@unchecked Sendable {
     struct Frame:Encodable {let presented:Double;let uptime:Double;let surface:String}
     struct Snapshot:Encodable {let frames:[Frame];let zeroTimes:Int;let layers:Int;let hostOffset:Double;let endHostOffset:Double}
     private let lock=NSLock()
-    private var layerIDs=Set<ObjectIdentifier>(),viewIDs=Set<ObjectIdentifier>()
-    private var surfaces:[ObjectIdentifier:String]=[:]
+    private final class TrackedLayer {
+        weak var value:CAMetalLayer?
+        let surface:String
+        init(_ layer:CAMetalLayer,surface:String) {value=layer;self.surface=surface}
+    }
+    private var layers:[ObjectIdentifier:TrackedLayer]=[:]
     private var frames:[Frame]=[],zeroTimes=0,hostOffset=0.0,hooked=false
     private var enabled:Bool {ProcessInfo.processInfo.arguments.contains("-qa-presented-times")}
     @MainActor func register(_ view:SKView,surface:String="arena") {
         guard enabled else {return}
-        lock.lock();let known=viewIDs.contains(ObjectIdentifier(view));lock.unlock();if known {return}
-        var found=Set<ObjectIdentifier>()
+        var found:[CAMetalLayer]=[]
         func visit(_ layer:CALayer) {
-            if layer is CAMetalLayer {found.insert(ObjectIdentifier(layer))}
+            if let metal=layer as? CAMetalLayer {found.append(metal)}
             for child in layer.sublayers ?? [] {visit(child)}
         }
         visit(view.layer)
-        lock.lock();layerIDs.formUnion(found)
-        for id in found {surfaces[id]=surface}
-        if !found.isEmpty {viewIDs.insert(ObjectIdentifier(view))}
+        lock.lock();layers=layers.filter {$0.value.value != nil}
+        for layer in found {layers[ObjectIdentifier(layer)]=TrackedLayer(layer,surface:surface)}
         let install = !hooked;hooked=true;lock.unlock()
         if install,let original=class_getInstanceMethod(CAMetalLayer.self,#selector(CAMetalLayer.nextDrawable)),
            let replacement=class_getInstanceMethod(CAMetalLayer.self,#selector(CAMetalLayer.bmQANextDrawable)) {
             method_exchangeImplementations(original,replacement)
         }
     }
-    func tracks(_ layer:CAMetalLayer)->Bool {lock.lock();defer{lock.unlock()};return layerIDs.contains(ObjectIdentifier(layer))}
+    func tracks(_ layer:CAMetalLayer)->Bool {lock.lock();defer{lock.unlock()};return layers[ObjectIdentifier(layer)]?.value === layer}
     func record(_ time:Double,layer:CAMetalLayer) {
         lock.lock();defer{lock.unlock()}
-        if time>0,frames.count<5000 {frames.append(Frame(presented:time,uptime:time+hostOffset,surface:surfaces[ObjectIdentifier(layer)] ?? "unknown"))}
+        if time>0,frames.count<5000 {frames.append(Frame(presented:time,uptime:time+hostOffset,surface:layers[ObjectIdentifier(layer)]?.surface ?? "unknown"))}
         else if time<=0 {zeroTimes+=1}
     }
     @MainActor func reset() {
@@ -50,7 +52,7 @@ final class MatchDrawableProbe:@unchecked Sendable {
     }
     @MainActor func snapshot()->Snapshot {
         lock.lock();defer{lock.unlock()}
-        return Snapshot(frames:frames,zeroTimes:zeroTimes,layers:layerIDs.count,hostOffset:hostOffset,
+        return Snapshot(frames:frames,zeroTimes:zeroTimes,layers:layers.values.filter {$0.value != nil}.count,hostOffset:hostOffset,
                         endHostOffset:ProcessInfo.processInfo.systemUptime-CACurrentMediaTime())
     }
 }

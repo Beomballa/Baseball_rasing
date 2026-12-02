@@ -244,6 +244,11 @@ struct CareerGameView: View {
             if item<fields.count {replay=fields[item]} else {homeRunReplay=homers[item-fields.count]}
             while presenting,log.elapsed<Double(seconds),!Task.isCancelled {
                 try log.sample(inplay:true,clip:clip)
+                if fieldResolved && (replay?.pitchEvent != nil || replay?.runningEvent != nil || replay?.review != nil || homeRunReplay?.review != nil) {
+                    try await Task.sleep(for:.seconds(DeliveryPresentation.receipt(reduced:reduced,match:true)))
+                    finishPitchEventPresentation()
+                    homeRunReplay=nil
+                }
                 try await Task.sleep(for:.milliseconds(100))
             }
             let resolved=MatchRenderMetrics.lifecycle.contains {$0.name=="career.inplay.resolved"}
