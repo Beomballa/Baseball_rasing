@@ -4818,19 +4818,40 @@ extension CareerCalendarTests {
     func testPlannedMatchV12DiskReopenKeepsSnapshotAndLegacyMigration() throws {
         let dir=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true);defer {try? FileManager.default.removeItem(at:dir)}
-        let url=dir.appendingPathComponent("career.store");var id:UUID!,raw:Data!,preparation:MatchPreparation!
-        do {
-            let (store,p,s,packet)=try acceptance(.pitcher,legacyURL:url),c=store.mainContext
-            try ContractRegistrationStore.decide(player:p,calendar:s,offerID:packet.offers[0].id,accept:true,date:p.gameDate,revision:s.revision,in:c)
-            try CalendarProgression.rest(player:p,state:s,revision:s.revision,in:c)
-            let row=try CareerMatchStore.startPrepared(player:p,state:s,choice:.innings,date:p.gameDate,revision:s.revision,in:c)
-            try CareerMatchStore.advance(player:p,state:s,record:row,revision:row.revision,input:.pitch,pitchCode:p.pitches[0].code,in:c)
-            id=p.id;raw=row.payload;preparation=try row.snapshot().preparation
+        let url=dir.appendingPathComponent("career.store")
+        // Write the old model types into V12; current CareerStore.create inserts V15 Player/PitchMastery.
+        let original=try autoreleasepool { () throws -> (UUID,Data,MatchPreparation) in
+            let schema=Schema(versionedSchema:CareerSchemaV12.self)
+            let legacy=try ModelContainer(for:schema,configurations:[ModelConfiguration("Career",schema:schema,url:url,cloudKitDatabase:.none)])
+            let context=legacy.mainContext;context.autosaveEnabled=false
+            let schools=try SchoolCatalog.load();var draft=PlayerDraft();draft.role = .pitcher;draft.schoolID="hs-ref-001"
+            let oldPlayer=CareerSchemaV1.Player(draft:draft,school:try XCTUnwrap(schools.first {$0.id==draft.schoolID}))
+            let mastery=Dictionary(uniqueKeysWithValues:oldPlayer.pitches.map {($0.code,$0.mastery)})
+            context.insert(oldPlayer)
+            let projection=CareerPlayer(draft:draft,school:try XCTUnwrap(schools.first {$0.id==draft.schoolID}));projection.id=oldPlayer.id
+            let state=CareerCalendarState(player:projection,schools:schools,legacySave:false)
+            let fixture=try XCTUnwrap(state.fixtures(for:projection,year:2026).first {$0.isAppearance(for:.pitcher)})
+            projection.gameDate=fixture.date.description;oldPlayer.gameDate=projection.gameDate;state.actionDate=projection.gameDate
+            var match=CareerMatch(random:91,isHome:fixture.homeID==projection.schoolID,role:"pitcher",appearance:true,
+                contact:65,power:75,discipline:60,mastery:mastery)
+            let roster=MatchNPCFielders.make(year:2026,competition:"highschool",homeID:fixture.homeID,awayID:fixture.awayID)
+            match.controlVersion=2;match.npcFielders=roster
+            match.battedBallVersion=1;match.detailedFieldVersion=5;match.fieldPlays=[];match.runnerProfiles=[nil,nil,nil]
+            let preparation=MatchPreparation(version:1,fixtureID:fixture.id,choice:.innings,
+                analysis:MatchOppositionAnalysis.make(roster:roster,isHome:match.isHome,attack:nil))
+            match.preparation=preparation;match.settle()
+            try match.advance(.pitch,pitchCode:"four-seam",control:ManualMatchInput(release:0.68))
+            XCTAssertFalse(match.completed)
+            let row=try CareerMatchRecord(player:projection,fixture:fixture,match:match)
+            context.insert(state);context.insert(row);try context.save()
+            return (oldPlayer.id,row.payload,preparation)
         }
-        let store=try CareerStore.makeContainer(url:url),c=store.mainContext,p=try XCTUnwrap(c.fetch(FetchDescriptor<CareerPlayer>()).first {$0.id == id}),s=try XCTUnwrap(c.fetch(FetchDescriptor<CareerCalendarState>()).first {$0.playerID == id})
-        let row=try CareerMatchStore.start(player:p,state:s,in:c)
-        XCTAssertEqual(row.payload,raw);XCTAssertEqual(try row.snapshot().preparation,preparation)
-        try CareerMatchStore.advance(player:p,state:s,record:row,revision:row.revision,input:.automatic,in:c)
+        let store=try CareerStore.makeContainer(url:url),c=store.mainContext,id=original.0
+        let p=try XCTUnwrap(c.fetch(FetchDescriptor<CareerPlayer>()).first {$0.id==id})
+        let state=try XCTUnwrap(c.fetch(FetchDescriptor<CareerCalendarState>()).first {$0.playerID==id})
+        let row=try CareerMatchStore.start(player:p,state:state,in:c)
+        XCTAssertEqual(row.payload,original.1);XCTAssertEqual(try row.snapshot().preparation,original.2)
+        try CareerMatchStore.advance(player:p,state:state,record:row,revision:row.revision,input:.automatic,in:c)
         XCTAssertNotNil(MatchPlanOutcome.make(match:try row.snapshot()))
     }
 }
@@ -5845,8 +5866,15 @@ extension CareerCalendarTests {
             XCTAssertEqual(rr.payload,complete);XCTAssertEqual(try CareerMatchStore.seasonPlayerRecords(playerID:id,year:2026,competition:"highschool",in:rc),sum)
             XCTAssertThrowsError(try CareerMatchStore.advance(player:rp,state:rs,record:rr,revision:rr.revision,input:.automatic,in:rc))
             XCTAssertEqual(rp.fatigue,fatigue)
-            // Removing only the optional field simulates a pre-collector completed game. Do not invent its box score.
-            var old=try row.snapshot();old.playerRecords=nil;row.payload=try JSONEncoder().encode(old);try c.save();let original=row.payload
+            // A current game depends on its records. Reject that corrupt combination, then use the pre-collector engine state.
+            var missingRecords=try row.snapshot();missingRecords.playerRecords=nil
+            row.payload=try JSONEncoder().encode(missingRecords)
+            XCTAssertThrowsError(try row.snapshot())
+            var old=CareerMatch(random:91,isHome:missingRecords.isHome,role:role.rawValue,appearance:true,
+                contact:65,power:75,discipline:60,mastery:["four-seam":72])
+            try old.advance(.automatic)
+            row.rulesVersion="native-match-v1";row.completed=old.completed
+            row.payload=try JSONEncoder().encode(old);try c.save();let original=row.payload
             XCTAssertEqual(try CareerMatchStore.start(player:p,state:s,in:c).payload,original)
             let missing=try CareerMatchStore.seasonPlayerRecords(playerID:p.id,year:2026,competition:"highschool",in:c)
             XCTAssertEqual(missing.uncollectedGames,1);XCTAssertTrue(missing.players.isEmpty)
@@ -6263,7 +6291,8 @@ extension CareerCalendarTests {
             let reopened=try CareerStore.makeContainer(url:url)
             XCTAssertEqual(try CareerMatchStore.seasonPlayerRecords(playerID:id,year:2026,competition:"highschool",in:reopened.mainContext),sum)
             var legacy=try row.snapshot();legacy.playerRecords?.earned=nil
-            for i in 0..<2 {legacy.playerRecords?.home.pitching[i].counts.earnedRuns=nil;legacy.playerRecords?.away.pitching[i].counts.earnedRuns=nil}
+            for i in legacy.playerRecords!.home.pitching.indices {legacy.playerRecords?.home.pitching[i].counts.earnedRuns=nil}
+            for i in legacy.playerRecords!.away.pitching.indices {legacy.playerRecords?.away.pitching[i].counts.earnedRuns=nil}
             row.payload=try JSONEncoder().encode(legacy);try c.save();let raw=row.payload
             XCTAssertNil(try CareerMatchStore.start(player:p,state:s,in:c).snapshot().playerRecords?.earned);XCTAssertEqual(row.payload,raw)
         }

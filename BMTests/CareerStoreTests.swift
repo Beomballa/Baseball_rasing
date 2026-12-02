@@ -915,22 +915,35 @@ extension CareerStoreTests {
         do {_ = try await SaveArchiveStore.prepareFileAsync(oversized,base:url);XCTFail("oversized input accepted")} catch {}
         print("V56_ASYNC dbBytes=\(archive.database.count) archiveBytes=\(data.count) elapsedMs=\((ProcessInfo.processInfo.systemUptime-start)*1000) mainActorTicks=\(ticks)")
     }
-    private func v56PayloadDigests(_ url:URL) throws -> [String:[String]] {
+    private func v56StoredColumnDigests(_ url:URL) throws -> [String:[String:[String:String]]] {
         var db:OpaquePointer?,query:OpaquePointer?;defer {sqlite3_finalize(query);sqlite3_close(db)}
         guard sqlite3_open_v2(url.path,&db,SQLITE_OPEN_READONLY,nil)==SQLITE_OK else {throw SaveProtectionError.invalid}
         var tables:[String]=[]
         guard sqlite3_prepare_v2(db,"SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'Z%'",-1,&query,nil)==SQLITE_OK else {throw SaveProtectionError.invalid}
         while sqlite3_step(query)==SQLITE_ROW {if let t=sqlite3_column_text(query,0) {tables.append(String(cString:t))}}
         sqlite3_finalize(query);query=nil
-        var result:[String:[String]]=[:]
+        var result:[String:[String:[String:String]]]=[:]
         for table in tables {
             let name=table.replacingOccurrences(of:"\"",with:"\"\"")
-            if sqlite3_prepare_v2(db,"SELECT ZPAYLOAD FROM \"\(name)\"",-1,&query,nil)==SQLITE_OK {
-                var values:[String]=[]
-                while sqlite3_step(query)==SQLITE_ROW {if let raw=sqlite3_column_blob(query,0) {values.append(SaveArchiveStore.hash(Data(bytes:raw,count:Int(sqlite3_column_bytes(query,0)))))}}
-                result[table]=values.sorted()
-            }
+            guard sqlite3_prepare_v2(db,"PRAGMA table_info(\"\(name)\")",-1,&query,nil)==SQLITE_OK else {throw SaveProtectionError.invalid}
+            var columns:[String]=[]
+            while sqlite3_step(query)==SQLITE_ROW {if let text=sqlite3_column_text(query,1) {columns.append(String(cString:text))}}
             sqlite3_finalize(query);query=nil
+            guard columns.contains("Z_PK") else {continue}
+            // Z_OPT is Core Data's optimistic-lock counter, not saved gameplay data.
+            columns=columns.filter {$0 != "Z_OPT"}.sorted()
+            let expressions=columns.map {"quote(\""+$0.replacingOccurrences(of:"\"",with:"\"\"")+"\")"}.joined(separator:",")
+            guard sqlite3_prepare_v2(db,"SELECT Z_PK,"+expressions+" FROM \"\(name)\"",-1,&query,nil)==SQLITE_OK else {throw SaveProtectionError.invalid}
+            var rows:[String:[String:String]]=[:]
+            while sqlite3_step(query)==SQLITE_ROW {
+                var values:[String:String]=[:]
+                for (index,column) in columns.enumerated() {
+                    guard let text=sqlite3_column_text(query,Int32(index+1)) else {throw SaveProtectionError.invalid}
+                    values[column]=SaveArchiveStore.hash(Data(String(cString:text).utf8))
+                }
+                rows[String(sqlite3_column_int64(query,0))]=values
+            }
+            sqlite3_finalize(query);query=nil;result[table]=rows
         }
         return result
     }
@@ -942,13 +955,15 @@ extension CareerStoreTests {
             let dir=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true);defer {try? FileManager.default.removeItem(at:dir)}
             let url=dir.appendingPathComponent("working.store");try SaveArchiveStore.snapshot(from:input,to:url)
-            let before=try v56PayloadDigests(url)
+            let before=try v56StoredColumnDigests(url)
             try autoreleasepool {let db=try CareerStore.makeContainer(url:url);_ = try SaveArchiveStore.validate(db)}
-            let first=try v56PayloadDigests(url)
-            for (table,hashes) in before {XCTAssertTrue(hashes.allSatisfy {first[table]?.contains($0)==true},"original payload changed: "+table)}
+            let first=try v56StoredColumnDigests(url)
+            for (table,rows) in before {for (key,columns) in rows {for (column,hash) in columns {
+                XCTAssertEqual(first[table]?[key]?[column],hash,"original stored field changed: \(table).\(column) row \(key)")
+            }}}
             try autoreleasepool {let db=try CareerStore.makeContainer(url:url);_ = try SaveArchiveStore.validate(db)}
-            XCTAssertEqual(try v56PayloadDigests(url),first);XCTAssertEqual(try Data(contentsOf:input),original)
-            print("V56_EXISTING_COPY kind=\(name) payloadTables=\(before.count) preserved=true")
+            XCTAssertEqual(try v56StoredColumnDigests(url),first);XCTAssertEqual(try Data(contentsOf:input),original)
+            print("V56_EXISTING_COPY kind=\(name) recordTables=\(before.count) preserved=true")
         }
     }
 }
