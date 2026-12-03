@@ -5,7 +5,9 @@ import SwiftData
     var body: some Scene {
         WindowGroup {
             #if DEBUG
-            if ProcessInfo.processInfo.arguments.contains("-management-career-verification") {
+            if ProcessInfo.processInfo.arguments.contains("-app-entry-verification") {
+                AppEntryVerification()
+            } else if ProcessInfo.processInfo.arguments.contains("-management-career-verification") {
                 ManagementCareerVerification()
             } else if ProcessInfo.processInfo.arguments.contains("-management-components-preview") {
                 ManagementFoundationPreview()
@@ -51,7 +53,7 @@ struct AppBootstrapView: View {
                 if launchPractice {
                     NavigationStack { TrainingPracticeView() }.modelContainer(container)
                 } else {
-                    CareerRootView(schools: schools).modelContainer(protection?.container ?? container)
+                    AppEntryView(schools: schools).modelContainer(protection?.container ?? container)
                         .environment(\.saveProtection, protection).id(protection?.generation)
                 }
             } else if let errorMessage {
@@ -72,7 +74,7 @@ struct AppBootstrapView: View {
                     }.frame(maxWidth: 480).padding(16).frame(maxWidth: .infinity, alignment: .center)
                 }.background(GameTheme.board.ignoresSafeArea()).foregroundStyle(GameTheme.boardInk)
             } else {
-                ProgressView("커리어 불러오는 중")
+                AppEntryLoadingView()
             }
         }
         .sheet(isPresented:$showRecovery) {

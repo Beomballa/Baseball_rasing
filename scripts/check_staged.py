@@ -580,6 +580,19 @@ ART_HASHES.update({
     "BM/Resources/MatchArt/inplay-stadium-wide-v240.png": "6aac9cebb8053c263e761dcb59c7790215eda5736d2e19ea2865875f4dfdab39"
 })
 
+# Approved locker entry artwork. Unknown files and changed images remain blocked.
+EXACT_PATHS.update({
+    "BM/Resources/Assets.xcassets/EntryLocker.imageset/Contents.json",
+    "BM/Resources/Assets.xcassets/EntryRoles.imageset/Contents.json",
+    "BM/Resources/Assets.xcassets/EntryTitle.imageset/Contents.json",
+})
+ART_HASHES.update({
+    "BM/Resources/Assets.xcassets/EntryLocker.imageset/locker.png": "bdd9d9589335a9526a87d2cbc3148d3b2369fafdcd2c544831552c472fd2bab4",
+    "BM/Resources/Assets.xcassets/EntryRoles.imageset/field-roles.png": "e82a37161cdfd52e39a6fb545b5f18ac496216931cef18b7668c004c2cb74215",
+    "BM/Resources/Assets.xcassets/EntryTitle.imageset/title-logo.png": "51a49f7badf0001a96edf71557de28a070e3540e3ddefb4327a33a7a36f148fc",
+})
+
+
 def main() -> int:
     names = git("diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z").split(b"\0")
     failures = []

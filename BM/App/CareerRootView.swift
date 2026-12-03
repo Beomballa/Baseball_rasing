@@ -3,6 +3,8 @@ import SwiftData
 
 struct CareerRootView: View {
     let schools: [School]
+    var returnToSelection: ((UUID?) -> Void)? = nil
+    private let requiresSelectedPlayer: Bool
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.scenePhase) private var scenePhase
     @State private var transition = CareerTransition()
@@ -15,7 +17,17 @@ struct CareerRootView: View {
     @State private var sheetRegistering = false
     @State private var path: [UUID] = []
 
-    private var selected: CareerPlayer? { players.first(where: { $0.id == selectedID }) ?? players.first(where: {!$0.isRetired}) ?? players.first }
+    init(schools: [School], initialPlayerID: UUID? = nil, returnToSelection: ((UUID?) -> Void)? = nil) {
+        self.schools = schools
+        self.returnToSelection = returnToSelection
+        requiresSelectedPlayer = initialPlayerID != nil
+        _selectedID = State(initialValue: initialPlayerID)
+    }
+
+    private var selected: CareerPlayer? {
+        if requiresSelectedPlayer { return players.first { $0.id == selectedID } }
+        return players.first(where: { $0.id == selectedID }) ?? players.first(where: {!$0.isRetired}) ?? players.first
+    }
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -32,7 +44,21 @@ struct CareerRootView: View {
                                            path.append(player.id)
                                        }
                                    })
+                        .safeAreaInset(edge: .top, spacing: 0) {
+                            if let returnToSelection {
+                                HStack {
+                                    Button("선수 선택") { returnToSelection(player.id) }
+                                        .buttonStyle(ManagementToolbarButtonStyle())
+                                        .accessibilityIdentifier("entryReturnToPlayers")
+                                        .accessibilityValue(player.name)
+                                    Spacer(minLength: 0)
+                                }.padding(.horizontal, 12).padding(.vertical, 4).background(GameTheme.board)
+                            }
+                        }
                     }
+                } else if requiresSelectedPlayer && !initialRegistering {
+                    ContentUnavailableView("선수를 찾을 수 없습니다", systemImage: "person.crop.square")
+                        .accessibilityIdentifier("entryMissingPlayer")
                 } else {
                     PlayerCreationView(schools: schools, availableRoles: PlayerRole.allCases, onSaving: { initialRegistering = $0 }) { selectedID = $0 }
                 }
@@ -42,7 +68,14 @@ struct CareerRootView: View {
                     MatchView(player: player).toolbar(.visible, for: .navigationBar)
                 } else { ContentUnavailableView("선수를 찾을 수 없습니다", systemImage: "person.crop.square") }
             }
-            .toolbar { ToolbarItem(placement: .topBarTrailing) {
+            .toolbar {
+                if let returnToSelection, path.isEmpty, selected?.isRetired != false {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("선수 선택") { returnToSelection(selectedID) }.accessibilityIdentifier("entryReturnToPlayers")
+                            .accessibilityValue(selected?.name ?? "선수 없음")
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
                 Button("설정 · 저장") { showSettings=true }.accessibilityIdentifier("openSaveProtection")
             } }
             .sheet(isPresented: $showSettings) { SaveProtectionView() }

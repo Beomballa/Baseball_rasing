@@ -667,3 +667,14 @@
 !/BM/Resources/MatchArt/PortraitStadiums/venues/
 !/BM/Resources/MatchArt/PortraitStadiums/venues/*.jpg
 !/BM/Resources/MatchArt/PortraitStadiums/venues/hs-ref-001.png
+
+# Approved V282/V284 entry art only; QA captures remain private.
+!/BM/Resources/Assets.xcassets/EntryLocker.imageset/
+!/BM/Resources/Assets.xcassets/EntryLocker.imageset/Contents.json
+!/BM/Resources/Assets.xcassets/EntryLocker.imageset/locker.png
+!/BM/Resources/Assets.xcassets/EntryRoles.imageset/
+!/BM/Resources/Assets.xcassets/EntryRoles.imageset/Contents.json
+!/BM/Resources/Assets.xcassets/EntryRoles.imageset/field-roles.png
+!/BM/Resources/Assets.xcassets/EntryTitle.imageset/
+!/BM/Resources/Assets.xcassets/EntryTitle.imageset/Contents.json
+!/BM/Resources/Assets.xcassets/EntryTitle.imageset/title-logo.png
