@@ -963,7 +963,7 @@ struct SaveProtectionView: View {
                             Text("확정 전 진행 유지").managementFont(.helper)
                         }.frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("saveCompactHeading")
                     } else {
-                        ManagementFileHeader(eyebrow: "LOCAL SAVE", title: "이 기기의 커리어 보관", note: "내보내기 → 파일 검증 → 전체 복원 확인")
+                        ManagementFileHeader(eyebrow: "LOCAL SAVE", title: "이 기기의 선수 커리어 보관", note: "내보내기 → 파일 검증 → 전체 복원 확인")
                     }
                     if let failure {
                         SaveOperationFailureView(failure: failure,
@@ -987,7 +987,7 @@ struct SaveProtectionView: View {
                         }
                         Button("백업 파일 만들기",action:exportBackup)
                             .buttonStyle(ManagementButtonStyle(variant:.secondary)).accessibilityIdentifier("exportSave").disabled(protection?.recoveryOnly == true)
-                        Text("모든 커리어를 파일로 보관하며 현재 진행은 유지합니다.").managementFont(.helper)
+                        Text("모든 선수 커리어를 파일로 보관하며 현재 진행은 유지합니다. 별도 저장된 감독 커리어는 이 백업·복원에 포함되지 않습니다.").managementFont(.helper)
                         if let exportBytes {
                             Text("이번에 만든 백업 파일 · "+ByteCountFormatter.string(fromByteCount:Int64(exportBytes),countStyle:.file))
                                 .managementFont(.body).accessibilityIdentifier("saveExportSize")
@@ -1016,7 +1016,7 @@ struct SaveProtectionView: View {
                         ManagementPanel(prepared.state == .discarded ? "3. 백업 다시 검증" : "3. 검증 완료·전체 복원") {
                             Text((prepared.state == .discarded ? "다시 검증할 백업 · " : "검증 완료 · ") + prepared.created.formatted(date: .abbreviated, time: .shortened))
                                 .managementFont(.label).accessibilityIdentifier("saveVerifiedBackupDate")
-                            CareerManagementNote(title:"전체 복원 영향 · 모든 커리어",detail:"날짜·기록·진행 중 경기와 훈련이 백업 시점으로 바뀝니다. 현재 기록과 합치지 않으며 확정 전까지 기존 저장을 사용합니다.",identifier:"restoreScopeSummary")
+                            CareerManagementNote(title:"전체 복원 영향 · 모든 선수 커리어",detail:"선수의 날짜·기록·진행 중 경기와 훈련이 백업 시점으로 바뀝니다. 감독 커리어는 바뀌지 않습니다. 현재 기록과 합치지 않으며 확정 전까지 기존 저장을 사용합니다.",identifier:"restoreScopeSummary")
                             Text("현재 기기").managementFont(.label)
                             if protection?.recoveryOnly == true {Text("현재 저장은 열리지 않아 날짜/선수를 비교할 수 없습니다.").managementFont(.body)}
                             else {ForEach(archivePlayers) {p in Text(p.name+" · "+p.role.label+" · "+p.gameDate).managementFont(.body)}}
@@ -1094,7 +1094,15 @@ struct SaveProtectionView: View {
             #if DEBUG
             do {
                 if ProcessInfo.processInfo.arguments.contains("-save-protection-preview"), prepared == nil, let protection {
-                    prepared = try SaveArchiveStore.prepare(SaveArchiveStore.export(container: protection.container), base: protection.base)
+                    let args = ProcessInfo.processInfo.arguments
+                    let stem = protection.base.deletingPathExtension().lastPathComponent
+                    if Bundle.main.bundleIdentifier == "dev.bm.career.performanceqa", args.contains("-app-entry-verification"),
+                       stem.hasPrefix("entry-qa-"), UUID(uuidString: String(stem.dropFirst("entry-qa-".count))) != nil {
+                        let data = try Data(contentsOf: protection.base.appendingPathExtension("qa-backup"))
+                        prepared = try SaveArchiveStore.prepare(data, base: protection.base)
+                    } else {
+                        prepared = try SaveArchiveStore.prepare(SaveArchiveStore.export(container: protection.container), base: protection.base)
+                    }
                 }
                 try await seedFailureVerification()
             } catch { showFailure(error, during: .validateBackup) }
@@ -1119,7 +1127,7 @@ struct SaveProtectionView: View {
                     return .success(urls[0])
                 })
             }, onCancellation: { showMessage("파일 선택 취소 · 기존 저장은 유지됩니다.") })
-        .managementAlert("모든 커리어를 백업 시점으로 되돌릴까요?", isPresented: $confirming, kind: .confirmation) {
+        .managementAlert("모든 선수 커리어를 백업 시점으로 되돌릴까요?", isPresented: $confirming, kind: .confirmation) {
             Button("전체 복원", role: .destructive) {
                 guard working == nil else {return}
                 working="검증한 저장으로 전환 중"

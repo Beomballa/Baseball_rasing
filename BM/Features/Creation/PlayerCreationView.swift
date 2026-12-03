@@ -5,6 +5,7 @@ struct PlayerCreationView: View {
     let schools: [School]
     let availableRoles: [PlayerRole]
     var onSaving: (Bool) -> Void = { _ in }
+    var saveCreatedPlayer: CalendarProgression.Save = { try $0.save() }
     let onCreated: (UUID) -> Void
     @Environment(\.modelContext) private var context
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -569,7 +570,7 @@ struct PlayerCreationView: View {
         if let issue = draftValidationIssue { showValidation(issue); return }
         focusedField = nil; onSaving(true)
         do {
-            let player = try CareerStore.create(draft, schools: schools, in: context)
+            let player = try CareerStore.create(draft, schools: schools, in: context, save: saveCreatedPlayer)
             errorMessage = nil; registeredID = player.id
             registrationTask = Task { @MainActor in
                 do { try await Task.sleep(for: .milliseconds(reduced ? 100 : 900)) } catch { return }

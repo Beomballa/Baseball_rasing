@@ -6,6 +6,9 @@ import UIKit
 struct AppEntryView: View {
     let schools: [School]
     var loadRows: @MainActor (ModelContext) throws -> [PlayerEntrySummary] = PlayerEntrySummary.load
+    var saveCreatedPlayer: CalendarProgression.Save = { try $0.save() }
+    var managerStoreURL: URL?
+    var managerWrite: ManagerCareerStore.Write = { try $0.write(to: $1, options: .atomic) }
     @Environment(\.modelContext) private var context
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var showingPlayers = false
@@ -48,12 +51,12 @@ struct AppEntryView: View {
             .toolbarBackground(.visible, for: .navigationBar)
         }
         .tint(EntryPalette.gold).foregroundStyle(EntryPalette.ink).preferredColorScheme(.dark)
-        .sheet(isPresented: $showSettings) { SaveProtectionView() }
+        .sheet(isPresented: $showSettings, onDismiss: reload) { SaveProtectionView() }
         .sheet(isPresented: $showCreation, onDismiss: reload) {
             NavigationStack {
                 PlayerCreationView(schools: schools, availableRoles: PlayerRole.allCases.filter { role in
                     !active.contains { $0.player.role == role }
-                }, onSaving: { registering = $0 }) { id in
+                }, onSaving: { registering = $0 }, saveCreatedPlayer: saveCreatedPlayer) { id in
                     selectedID = id; showCreation = false
                 }
                 .toolbar {
@@ -62,21 +65,15 @@ struct AppEntryView: View {
                 }
             }
         }
-        .sheet(isPresented: $showingManager, onDismiss: { focused = "manager" }) {
-            VStack(spacing: 24) {
-                Text("감독 모드 준비 중").font(ManagementPixelFont.readable(.screenTitle))
-                    .accessibilityIdentifier("entryManagerNotice")
-                Text("감독 커리어의 생성과 이어하기를 준비하고 있습니다.")
-                    .managementFont(.body).multilineTextAlignment(.center)
-                Button("모드 선택으로") { showingManager = false }
-                    .buttonStyle(ManagementButtonStyle()).accessibilityIdentifier("entryManagerBack")
-            }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(EntryPalette.canvas).presentationDetents([.medium, .large])
+        .fullScreenCover(isPresented: $showingManager, onDismiss: { focused = "manager" }) {
+            ManagerEntryView(storeURL: managerStoreURL, write: managerWrite) { showingManager = false }
         }
-        .fullScreenCover(item: $opened, onDismiss: reload) { target in
+        .fullScreenCover(item: $opened, onDismiss: {
+            reload(); focused = selectedID?.uuidString
+        }) { target in
             CareerRootView(schools: schools, initialPlayerID: target.id) { currentID in
                 if let currentID { selectedID = currentID }
-                opened = nil; focused = selectedID?.uuidString
+                opened = nil
             }
         }
         .gameMusic(.menu, priority: 10)
@@ -92,6 +89,7 @@ struct AppEntryView: View {
 
     private func modeButton(manager: Bool, width: CGFloat, height: CGFloat) -> some View {
         Button {
+            focused = nil
             if manager { showingManager = true }
             else { selectedID = nil; reload(); showingPlayers = true; focused = "roster" }
         } label: {
@@ -112,6 +110,8 @@ struct AppEntryView: View {
             }.contentShape(Rectangle())
         }
         .buttonStyle(.plain).frame(maxWidth: .infinity)
+        .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isButton)
         .accessibilityLabel(manager ? "감독 모드, 팀 이끌기" : "선수 모드, 직접 뛰기")
         .accessibilityIdentifier(manager ? "entryManagerMode" : "entryPlayerMode")
         .accessibilityFocused($focused, equals: manager ? "manager" : "player")
@@ -164,7 +164,8 @@ struct AppEntryView: View {
                 Button("모드 선택") { showingPlayers = false; selectedID = nil; focused = "player" }
                     .buttonStyle(ManagementButtonStyle(variant: .secondary)).accessibilityIdentifier("entryBackToModes")
                 Button(selected.map { $0.player.name + " 계속하기" } ?? "계속하기") {
-                    guard let selected else { return }; opened = .init(id: selected.id)
+                    guard let selected else { return }
+                    focused = nil; opened = .init(id: selected.id)
                 }
                 .buttonStyle(ManagementButtonStyle()).disabled(selected == nil || failure != nil)
                 .accessibilityIdentifier("entryContinue")
@@ -227,11 +228,20 @@ struct AppEntryView: View {
 /// Dedicated QA bundle and UUID store only; it cannot open the normal player's container.
 struct AppEntryVerification: View {
     @State private var container: ModelContainer?
+    @State private var protection: SaveProtection?
+    @State private var creationFailureRemaining = true
+    @State private var managerFailureRemaining = true
+    @State private var managerURL: URL?
     @State private var schools: [School] = []
     @State private var error: String?
     private var scenario: String {
         let args = ProcessInfo.processInfo.arguments
         guard let index = args.firstIndex(of: "-entry-scenario"), args.indices.contains(index + 1) else { return "list" }
+        return args[index + 1]
+    }
+    private var managerScenario: String {
+        let args = ProcessInfo.processInfo.arguments
+        guard let index = args.firstIndex(of: "-entry-manager-scenario"), args.indices.contains(index + 1) else { return "empty" }
         return args[index + 1]
     }
     var body: some View {
@@ -241,7 +251,20 @@ struct AppEntryVerification: View {
                 AppEntryView(schools: schools, loadRows: { context in
                     if scenario == "failure" { throw CocoaError(.fileReadCorruptFile) }
                     return try PlayerEntrySummary.load(in: context)
-                }).modelContainer(container)
+                }, saveCreatedPlayer: { context in
+                    if scenario == "creation-failure", creationFailureRemaining {
+                        creationFailureRemaining = false
+                        throw CocoaError(.fileWriteOutOfSpace)
+                    }
+                    try context.save()
+                }, managerStoreURL: managerURL, managerWrite: { data, url in
+                    if managerScenario == "write-failure", managerFailureRemaining {
+                        managerFailureRemaining = false
+                        throw CocoaError(.fileWriteOutOfSpace)
+                    }
+                    try data.write(to: url, options: .atomic)
+                }).modelContainer(protection?.container ?? container)
+                    .environment(\.saveProtection, protection).id(protection?.generation)
             } else if let error { Text(error).accessibilityIdentifier("entryQAError") }
             else { AppEntryLoadingView() }
         }.task { if container == nil && error == nil { prepare() } }
@@ -253,14 +276,24 @@ struct AppEntryVerification: View {
                   let index = args.firstIndex(of: "-entry-session"), args.indices.contains(index + 1),
                   let session = UUID(uuidString: args[index + 1]) else { throw CocoaError(.fileReadNoPermission) }
             schools = try SchoolCatalog.load()
+            let managerFile = FileManager.default.temporaryDirectory.appendingPathComponent("manager-entry-qa-" + session.uuidString + ".json")
+            if managerScenario == "failure", !FileManager.default.fileExists(atPath: managerFile.path) {
+                try Data("invalid QA manager profile".utf8).write(to: managerFile, options: .atomic)
+            }
+            managerURL = managerFile
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("entry-qa-" + session.uuidString + ".store")
-            let store = try CareerStore.makeContainer(url: url)
+            let save = try SaveProtection.open(base: url)
+            let store = save.container
             let context = store.mainContext
-            if scenario != "empty", try context.fetchCount(FetchDescriptor<CareerPlayer>()) == 0 {
+            if !["empty", "creation-failure"].contains(scenario), try context.fetchCount(FetchDescriptor<CareerPlayer>()) == 0 {
                 for role in PlayerRole.allCases {
                     var draft = PlayerDraft(); draft.schoolID = schools[0].id; draft.role = role
                     draft.name = role == .batter ? "EntryBat" : "EntryPitch"
                     _ = try CareerStore.create(draft, schools: schools, in: context)
+                    if scenario == "restore", role == .batter {
+                        let backup = try SaveArchiveStore.export(container: store)
+                        try backup.write(to: url.appendingPathExtension("qa-backup"), options: .atomic)
+                    }
                 }
                 if scenario == "unrated" {
                     for profile in try context.fetch(FetchDescriptor<PlayerAbilities>()) { context.delete(profile) }
@@ -273,7 +306,7 @@ struct AppEntryVerification: View {
                     player.lifecycleData = try JSONEncoder().encode(life); try context.save()
                 }
             }
-            container = store
+            protection = save; container = store
         } catch { self.error = error.localizedDescription }
     }
 }
@@ -293,14 +326,14 @@ struct AppEntryLoadingView: View {
     }
 }
 
-private enum EntryPalette {
+enum EntryPalette {
     static let canvas = Color(hex: 0x0c2933)
     static let panel = Color(hex: 0x10394b)
     static let ink = Color(hex: 0xfff4d5)
     static let gold = Color(hex: 0xffda87)
 }
 
-private struct EntryBackdrop: View {
+struct EntryBackdrop: View {
     var body: some View {
         Image("EntryLocker").resizable().interpolation(.none).scaledToFit()
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -308,7 +341,7 @@ private struct EntryBackdrop: View {
     }
 }
 
-private struct EntryBrand: View {
+struct EntryBrand: View {
     let width: CGFloat
     var proportion: CGFloat = 0.70
     var body: some View {

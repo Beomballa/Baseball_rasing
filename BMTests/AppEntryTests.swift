@@ -113,6 +113,92 @@ import SwiftData
         XCTAssertThrowsError(try PlayerEntrySummary.load(in: store.mainContext))
     }
 
+    func testCreationSaveFailureLeavesNoEntryAndRetryPersistsSingleIdentity() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("entry-create-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("Career.store")
+        let store = try CareerStore.makeContainer(url: url)
+        let schools = try SchoolCatalog.load()
+        var draft = PlayerDraft(); draft.name = "RetryEntry"; draft.schoolID = schools[0].id
+        XCTAssertThrowsError(try CareerStore.create(draft, schools: schools, in: store.mainContext,
+                                                   save: { _ in throw CocoaError(.fileWriteOutOfSpace) }))
+        XCTAssertTrue(try PlayerEntrySummary.load(in: store.mainContext).isEmpty)
+        XCTAssertFalse(store.mainContext.hasChanges)
+        let player = try CareerStore.create(draft, schools: schools, in: store.mainContext)
+        XCTAssertEqual(try PlayerEntrySummary.load(in: store.mainContext).map(\.id), [player.id])
+        XCTAssertThrowsError(try CareerStore.create(draft, schools: schools, in: store.mainContext))
+        let reopened = try CareerStore.makeContainer(url: url)
+        XCTAssertEqual(try PlayerEntrySummary.load(in: reopened.mainContext).map(\.id), [player.id])
+    }
+
+    func testRestoreFailurePreservesRosterThenRetryAndDiskReopenUseBackupIdentities() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("entry-restore-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let base = folder.appendingPathComponent("Career.store")
+        let store = try CareerStore.makeContainer(url: base)
+        let (batter, _) = try fixture(.batter, in: store.mainContext)
+        let backupSnapshot = try snapshot(in: store.mainContext)
+        let backup = try SaveArchiveStore.export(container: store)
+        let (pitcher, _) = try fixture(.pitcher, in: store.mainContext)
+        let current = try snapshot(in: store.mainContext)
+        let prepared = try SaveArchiveStore.prepare(backup, base: base)
+        let protection = SaveProtection(container: store, base: base)
+        let generation = protection.generation
+        XCTAssertThrowsError(try protection.restore(prepared, commit: { _, _ in throw CocoaError(.fileWriteOutOfSpace) }))
+        XCTAssertEqual(protection.generation, generation)
+        XCTAssertEqual(try snapshot(in: protection.container.mainContext), current)
+        XCTAssertEqual(Set(try PlayerEntrySummary.load(in: protection.container.mainContext).map(\.id)), [batter.id, pitcher.id])
+        let failedReopen = try SaveProtection.open(base: base)
+        try withExtendedLifetime(failedReopen) {
+            XCTAssertEqual(try PlayerEntrySummary.load(in: failedReopen.container.mainContext).count, 2)
+        }
+        try protection.restore(prepared)
+        let committed = protection.generation
+        try protection.restore(prepared, commit: { _, _ in XCTFail("Repeated restore must only query the committed generation") })
+        XCTAssertEqual(protection.generation, committed)
+        let reopened = try SaveProtection.open(base: base)
+        try withExtendedLifetime(reopened) {
+            XCTAssertEqual(try snapshot(in: reopened.container.mainContext), backupSnapshot)
+            XCTAssertEqual(try PlayerEntrySummary.load(in: reopened.container.mainContext).map(\.id), [batter.id])
+        }
+    }
+
+    func testPrepareVoiceOverRepresentativeGameFixture() throws {
+        let args = ProcessInfo.processInfo.arguments
+        guard let index = args.firstIndex(of: "-entry-voiceover-game-session"), args.indices.contains(index + 1),
+              let session = UUID(uuidString: args[index + 1]) else {
+            throw XCTSkip("대표 VoiceOver 경기 준비용 새 UUID가 필요합니다.")
+        }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("live-career-" + session.uuidString + ".store")
+        guard !["", "-wal", "-shm"].contains(where: { FileManager.default.fileExists(atPath: url.path + $0) }) else {
+            throw XCTSkip("이미 존재하는 QA 경기는 덮어쓰지 않습니다.")
+        }
+        let (store, player, calendar) = try CareerCalendarTests().p14FirstTeamFixture(.batter, url: url)
+        let context = store.mainContext
+        try CalendarProgression.rest(player: player, state: calendar, revision: calendar.revision, in: context)
+        let record = try CareerMatchStore.start(player: player, state: calendar, in: context)
+        var match = try record.snapshot()
+        match.weather = nil
+        let helper = MatchExtraInningsTests()
+        for _ in 0..<40 where !match.ownAtBat && !match.completed { helper.plate(in: &match) }
+        XCTAssertTrue(match.ownAtBat)
+        helper.plate("볼넷", in: &match)
+        XCTAssertTrue(match.canPrepareRunning)
+        XCTAssertEqual(match.bases, [true, false, false])
+        match.finalizeAbilityExperience(); match.observeNPCWorkloadAtActiveDate()
+        record.payload = try JSONEncoder().encode(match); try context.save()
+        _ = try record.snapshot()
+        var next = match
+        try next.advanceRunning()
+        let evidence = XCTAttachment(string: "session=" + session.uuidString + "\nplayer=" + player.id.uuidString
+            + "\nrecord=" + record.key + "\ndate=" + player.gameDate + "\nrevision=" + String(record.revision)
+            + "\npitches=" + String(match.pitchLog?.pitches.count ?? -1)
+            + "\nexpectedNextPitches=" + String(next.pitchLog?.pitches.count ?? -1))
+        evidence.name = "voiceover-representative-game-fixture"; evidence.lifetime = .keepAlways; add(evidence)
+    }
+
     private func snapshot(in context: ModelContext) throws -> Data {
         let players = try context.fetch(FetchDescriptor<CareerPlayer>()).sorted { $0.id.uuidString < $1.id.uuidString }
         let calendars = try context.fetch(FetchDescriptor<CareerCalendarState>()).sorted { $0.playerID.uuidString < $1.playerID.uuidString }
