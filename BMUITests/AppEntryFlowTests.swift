@@ -254,6 +254,45 @@ final class AppEntryFlowTests: XCTestCase {
         XCTAssertFalse(app.buttons["entryContinue"].exists)
     }
 
+    @MainActor func testWoodLockerFrameKeepsHeaderActionsAndSettingsReachableDuringDetailScroll() {
+        let app = launch(); defer { app.terminate() }
+        tap(app.buttons["entryPlayerMode"], in: app)
+        let target = entry("EntryBat", in: app)
+        let identity = target.identifier
+        tap(target, in: app)
+        let settings = app.buttons["entrySaveProtection"]
+        let back = app.buttons["entryBackToModes"], next = app.buttons["entryContinue"]
+        // Accessibility coordinates can represent 44pt as 43.999999999999986.
+        XCTAssertGreaterThanOrEqual(settings.frame.height + 0.001, 44)
+        XCTAssertLessThanOrEqual(settings.frame.maxX, app.frame.maxX - 10)
+        shot(app, "wood-locker-closed-selected")
+        tap(app.buttons["entryDetails-" + String(identity.dropFirst("entryPlayer-".count))], in: app)
+        let scroll = app.scrollViews["entryRosterScroll"]
+        XCTAssertTrue(scroll.waitForExistence(timeout: 5))
+        let headerFrame = settings.frame, footerFrame = back.frame
+        XCTAssertGreaterThanOrEqual(scroll.frame.minY, headerFrame.maxY)
+        XCTAssertLessThanOrEqual(scroll.frame.maxY, footerFrame.minY)
+        let season = app.staticTexts["entryDetailSeasonHeading"]
+        for _ in 0..<6 where !season.isHittable { scroll.swipeUp() }
+        XCTAssertTrue(season.isHittable)
+        XCTAssertEqual(settings.frame.minY, headerFrame.minY, accuracy: 1)
+        XCTAssertEqual(settings.frame.maxY, headerFrame.maxY, accuracy: 1)
+        XCTAssertEqual(back.frame.minY, footerFrame.minY, accuracy: 1)
+        XCTAssertEqual(back.frame.maxY, footerFrame.maxY, accuracy: 1)
+        XCTAssertTrue(settings.isHittable); XCTAssertTrue(back.isHittable); XCTAssertTrue(next.isHittable)
+        XCTAssertTrue(target.isSelected); XCTAssertTrue(next.isEnabled)
+        shot(app, "wood-locker-season-with-fixed-actions")
+        tap(settings, in: app)
+        XCTAssertTrue(app.buttons["closeSettings"].waitForExistence(timeout: 8))
+        tap(app.buttons["closeSettings"], in: app)
+        XCTAssertTrue(target.isSelected); XCTAssertEqual(target.identifier, identity)
+        XCTAssertEqual(app.buttons["entryDetails-" + String(identity.dropFirst("entryPlayer-".count))].value as? String, "펼쳐짐")
+        tap(app.buttons["entryDetailClose"], in: app)
+        XCTAssertTrue(next.isEnabled)
+        tap(back, in: app)
+        XCTAssertTrue(app.buttons["entryPlayerMode"].waitForExistence(timeout: 8))
+    }
+
     @MainActor func testEntryDetailToggleKeepsSelectionIndependentAndShowsBothActualIdentities() {
         let app = launch(); defer { app.terminate() }
         tap(app.buttons["entryPlayerMode"], in: app)

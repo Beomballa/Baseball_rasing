@@ -2,7 +2,7 @@ import SwiftUI
 import SwiftData
 import UIKit
 
-/// Approved V282/V284 entry art. Selection is transient; career commands stay in the existing home.
+/// Approved locker entry and V286 C player frame. Selection remains transient.
 struct AppEntryView: View {
     let schools: [School]
     var loadRows: @MainActor (ModelContext) throws -> [PlayerEntrySummary] = PlayerEntrySummary.load
@@ -33,23 +33,29 @@ struct AppEntryView: View {
     var body: some View {
         NavigationStack {
             GeometryReader { geometry in
-                ScrollView {
-                    VStack(spacing: 0) {
-                        EntryBrand(width: geometry.size.width, proportion: showingPlayers ? 0.70 : 0.76)
-                        if showingPlayers { roster(width: geometry.size.width, height: geometry.size.height) }
-                        else { modes(width: geometry.size.width, height: geometry.size.height) }
+                if showingPlayers {
+                    playerFrame(width: geometry.size.width, height: geometry.size.height)
+                } else {
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            EntryBrand(width: geometry.size.width, proportion: 0.76)
+                            modes(width: geometry.size.width, height: geometry.size.height)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: geometry.size.height, alignment: .top)
+                        .background(alignment: .top) { EntryBackdrop() }
                     }
-                    .frame(maxWidth: .infinity, minHeight: geometry.size.height, alignment: .top)
-                    .background(alignment: .top) { EntryBackdrop() }
+                    .background(EntryPalette.canvas)
                 }
-                .background(EntryPalette.canvas)
             }
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("설정 · 저장") { showSettings = true }
-                        .accessibilityIdentifier("entrySaveProtection")
+                if !showingPlayers {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("설정 · 저장") { showSettings = true }
+                            .accessibilityIdentifier("entrySaveProtection")
+                    }
                 }
             }
+            .toolbar(showingPlayers ? .hidden : .visible, for: .navigationBar)
             .toolbarBackground(EntryPalette.canvas, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
         }
@@ -120,61 +126,126 @@ struct AppEntryView: View {
         .accessibilityFocused($focused, equals: manager ? "manager" : "player")
     }
 
-    private func roster(width: CGFloat, height: CGFloat) -> some View {
-        VStack(spacing: 0) {
-            Text("진행할 선수 선택").font(ManagementPixelFont.readable(.screenTitle))
-                .frame(maxWidth: .infinity).padding(.vertical, 12).background(Color(hex: 0x0d2c33))
-                .accessibilityAddTraits(.isHeader).accessibilityIdentifier("entryRosterHeading")
-                .accessibilityFocused($focused, equals: "roster")
+    private func playerFrame(width: CGFloat, height: CGFloat) -> some View {
+        let inset: CGFloat = width < 350 ? 12 : 18
+        return VStack(spacing: 12) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) { playerLogo(width: width); Spacer(minLength: 0); playerSettings }
+                VStack(alignment: .trailing, spacing: 8) {
+                    HStack { playerLogo(width: width); Spacer(minLength: 0) }
+                    playerSettings
+                }
+            }
+            // Short lists and their actions stay together; long details scroll between the fixed header and actions.
+            ViewThatFits(in: .vertical) {
+                VStack(spacing: 16) { roster(width: width); playerActions(width: width) }
+                    .fixedSize(horizontal: false, vertical: true)
+                VStack(spacing: 16) {
+                    ScrollView { roster(width: width).padding(.bottom, 4) }
+                        .accessibilityIdentifier("entryRosterScroll")
+                    playerActions(width: width)
+                }
+            }.frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .padding(.horizontal, inset).padding(.top, 8).padding(.bottom, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background {
+            Image("EntryLocker").resizable().interpolation(.none).scaledToFill()
+                .frame(width: width, height: height).clipped().accessibilityHidden(true)
+        }
+        .background(EntryWoodPalette.canvas.ignoresSafeArea())
+        .foregroundStyle(EntryWoodPalette.ink).tint(EntryWoodPalette.accent)
+    }
+
+    private func playerLogo(width: CGFloat) -> some View {
+        Image("EntryTitle").resizable().interpolation(.none).scaledToFit()
+            .frame(width: width * 0.54, height: width * 0.36)
+            .frame(height: width * 0.21).clipped().accessibilityLabel("베이스볼 로드")
+    }
+
+    private var playerSettings: some View {
+        Button("설정 · 저장") { showSettings = true }
+            .buttonStyle(EntryWoodButtonStyle(wide: false, compact: true))
+            .fixedSize(horizontal: true, vertical: true)
+            .accessibilityIdentifier("entrySaveProtection")
+    }
+
+    private func roster(width: CGFloat) -> some View {
+        VStack(spacing: 14) {
+            HStack(spacing: 12) {
+                Rectangle().fill(EntryWoodPalette.border).frame(height: 1)
+                Text("진행할 선수 선택").font(ManagementPixelFont.readable(.screenTitle))
+                    .fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.center).layoutPriority(1)
+                    .accessibilityAddTraits(.isHeader).accessibilityIdentifier("entryRosterHeading")
+                    .accessibilityFocused($focused, equals: "roster")
+                Rectangle().fill(EntryWoodPalette.border).frame(height: 1)
+            }.padding(12).background(EntryWoodPalette.header)
+                .overlay(Rectangle().strokeBorder(EntryWoodPalette.border, lineWidth: 1))
             if let failure {
                 VStack(spacing: 18) {
                     Text("선수 명단을 확인할 수 없습니다").managementFont(.sectionTitle)
                         .accessibilityIdentifier("entryRosterFailure")
                     Text(failure).managementFont(.body)
-                    Button("다시 확인", action: reload).buttonStyle(ManagementButtonStyle())
+                    Button("다시 확인", action: reload).buttonStyle(EntryWoodButtonStyle(primary: true))
                         .accessibilityIdentifier("entryRetryRoster")
-                }.padding(20).background(EntryPalette.panel).padding(12)
+                }.padding(20).background(EntryWoodPalette.panel)
             } else if active.isEmpty {
                 Text("진행 중인 선수가 없습니다").font(ManagementPixelFont.readable(.sectionTitle))
-                    .multilineTextAlignment(.center).padding(24).background(EntryPalette.panel).padding(12)
+                    .multilineTextAlignment(.center).padding(24).background(EntryWoodPalette.panel)
                     .accessibilityIdentifier("entryEmptyRoster")
             } else {
-                VStack(spacing: ManagementTheme.Space.compact) {
+                VStack(spacing: 14) {
                     ForEach(active) { row in entry(row, width: width) }
-                }.padding(.horizontal, width < 350 ? 12 : 16).padding(.vertical, 16)
+                }
             }
             if failure == nil {
                 if active.count < PlayerRole.allCases.count {
                     Button("새 선수 만들기") { showCreation = true }
-                        .buttonStyle(ManagementButtonStyle(variant: .secondary)).padding(10)
+                        .buttonStyle(EntryWoodButtonStyle())
                         .accessibilityIdentifier("entryCreatePlayer")
                 }
                 if !retired.isEmpty {
                     DisclosureGroup {
                         ForEach(retired) { row in
                             Button("\(row.player.name) · \(row.player.role.label) · 기록 보기") { opened = .init(id: row.id) }
-                                .buttonStyle(ManagementButtonStyle(variant: .secondary))
+                                .buttonStyle(EntryWoodButtonStyle())
                                 .accessibilityIdentifier("entryArchive-" + row.id.uuidString)
                         }
                     } label: {
                         Text("은퇴 선수 기록 · \(retired.count)명").accessibilityIdentifier("entryRetiredRecords")
-                    }.padding(12).background(EntryPalette.panel)
+                    }.padding(12).background(EntryWoodPalette.panel)
                 }
             }
-            Spacer(minLength: 12)
-            HStack(spacing: 8) {
-                Button("모드 선택") {
-                    showingPlayers = false; selectedID = nil; expandedID = nil; detail = nil; focused = "player"
+        }
+    }
+
+    private func playerActions(width: CGFloat) -> some View {
+        Group {
+            if typeSize.isAccessibilitySize {
+                VStack(spacing: 8) { playerBack; playerContinue }
+            } else {
+                HStack(spacing: 10) {
+                    playerBack.frame(width: (width - (width < 350 ? 24 : 36) - 10) / 2.6)
+                    playerContinue
                 }
-                    .buttonStyle(ManagementButtonStyle(variant: .secondary)).accessibilityIdentifier("entryBackToModes")
-                Button(selected.map { $0.player.name + " 계속하기" } ?? "계속하기") {
-                    guard let selected else { return }
-                    focused = nil; opened = .init(id: selected.id)
-                }
-                .buttonStyle(ManagementButtonStyle()).disabled(selected == nil || failure != nil)
-                .accessibilityIdentifier("entryContinue")
-            }.padding(10).background(Color(hex: 0x091f2b))
-        }.frame(minHeight: max(width * 1.4978, height - width * 0.28), alignment: .top)
+            }
+        }
+    }
+
+    private var playerBack: some View {
+        Button("모드 선택") {
+            showingPlayers = false; selectedID = nil; expandedID = nil; detail = nil; focused = "player"
+        }
+        .buttonStyle(EntryWoodButtonStyle()).accessibilityIdentifier("entryBackToModes")
+    }
+
+    private var playerContinue: some View {
+        Button(selected.map { $0.player.name + " 계속하기" } ?? "계속하기") {
+            guard let selected else { return }
+            focused = nil; opened = .init(id: selected.id)
+        }
+        .buttonStyle(EntryWoodButtonStyle(primary: true)).disabled(selected == nil || failure != nil)
+        .accessibilityIdentifier("entryContinue")
     }
 
     private func entry(_ row: PlayerEntrySummary, width: CGFloat) -> some View {
@@ -188,7 +259,7 @@ struct AppEntryView: View {
                         HStack(alignment: .top, spacing: 12) {
                             teamMark(row).frame(width: 52, height: 52)
                             VStack(alignment: .leading, spacing: 8) {
-                                Text(row.player.name).font(ManagementPixelFont.readable(.screenTitle))
+                                Text(row.player.name).font(ManagementPixelFont.readable(.screenTitle)).foregroundStyle(EntryWoodPalette.name)
                                 roleLabel(row)
                             }.frame(maxWidth: .infinity, alignment: .leading)
                         }.padding(.trailing, typeSize.isAccessibilitySize ? 0 : 100)
@@ -202,13 +273,13 @@ struct AppEntryView: View {
                                 EntryOverallLabel(overall: row.overall)
                             }
                         }
-                        Rectangle().fill(EntryPalette.border).frame(height: 1)
+                        Rectangle().fill(EntryWoodPalette.border).frame(height: 1)
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
                             Text("진행일 · " + row.player.gameDate).font(ManagementPixelFont.readable(.label))
-                                .foregroundStyle(EntryPalette.muted)
+                                .foregroundStyle(EntryWoodPalette.muted)
                             Spacer(minLength: 0)
                             Image(systemName: chosen ? "checkmark.square.fill" : "square")
-                                .foregroundStyle(EntryPalette.gold).accessibilityHidden(true)
+                                .foregroundStyle(EntryWoodPalette.accent).accessibilityHidden(true)
                         }
                     }
                     .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
@@ -230,9 +301,9 @@ struct AppEntryView: View {
                     }.font(ManagementPixelFont.readable(.label)).frame(minHeight: 44)
                         .padding(.horizontal, 8).contentShape(Rectangle())
                 }
-                .buttonStyle(.plain).foregroundStyle(EntryPalette.gold)
-                .background(EntryPalette.canvas)
-                .overlay(Rectangle().strokeBorder(EntryPalette.border, lineWidth: 1))
+                .buttonStyle(.plain).foregroundStyle(EntryWoodPalette.accent)
+                .background(EntryWoodPalette.button)
+                .overlay(Rectangle().strokeBorder(EntryWoodPalette.border, lineWidth: 1))
                 .padding(.trailing, 8).padding(.top, 8)
                 .accessibilityLabel(row.player.name + " 상세 정보")
                 .accessibilityValue(expanded ? "펼쳐짐" : "접힘")
@@ -241,21 +312,23 @@ struct AppEntryView: View {
                 .accessibilityFocused($focused, equals: "detail-" + row.id.uuidString)
             }
             if expanded {
-                Rectangle().fill(EntryPalette.border).frame(height: 1).accessibilityHidden(true)
+                Rectangle().fill(EntryWoodPalette.border).frame(height: 1).accessibilityHidden(true)
                 EntryPlayerDetailPanel(detail: detail, playerID: row.id, retry: {
                     detail = Result { try loadDetail(row.id, context) }
                 }, close: {
                     expandedID = nil; detail = nil; focused = "detail-" + row.id.uuidString
-                }).padding(16)
+                }).padding(16).background(EntryWoodPalette.detail)
             }
         }
-        .background(chosen ? EntryPalette.selected : EntryPalette.panel)
-        .overlay(Rectangle().strokeBorder(chosen ? EntryPalette.gold : EntryPalette.border, lineWidth: chosen ? 2 : 1))
+        .background(EntryWoodPalette.panel)
+        .overlay(Rectangle().strokeBorder(chosen ? EntryWoodPalette.accent : EntryWoodPalette.border, lineWidth: chosen ? 2 : 1))
+        .compositingGroup()
+        .shadow(color: Color(hex: 0x1e1712), radius: 0, x: 0, y: 3)
     }
 
     private func roleLabel(_ row: PlayerEntrySummary) -> some View {
         Text(row.player.role.label + " · " + row.player.roleDetail)
-            .font(ManagementPixelFont.readable(.label)).foregroundStyle(EntryPalette.gold)
+            .font(ManagementPixelFont.readable(.label)).foregroundStyle(EntryWoodPalette.muted)
             .fixedSize(horizontal: false, vertical: true)
     }
 
@@ -282,6 +355,41 @@ struct AppEntryView: View {
     }
 }
 
+private enum EntryWoodPalette {
+    static let canvas = Color(hex: 0x251b16)
+    static let header = Color(hex: 0x302217)
+    static let panel = Color(hex: 0x362920).opacity(0.97)
+    static let detail = Color(hex: 0x281f1a)
+    static let border = Color(hex: 0xbd9362)
+    static let line = Color(hex: 0x846345)
+    static let ink = Color(hex: 0xfff2da)
+    static let name = Color(hex: 0xfff8e7)
+    static let muted = Color(hex: 0xe3caaa)
+    static let accent = Color(hex: 0xffdc86)
+    static let button = Color(hex: 0x503826)
+    static let primary = Color(hex: 0xffdb94)
+    static let primaryInk = Color(hex: 0x352317)
+    static let disabled = Color(hex: 0x463426)
+    static let disabledInk = Color(hex: 0xd8c2ae)
+}
+
+private struct EntryWoodButtonStyle: ButtonStyle {
+    var primary = false
+    var wide = true
+    var compact = false
+    @Environment(\.isEnabled) private var enabled
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.font(ManagementPixelFont.readable(compact ? .label : .body))
+            .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 10).padding(.vertical, 10)
+            .frame(maxWidth: wide ? .infinity : nil, minHeight: compact ? 44 : ManagementTheme.Control.primaryHeight)
+            .foregroundStyle(enabled ? (primary ? EntryWoodPalette.primaryInk : EntryWoodPalette.ink) : EntryWoodPalette.disabledInk)
+            .background(enabled ? (primary ? EntryWoodPalette.primary : EntryWoodPalette.button) : EntryWoodPalette.disabled)
+            .overlay(Rectangle().strokeBorder(primary && enabled ? EntryWoodPalette.primary : EntryWoodPalette.border, lineWidth: 1))
+            .opacity(configuration.isPressed ? 0.9 : 1).contentShape(Rectangle())
+    }
+}
+
 private struct EntryPlayerDetailPanel: View {
     let detail: Result<PlayerEntryDetail, Error>?
     let playerID: UUID
@@ -295,14 +403,14 @@ private struct EntryPlayerDetailPanel: View {
                 HStack(alignment: .center, spacing: 16) {
                     ManagementPortrait(appearance: value.appearance, role: value.role, number: value.number)
                         .frame(width: 96, height: 96)
-                        .background(EntryPalette.canvas)
+                        .background(EntryWoodPalette.detail)
                         .accessibilityElement(children: .ignore).accessibilityHidden(false)
                         .accessibilityLabel(value.name + "의 저장된 선수 얼굴")
                         .accessibilityIdentifier("entryDetailPortrait")
                     VStack(alignment: .leading, spacing: 8) {
                         Text(value.name).font(ManagementPixelFont.readable(.sectionTitle))
                         Text("#\(value.number) · \(value.role.label) · \(value.roleDetail)")
-                            .font(ManagementPixelFont.readable(.label)).foregroundStyle(EntryPalette.muted)
+                            .font(ManagementPixelFont.readable(.label)).foregroundStyle(EntryWoodPalette.muted)
                     }.fixedSize(horizontal: false, vertical: true)
                 }
                 .accessibilityElement(children: .contain)
@@ -329,11 +437,11 @@ private struct EntryPlayerDetailPanel: View {
                         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: typeSize.isAccessibilitySize ? 1 : 2), spacing: 12) {
                             ForEach(Array(value.seasonMetrics.enumerated()), id: \.offset) { _, metric in
                                 VStack(alignment: .leading, spacing: 6) {
-                                    Text(metric.0).font(ManagementPixelFont.readable(.label)).foregroundStyle(EntryPalette.muted)
+                                    Text(metric.0).font(ManagementPixelFont.readable(.label)).foregroundStyle(EntryWoodPalette.muted)
                                     Text(metric.1).font(ManagementPixelFont.readable(.metric)).monospacedDigit()
-                                        .foregroundStyle(EntryPalette.gold)
+                                        .foregroundStyle(EntryWoodPalette.accent)
                                 }.frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)
-                                    .padding(12).background(EntryPalette.canvas)
+                                    .padding(12).background(EntryWoodPalette.detail)
                                     .accessibilityElement(children: .ignore)
                                     .accessibilityLabel(metric.0 + " " + metric.1)
                                     .accessibilityIdentifier("entryDetailMetric-" + metric.0)
@@ -348,7 +456,7 @@ private struct EntryPlayerDetailPanel: View {
                         retryButton
                     }
                     Text("선택 연도의 완료한 내 공식 출전만 합산합니다. 미완료·비출전·다른 팀 자동 경기·평가전은 제외합니다.")
-                        .font(ManagementPixelFont.readable(.helper)).foregroundStyle(EntryPalette.muted)
+                        .font(ManagementPixelFont.readable(.helper)).foregroundStyle(EntryWoodPalette.muted)
                         .accessibilityIdentifier("entryDetailSeasonScope")
                 }
             } else {
@@ -357,7 +465,7 @@ private struct EntryPlayerDetailPanel: View {
                 retryButton
             }
             Button("상세 정보 접기", action: close)
-                .buttonStyle(ManagementButtonStyle(variant: .secondary))
+                .buttonStyle(EntryWoodButtonStyle())
                 .accessibilityIdentifier("entryDetailClose")
         }.frame(maxWidth: .infinity, alignment: .leading)
             .fixedSize(horizontal: false, vertical: true)
@@ -366,7 +474,7 @@ private struct EntryPlayerDetailPanel: View {
     }
 
     private var retryButton: some View {
-        Button("상세 정보 다시 확인", action: retry).buttonStyle(ManagementButtonStyle(variant: .secondary))
+        Button("상세 정보 다시 확인", action: retry).buttonStyle(EntryWoodButtonStyle())
             .accessibilityIdentifier("entryDetailRetry")
     }
 }
@@ -398,22 +506,22 @@ private struct EntryAbilityRadar: View {
                             }
                         }
                         for score in [25.0, 50, 75, 100] {
-                            context.stroke(polygon(Array(repeating: score, count: 6)), with: .color(EntryPalette.border), lineWidth: 1)
+                            context.stroke(polygon(Array(repeating: score, count: 6)), with: .color(EntryWoodPalette.line), lineWidth: 1)
                         }
                         for index in 0..<6 {
                             var axis = Path(); axis.move(to: center); axis.addLine(to: point(index, 100))
-                            context.stroke(axis, with: .color(EntryPalette.border), lineWidth: 1)
+                            context.stroke(axis, with: .color(EntryWoodPalette.line), lineWidth: 1)
                         }
                         let current = polygon(values.map(\.current))
-                        context.fill(current, with: .color(EntryPalette.gold.opacity(0.22)))
-                        context.stroke(current, with: .color(EntryPalette.gold), lineWidth: 2)
+                        context.fill(current, with: .color(EntryWoodPalette.accent.opacity(0.22)))
+                        context.stroke(current, with: .color(EntryWoodPalette.accent), lineWidth: 2)
                     }
                     if !typeSize.isAccessibilitySize {
                         ForEach(Array(values.enumerated()), id: \.element.id) { index, value in
                             let angle = Double(index) * .pi / 3 - .pi / 2
                             VStack(spacing: 4) {
-                                Text(value.label).foregroundStyle(EntryPalette.muted)
-                                Text(value.current.formatted(.number.precision(.fractionLength(1)))).foregroundStyle(EntryPalette.gold)
+                                Text(value.label).foregroundStyle(EntryWoodPalette.muted)
+                                Text(value.current.formatted(.number.precision(.fractionLength(1)))).foregroundStyle(EntryWoodPalette.accent)
                             }.font(ManagementPixelFont.readable(.helper)).monospacedDigit().frame(width: 80)
                                 .position(x: center.x + cos(angle) * radius * 1.43,
                                           y: center.y + sin(angle) * radius * 1.43)
@@ -428,11 +536,11 @@ private struct EntryAbilityRadar: View {
                 ForEach(values) { value in
                     HStack(alignment: .firstTextBaseline, spacing: 12) {
                         Text(value.label); Spacer(minLength: 8)
-                        Text(value.current.formatted(.number.precision(.fractionLength(1)))).monospacedDigit().foregroundStyle(EntryPalette.gold)
+                        Text(value.current.formatted(.number.precision(.fractionLength(1)))).monospacedDigit().foregroundStyle(EntryWoodPalette.accent)
                     }.font(ManagementPixelFont.readable(.body)).accessibilityElement(children: .combine)
                 }
             }
-            Text("MAX 100 · 현재 능력").font(ManagementPixelFont.readable(.helper)).foregroundStyle(EntryPalette.muted)
+            Text("MAX 100 · 현재 능력").font(ManagementPixelFont.readable(.helper)).foregroundStyle(EntryWoodPalette.muted)
         }
     }
 }
@@ -599,8 +707,7 @@ private struct EntryOverallLabel: View {
             VStack(spacing: 6) { label; value }
         }
         .padding(5)
-        .foregroundStyle(rated ? Color(hex: 0x102737) : Color(hex: 0xd2e2e5))
-        .background(rated ? EntryPalette.gold : Color.clear)
+        .foregroundStyle(rated ? EntryWoodPalette.name : EntryWoodPalette.muted)
     }
     private var label: some View { Text("OVR").font(ManagementPixelFont.readable(.label)) }
     private var value: some View {
