@@ -13,7 +13,12 @@ final class AppEntryFlowTests: XCTestCase {
     }
     @MainActor private func tap(_ element: XCUIElement, in app: XCUIApplication) {
         XCTAssertTrue(element.waitForExistence(timeout: 10))
-        for _ in 0..<6 where !element.isHittable { app.swipeUp() }
+        for _ in 0..<8 {
+            let top = max(app.frame.minY, app.navigationBars.firstMatch.exists ? app.navigationBars.firstMatch.frame.maxY : app.frame.minY) + 8
+            let bottom = app.frame.maxY - 44
+            if element.isHittable && element.frame.midY > top && element.frame.midY < bottom { break }
+            if element.frame.midY <= top { app.swipeDown() } else { app.swipeUp() }
+        }
         XCTAssertTrue(element.isHittable); element.tap()
     }
     @MainActor private func shot(_ app: XCUIApplication, _ name: String) {
@@ -247,6 +252,130 @@ final class AppEntryFlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["entryPlayerMode"].waitForExistence(timeout: 8))
         try reader.requireSpeech(["선수 모드"])
         XCTAssertFalse(app.buttons["entryContinue"].exists)
+    }
+
+    @MainActor func testEntryDetailToggleKeepsSelectionIndependentAndShowsBothActualIdentities() {
+        let app = launch(); defer { app.terminate() }
+        tap(app.buttons["entryPlayerMode"], in: app)
+        let batter = entry("EntryBat", in: app), pitcher = entry("EntryPitch", in: app)
+        let batterID = String(batter.identifier.dropFirst("entryPlayer-".count))
+        let pitcherID = String(pitcher.identifier.dropFirst("entryPlayer-".count))
+        let batToggle = app.buttons["entryDetails-" + batterID]
+        tap(batToggle, in: app)
+        XCTAssertFalse(batter.isSelected); XCTAssertFalse(app.buttons["entryContinue"].isEnabled)
+        XCTAssertEqual(batToggle.value as? String, "펼쳐짐")
+        let radar = app.descendants(matching: .any).matching(identifier: "entryDetailRadar").firstMatch
+        XCTAssertTrue(radar.waitForExistence(timeout: 5)); XCTAssertTrue(radar.label.contains("컨택"))
+        XCTAssertFalse(radar.label.contains("구속 능력"))
+        XCTAssertTrue(app.staticTexts["entryDetailSeasonEmpty"].exists)
+        shot(app, "entry-detail-batter")
+        let season = app.staticTexts["entryDetailSeasonHeading"]
+        for _ in 0..<6 where !season.isHittable { app.swipeUp() }
+        XCTAssertTrue(season.isHittable)
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "entryDetailMetric-출전").firstMatch.exists)
+        shot(app, "entry-detail-batter-season")
+        tap(app.buttons["entryDetailClose"], in: app)
+        XCTAssertEqual(batToggle.value as? String, "접힘")
+        XCTAssertFalse(radar.exists)
+        tap(batter, in: app)
+        XCTAssertTrue(batter.isSelected)
+        tap(app.buttons["entryDetails-" + pitcherID], in: app)
+        XCTAssertTrue(batter.isSelected); XCTAssertFalse(pitcher.isSelected)
+        XCTAssertTrue(radar.label.contains("구속 능력")); XCTAssertFalse(radar.label.contains("컨택"))
+        let identity = app.descendants(matching: .any).matching(identifier: "entryDetailIdentity").firstMatch
+        XCTAssertEqual(identity.value as? String, pitcherID)
+        shot(app, "entry-detail-pitcher-selection-stays-batter")
+        tap(app.buttons["entryDetailClose"], in: app)
+        tap(app.buttons["entryContinue"], in: app)
+        XCTAssertTrue(app.buttons["entryReturnToPlayers"].waitForExistence(timeout: 15))
+        XCTAssertEqual(app.buttons["entryReturnToPlayers"].value as? String, "EntryBat")
+        tap(app.buttons["entryReturnToPlayers"], in: app)
+        XCTAssertTrue(entry("EntryBat", in: app).isSelected)
+        XCTAssertEqual(batToggle.value as? String, "접힘")
+        shot(app, "entry-detail-closed-after-return")
+        app.terminate(); app.launch()
+        tap(app.buttons["entryPlayerMode"], in: app)
+        XCTAssertFalse(app.buttons["entryContinue"].isEnabled)
+        XCTAssertEqual(app.buttons["entryDetails-" + batterID].value as? String, "접힘")
+        XCTAssertEqual(entry("EntryPitch", in: app).identifier, "entryPlayer-" + pitcherID)
+    }
+
+    @MainActor func testEntryDetailMissingAndTransientFailureDoNotBlockSelectionOrInventRadar() {
+        for scenario in ["unrated", "detail-failure"] {
+            let app = launch(scenario); defer { app.terminate() }
+            tap(app.buttons["entryPlayerMode"], in: app)
+            let target = entry("EntryBat", in: app)
+            let id = String(target.identifier.dropFirst("entryPlayer-".count))
+            tap(app.buttons["entryDetails-" + id], in: app)
+            XCTAssertFalse(target.isSelected); XCTAssertFalse(app.buttons["entryContinue"].isEnabled)
+            if scenario == "unrated" {
+                XCTAssertTrue(app.staticTexts["entryDetailAbilityStatus"].label.contains("미기록"))
+                XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "entryDetailRadar").firstMatch.exists)
+            } else {
+                XCTAssertTrue(app.staticTexts["entryDetailFailure"].exists)
+                tap(app.buttons["entryDetailRetry"], in: app)
+                XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "entryDetailRadar").firstMatch.waitForExistence(timeout: 5))
+            }
+            shot(app, "entry-detail-" + scenario)
+            tap(app.buttons["entryDetailClose"], in: app)
+            tap(target, in: app); XCTAssertTrue(app.buttons["entryContinue"].isEnabled)
+            app.terminate()
+        }
+    }
+
+    @MainActor func testEntryDetailLargeTextKeepsHexagonZeroAndSeparateTargets() {
+        let app = launch("detail-zero", large: true); defer { app.terminate() }
+        tap(app.buttons["entryPlayerMode"], in: app)
+        let target = entry("EntryBat", in: app)
+        XCTAssertTrue(target.label.contains("오버롤 0"))
+        let toggle = app.buttons["entryDetails-" + String(target.identifier.dropFirst("entryPlayer-".count))]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        XCTAssertGreaterThanOrEqual(toggle.frame.height, 44)
+        tap(toggle, in: app)
+        let radar = app.descendants(matching: .any).matching(identifier: "entryDetailRadar").firstMatch
+        XCTAssertTrue(radar.waitForExistence(timeout: 5)); XCTAssertTrue(radar.label.contains("컨택 0.0"))
+        XCTAssertFalse(target.isSelected); XCTAssertFalse(app.buttons["entryContinue"].isEnabled)
+        shot(app, "entry-detail-largest-valid-zero")
+        tap(app.buttons["entryDetailClose"], in: app)
+        XCTAssertEqual(toggle.value as? String, "접힘")
+        tap(target, in: app); XCTAssertTrue(target.isSelected)
+    }
+
+    @MainActor func testManagerWideNameplatesKeepActualIDsWithoutPlayerDetails() {
+        let app = launch(extraArguments: ["-entry-manager-scenario", "list"]); defer { app.terminate() }
+        tap(app.buttons["entryManagerMode"], in: app)
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'managerCareer-'"))
+        XCTAssertEqual(rows.count, 2)
+        let first = rows.element(boundBy: 0), second = rows.element(boundBy: 1)
+        XCTAssertNotEqual(first.identifier, second.identifier)
+        XCTAssertTrue(first.label.contains("서울 스타즈")); XCTAssertTrue(second.label.contains("수원 기어즈"))
+        XCTAssertFalse(first.label.contains("오버롤"))
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'entryDetails-'")).count, 0)
+        XCTAssertFalse(app.buttons["managerContinue"].isEnabled)
+        tap(second, in: app); shot(app, "manager-wide-selected")
+        tap(app.buttons["managerContinue"], in: app)
+        XCTAssertEqual(app.staticTexts["managerOpenedClub"].label, "수원 기어즈")
+        tap(app.buttons["managerReturnToRoster"], in: app)
+        XCTAssertTrue(second.isSelected)
+    }
+
+    @MainActor func testActualVoiceOverEntryDetailsDoNotSelectOrAdvanceCareer() throws {
+        guard #available(iOS 27.0, *) else { throw XCTSkip("실제 VoiceOver 서비스는 iOS27 이상에서 검사") }
+        let app = launch(); defer { app.terminate() }
+        let reader = try EntryVoiceOverNavigation(app, test: self); defer { reader.finish(test: self) }
+        try reader.activate("선수 모드")
+        let target = entry("EntryBat", in: app)
+        let id = String(target.identifier.dropFirst("entryPlayer-".count))
+        try reader.activate("EntryBat 상세 정보")
+        XCTAssertEqual(app.buttons["entryDetails-" + id].value as? String, "펼쳐짐")
+        XCTAssertFalse(target.isSelected); XCTAssertFalse(app.buttons["entryContinue"].isEnabled)
+        try reader.find(["주요 6축 능력치"])
+        try reader.find(["시즌 기록"])
+        shot(app, "voiceover-entry-detail-read-only")
+        try reader.activate("상세 정보 접기")
+        XCTAssertEqual(app.buttons["entryDetails-" + id].value as? String, "접힘")
+        try reader.requireSpeech(["EntryBat", "상세 정보"])
+        XCTAssertFalse(target.isSelected); XCTAssertFalse(app.buttons["entryContinue"].isEnabled)
     }
 
     @MainActor func testActualVoiceOverCreationHomeTrainingAndRecords() throws {

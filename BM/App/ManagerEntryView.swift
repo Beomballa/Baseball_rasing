@@ -11,6 +11,7 @@ struct ManagerEntryView: View {
     @State private var selectedID: UUID?
     @State private var creation: Creation?
     @State private var opened: ManagerCareer?
+    @Environment(\.dynamicTypeSize) private var typeSize
     @AccessibilityFocusState private var focused: String?
 
     private struct Creation: Identifiable {
@@ -42,10 +43,9 @@ struct ManagerEntryView: View {
                             .multilineTextAlignment(.center).padding(24).background(EntryPalette.panel).padding(12)
                             .accessibilityIdentifier("managerEmptyRoster")
                     } else {
-                        Spacer(minLength: geometry.size.width * 0.1)
-                        LazyVGrid(columns: [GridItem(.flexible(), spacing: 4), GridItem(.flexible(), spacing: 4)], spacing: 12) {
+                        VStack(spacing: ManagementTheme.Space.compact) {
                             ForEach(rows) { career in card(career, width: geometry.size.width) }
-                        }.padding(.horizontal, 4)
+                        }.padding(.horizontal, geometry.size.width < 350 ? 12 : 16).padding(.vertical, 16)
                     }
                     if failure == nil {
                         Button("새 감독 만들기") {
@@ -86,29 +86,30 @@ struct ManagerEntryView: View {
         let chosen = career.id == selectedID
         let club = ClubIdentity.resolve(teamID: career.teamID)
         return Button { selectedID = career.id } label: {
-            VStack(spacing: 12) {
+            HStack(alignment: .top, spacing: 12) {
                 if let club {
                     Image(club.asset).resizable().interpolation(.none).scaledToFit()
-                        .frame(height: width * 0.32).padding(.top, 12).accessibilityHidden(true)
+                        .frame(width: typeSize.isAccessibilitySize ? 44 : 52, height: typeSize.isAccessibilitySize ? 44 : 52)
+                        .accessibilityHidden(true)
                 }
-                VStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 8) {
                     HStack(alignment: .top, spacing: 4) {
-                        Text(career.name).font(ManagementPixelFont.readable(.screenTitle)).frame(maxWidth: .infinity)
+                        Text(career.name).font(ManagementPixelFont.readable(.screenTitle)).frame(maxWidth: .infinity, alignment: .leading)
                         Image(systemName: chosen ? "checkmark.square.fill" : "square")
                             .foregroundStyle(EntryPalette.gold).accessibilityHidden(true)
                     }
                     Text("감독").font(ManagementPixelFont.readable(.label)).foregroundStyle(EntryPalette.gold)
                     Text(club?.name ?? career.teamID).font(ManagementPixelFont.readable(.body))
-                    Text("진행일\n" + career.gameDate).font(ManagementPixelFont.readable(.label))
-                        .foregroundStyle(Color(hex: 0xbcd3db))
+                    Text("진행일 · " + career.gameDate).font(ManagementPixelFont.readable(.label))
+                        .foregroundStyle(EntryPalette.muted)
                 }
-                .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 6).padding(.vertical, 14).frame(maxWidth: .infinity, minHeight: 214)
-                .background(chosen ? Color(hex: 0x175043) : EntryPalette.panel)
-                .overlay(Rectangle().strokeBorder(chosen ? EntryPalette.gold : Color(hex: 0xc7a668), lineWidth: chosen ? 4 : 2))
-            }.contentShape(Rectangle())
+                .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }.padding(16).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .background(chosen ? EntryPalette.selected : EntryPalette.panel)
+        .overlay(Rectangle().strokeBorder(chosen ? EntryPalette.gold : EntryPalette.border, lineWidth: chosen ? 2 : 1))
         .accessibilityLabel("\(career.name), 감독, \(club?.name ?? career.teamID), 진행일 \(career.gameDate)")
         .accessibilityAddTraits(chosen ? [.isSelected] : [])
         .accessibilityIdentifier("managerCareer-" + career.id.uuidString)

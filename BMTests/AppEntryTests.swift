@@ -199,6 +199,81 @@ import SwiftData
         evidence.name = "voiceover-representative-game-fixture"; evidence.lifetime = .keepAlways; add(evidence)
     }
 
+    func testEntryDetailUsesSavedIdentityFaceAndSixValidatedAxesWithoutWrites() throws {
+        let store = try CareerStore.makeContainer(inMemory: true), context = store.mainContext
+        let (batter, _) = try fixture(.batter, in: context)
+        let (pitcher, _) = try fixture(.pitcher, in: context)
+        pitcher.skin = 2; pitcher.jerseyNumber = 28
+        try context.save()
+        let before = try snapshot(in: context)
+        for player in [batter, pitcher] {
+            let row = try XCTUnwrap(PlayerEntrySummary.load(in: context).first { $0.id == player.id })
+            let detail = try PlayerEntryDetail.load(id: player.id, in: context)
+            XCTAssertEqual(detail.id, row.id); XCTAssertEqual(detail.name, player.name)
+            XCTAssertEqual(detail.appearance, row.affiliation.appearance)
+            XCTAssertEqual(detail.number, player.jerseyNumber); XCTAssertEqual(detail.role, player.role)
+            XCTAssertEqual(detail.axes.count, 6); XCTAssertEqual(detail.overall, row.overall)
+            XCTAssertEqual(detail.axes.map(\.id), player.role == .batter
+                ? ["homeContact", "homePower", "homeDiscipline", "homeSpeed", "homeFieldComposite", "homeMental"]
+                : ["homeVelocity", "homeControl", "homeStuff", "homeBreaking", "homeStamina", "homeMental"])
+            XCTAssertEqual(detail.year, 2026)
+        }
+        XCTAssertEqual(try snapshot(in: context), before); XCTAssertFalse(context.hasChanges)
+    }
+
+    func testEntryDetailSeasonExcludesPendingAndOtherPlayersAndReadsCompletedLedgerOnce() throws {
+        let store = try CareerStore.makeContainer(inMemory: true), context = store.mainContext
+        let (batter, _) = try fixture(.batter, in: context)
+        let (pitcher, _) = try fixture(.pitcher, in: context)
+        let calendar = try XCTUnwrap(context.fetch(FetchDescriptor<CareerCalendarState>()).first { $0.playerID == batter.id })
+        try CalendarProgression.rest(player: batter, state: calendar, revision: calendar.revision, in: context)
+        let record = try CareerMatchStore.start(player: batter, state: calendar, in: context)
+        guard case .recorded(let pending, _) = try PlayerEntryDetail.load(id: batter.id, in: context).season else {
+            return XCTFail("진행 중인 경기는 완료 누적에 합산하지 않습니다.")
+        }
+        XCTAssertEqual(pending.games, 0)
+        try CareerMatchStore.advance(player: batter, state: calendar, record: record, revision: record.revision, input: .automatic, in: context)
+        XCTAssertTrue(record.completed)
+        let saved = record.payload, before = try snapshot(in: context)
+        let expected = try CareerSeasonStore.load(player: batter, state: calendar, year: 2026, in: context)
+        for _ in 0..<2 {
+            let detail = try PlayerEntryDetail.load(id: batter.id, in: context)
+            guard case .recorded(let totals, let coverage) = detail.season else { return XCTFail("실제 시즌 원장 조회 실패") }
+            XCTAssertEqual(totals, expected.totals); XCTAssertEqual(coverage, expected.coverage)
+            XCTAssertEqual(totals.games, 1)
+        }
+        guard case .recorded(let other, _) = try PlayerEntryDetail.load(id: pitcher.id, in: context).season else {
+            return XCTFail("다른 선수의 실제 빈 시즌을 읽어야 합니다.")
+        }
+        XCTAssertEqual(other.games, 0)
+        XCTAssertEqual(record.payload, saved); XCTAssertEqual(try snapshot(in: context), before)
+        XCTAssertFalse(context.hasChanges)
+        record.payload = Data("corrupt QA match".utf8); try context.save()
+        let failed = try PlayerEntryDetail.load(id: batter.id, in: context)
+        guard case .unavailable = failed.season else { return XCTFail("손상 기록을 0경기로 숨기면 안 됩니다.") }
+        XCTAssertEqual(failed.axes.count, 6)
+    }
+
+    func testEntryDetailSeparatesMissingInvalidAndValidZeroWithoutPartialRadar() throws {
+        let store = try CareerStore.makeContainer(inMemory: true), context = store.mainContext
+        let (player, profile) = try fixture(.batter, in: context)
+        player.contact = 0; player.power = 0; player.discipline = 0; player.speed = 0
+        player.defense = 0; player.arm = 0; profile.mental = 0
+        try context.save()
+        let zero = try PlayerEntryDetail.load(id: player.id, in: context)
+        XCTAssertEqual(zero.overall, .rated(0)); XCTAssertEqual(zero.axes.map(\.current), Array(repeating: 0, count: 6))
+        player.pitches = [CareerPitchMastery(code: "unknown", name: "QA", mastery: 10, order: 0)]
+        try context.save()
+        let invalid = try PlayerEntryDetail.load(id: player.id, in: context)
+        XCTAssertEqual(invalid.overall, .unavailable); XCTAssertTrue(invalid.axes.isEmpty)
+        context.delete(profile)
+        for calendar in try context.fetch(FetchDescriptor<CareerCalendarState>()) { context.delete(calendar) }
+        try context.save()
+        let missing = try PlayerEntryDetail.load(id: player.id, in: context)
+        XCTAssertEqual(missing.overall, .unrecorded); XCTAssertTrue(missing.axes.isEmpty)
+        guard case .unrecorded = missing.season else { return XCTFail("미기록 시즌을 정상 0으로 채우지 않습니다.") }
+    }
+
     private func snapshot(in context: ModelContext) throws -> Data {
         let players = try context.fetch(FetchDescriptor<CareerPlayer>()).sorted { $0.id.uuidString < $1.id.uuidString }
         let calendars = try context.fetch(FetchDescriptor<CareerCalendarState>()).sorted { $0.playerID.uuidString < $1.playerID.uuidString }
