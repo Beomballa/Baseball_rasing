@@ -48,7 +48,10 @@ struct ManagerPreparationState: Codable, Equatable {
             try require(date >= start && date <= current)
             try require(ManagerLineupRules.issues(command.lineup, in: world).isEmpty)
             try require(command.lineup.rotation.contains(command.starterID))
-            try require(world.controlledFixtures.first { $0.date >= command.expectedGameDate }?.id == command.fixtureID)
+            let completedAtCommand = world.play?.completedFixtureIDs(asOfRevision: command.expectedRevision) ?? []
+            try require(world.controlledFixtures.first {
+                $0.date >= command.expectedGameDate && !completedAtCommand.contains($0.id)
+            }?.id == command.fixtureID)
         }
     }
 }
@@ -104,7 +107,10 @@ enum ManagerLineupError: LocalizedError {
 
     /// Raw current abilities only. Calling this never assigns or saves a lineup.
     static func suggest(in world: ManagerWorld) -> ManagerLineup {
-        let roster = world.roster(world.controlledClubID)
+        suggest(roster: world.roster(world.controlledClubID))
+    }
+
+    static func suggest(roster: [ManagerWorldPlayer]) -> ManagerLineup {
         func ordered(_ players: [ManagerWorldPlayer], by value: (ManagerWorldPlayer) -> Double) -> [ManagerWorldPlayer] {
             players.sorted {
                 let left = value($0), right = value($1)

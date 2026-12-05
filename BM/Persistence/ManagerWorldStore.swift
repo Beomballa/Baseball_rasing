@@ -41,10 +41,10 @@ import Foundation
             try world.validate(for: career)
             if let connection {
                 guard connection.worldID == world.id, connection.seed == world.seed,
-                      connection.phase == .connected || (world.revision == 0 && world.preparation == nil) else {
+                      connection.phase == .connected || (world.revision == 0 && world.preparation == nil && world.play == nil) else {
                     throw ManagerWorldError.invalidFile
                 }
-            } else if world.preparation != nil {
+            } else if world.preparation != nil || world.play != nil {
                 throw ManagerWorldError.invalidFile
             }
         } catch { throw ManagerWorldError.invalidFile }

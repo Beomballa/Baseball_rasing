@@ -74,10 +74,14 @@ struct ManagerWorld: Codable, Equatable, Identifiable {
     var players: [ManagerWorldPlayer]
     var fixtures: [ManagerWorldFixture]
     var preparation: ManagerPreparationState? = nil
+    var play: ManagerSeasonPlay? = nil
 
     func roster(_ teamID: String) -> [ManagerWorldPlayer] { players.filter { $0.teamID == teamID } }
     var controlledFixtures: [ManagerWorldFixture] { fixtures.filter { $0.includes(controlledClubID) } }
-    var nextFixture: ManagerWorldFixture? { controlledFixtures.first { $0.date >= gameDate } }
+    var nextFixture: ManagerWorldFixture? {
+        let completed = play?.completedFixtureIDs() ?? []
+        return controlledFixtures.first { $0.date >= gameDate && !completed.contains($0.id) }
+    }
 
     @MainActor func validate(for career: ManagerCareer) throws {
         func require(_ condition: Bool) throws { if !condition { throw ManagerWorldError.invalidFile } }
@@ -128,6 +132,7 @@ struct ManagerWorld: Codable, Equatable, Identifiable {
             }
         }
         try preparation?.validate(in: self)
+        try play?.validate(in: self)
     }
 }
 

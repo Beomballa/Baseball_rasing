@@ -1,0 +1,208 @@
+import Foundation
+
+struct ManagerMatchProjection: Equatable {
+    let zoneChance: Double
+    let chaseChance: Double
+    let takeChance: Double
+    let contactChance: Double
+    let foulChance: Double
+    let pitchQuality: Double
+    let battedQuality: Double
+    let homeRunChance: Double
+}
+
+@MainActor enum ManagerMatchEngine {
+    static func make(fixture: ManagerWorldFixture, home: ManagerMatchTeam, away: ManagerMatchTeam,
+                     rules: ManagerMatchRules, seed: UInt64) throws -> ManagerMatchGame {
+        try rules.validate()
+        let game = ManagerMatchGame(fixture: fixture, seed: seed, rngState: seed, rules: rules,
+                                   home: home, away: away, inningRuns: ManagerMatchGame.emptyInnings(rules))
+        try game.validate()
+        return game
+    }
+
+    /// One PA is atomic. Limits report failure; they never manufacture an out or a final score.
+    static func advancePlateAppearance(_ game: inout ManagerMatchGame, maximumPitches: Int = 128) throws {
+        try game.validate()
+        if game.complete { return }
+        guard (1...128).contains(maximumPitches),
+              let batter = game.battingTeam.player(game.battingTeam.lineup.battingOrder[game.nextOrder]),
+              let pitcher = game.defendingTeam.player(game.defendingTeam.starterID) else { throw ManagerMatchError.pitchLimit }
+        let workload = game.pitchingStats(for: pitcher.id).pitches
+        let pressure = game.bases.contains { $0 != nil } || game.half >= 16
+        var rng = game.rngState, balls = 0, strikes = 0
+        var pitches: [ManagerMatchPitch] = []
+        var outcome: ManagerMatchOutcome?
+        var projection = project(batter: batter, pitcher: pitcher, pitches: workload, pressure: pressure)
+        for count in 0..<maximumPitches {
+            projection = project(batter: batter, pitcher: pitcher, pitches: workload + count, pressure: pressure)
+            let zone = draw(&rng) < projection.zoneChance
+            let swing = draw(&rng) < (zone ? 1 - projection.takeChance : projection.chaseChance)
+            let pitch: ManagerMatchPitch
+            if !swing { pitch = zone ? .calledStrike : .ball }
+            else if draw(&rng) >= projection.contactChance { pitch = .swingingStrike }
+            else { pitch = draw(&rng) < projection.foulChance ? .foul : .inPlay }
+            pitches.append(pitch)
+            switch pitch {
+            case .ball: balls += 1
+            case .calledStrike, .swingingStrike: strikes += 1
+            case .foul: strikes = min(2, strikes + 1)
+            case .inPlay: break
+            }
+            if balls == 4 { outcome = .walk; break }
+            if strikes == 3 { outcome = .strikeout; break }
+            if pitch == .inPlay { break }
+        }
+        guard balls == 4 || strikes == 3 || pitches.last == .inPlay else { throw ManagerMatchError.pitchLimit }
+        var event: ManagerMatchEvent
+        if let outcome {
+            let walk = ManagerMatchGame.walk(game.bases, batter: batter.id)
+            event = ManagerMatchEvent(number: game.events.count, half: game.half, batterID: batter.id, pitcherID: pitcher.id,
+                pitches: pitches, outcome: outcome, outsBefore: game.outs, outsAdded: outcome == .strikeout ? 1 : 0,
+                basesBefore: game.bases, basesAfter: outcome == .walk ? walk.bases : game.outs == 2 ? [nil, nil, nil] : game.bases,
+                scored: outcome == .walk ? walk.scored : [], retired: outcome == .strikeout ? [batter.id] : [],
+                rbi: outcome == .walk ? walk.scored.count : 0, fielderID: nil, rngBefore: game.rngState, rngAfter: rng)
+        } else {
+            event = try fairBall(in: game, batter: batter, pitcher: pitcher, pitches: pitches, projection: projection, rng: &rng)
+        }
+        if game.outs + event.outsAdded == 3 && event.outcome == .strikeout { event.thirdOut = .strikeout }
+        var next = game
+        try next.record(event)
+        game = next
+    }
+
+    static func finish(_ game: inout ManagerMatchGame, maxPA: Int = 2_000) throws {
+        try game.validate()
+        if game.complete { return }
+        guard maxPA > 0 else { throw ManagerMatchError.plateAppearanceLimit }
+        var next = game
+        for _ in 0..<maxPA {
+            try advancePlateAppearance(&next)
+            if next.complete { game = next; return }
+        }
+        throw ManagerMatchError.plateAppearanceLimit
+    }
+
+    /// manager-match-v1 balance projection, not the player's pitch-type or personal-PA model.
+    /// Velocity/stuff/breaking form quality; control governs zone frequency; stamina forms per-pitch workload.
+    /// Contact/discipline/mental govern swings and fair contact, power the ball/HR; speed/defense/arm go to field rules.
+    static func project(batter: ManagerWorldPlayer, pitcher: ManagerWorldPlayer, pitches: Int, pressure: Bool) -> ManagerMatchProjection {
+        let bat = batter.abilities, arm = pitcher.abilities
+        let ability = MatchAbilityStats(mental: arm.mental, velocity: arm.velocity, control: arm.control,
+                                       stuff: arm.stuff, stamina: arm.stamina, fatigue: pitcher.fatigue)
+        let workload = Double(pitcher.fatigue) + Double(pitches) * ability.pitchCost
+        let execution = ability.execution(currentFatigue: workload, pressure: pressure)
+        let pitchQuality = clamp((0.45 + (arm.velocity - 50) * 0.002 + (arm.stuff - 50) * 0.002
+                                  + (arm.breaking - 50) * 0.0015) * execution, 0.05, 0.95)
+        let composure = pressure ? (bat.mental - 50) * 0.0008 : 0
+        let contact = clamp(0.72 + (bat.contact - 50) * 0.003 - (pitchQuality - 0.45) * 0.25 + composure, 0.35, 0.95)
+        let quality = clamp(0.52 + (bat.contact - 50) * 0.003 + (bat.discipline - 50) * 0.001
+                            + (ability.hitChance(quality: pitchQuality) - 0.27) * 0.7 + composure, 0.05, 0.98)
+        let hr = clamp(ability.homeRunChance(quality: pitchQuality) * (0.08 + bat.power / 170), 0.005, 0.12)
+        return ManagerMatchProjection(zoneChance: clamp(0.56 + (arm.control - 50) * 0.0025, 0.35, 0.75),
+            chaseChance: clamp(0.22 - (bat.discipline - 50) * 0.002, 0.08, 0.38),
+            takeChance: clamp(0.24 + (bat.discipline - 50) * 0.001, 0.12, 0.4), contactChance: contact,
+            foulChance: clamp(0.24 + (pitchQuality - 0.45) * 0.08, 0.14, 0.35), pitchQuality: pitchQuality,
+            battedQuality: quality, homeRunChance: hr)
+    }
+
+    private static func fairBall(in game: ManagerMatchGame, batter: ManagerWorldPlayer, pitcher: ManagerWorldPlayer,
+                                 pitches: [ManagerMatchPitch], projection: ManagerMatchProjection,
+                                 rng: inout UInt64) throws -> ManagerMatchEvent {
+        if draw(&rng) < projection.homeRunChance {
+            let scored = game.bases.reversed().compactMap { $0 } + [batter.id]
+            return ManagerMatchEvent(number: game.events.count, half: game.half, batterID: batter.id, pitcherID: pitcher.id,
+                pitches: pitches, outcome: .homeRun, outsBefore: game.outs, outsAdded: 0, basesBefore: game.bases,
+                basesAfter: [nil, nil, nil], scored: scored, retired: [], rbi: scored.count, fielderID: nil,
+                rngBefore: game.rngState, rngAfter: rng)
+        }
+        func runner(_ id: UUID) throws -> FieldRunnerProfile {
+            guard let player = game.battingTeam.player(id) else { throw ManagerMatchError.invalidRecord }
+            return FieldRunnerProfile(speed: player.abilities.speed, responsiblePitcher: pitcher.id.uuidString, id: id.uuidString)
+        }
+        let before = try game.bases.map { try $0.map { try runner($0) } }
+        let speed = draw(&rng), angle = draw(&rng), direction = draw(&rng)
+        let ball = MatchBattedBall.make(quality: projection.battedQuality, contact: batter.abilities.contact,
+            power: batter.abilities.power, bunt: false, speedDraw: speed, angleDraw: angle, directionDraw: direction)
+        let defenders = try game.defendingTeam.fielders(), hitter = try runner(batter.id)
+        let play = ball.kind.airborne
+            ? DetailedFieldRules.resolveFly(half: game.half, order: game.nextOrder, landing: ball.landing, flight: ball.flight,
+                runners: before, batter: hitter, outs: game.outs, stats: nil, defending: false, ownBatter: false,
+                relayEnabled: true, npc: defenders)
+            : DetailedFieldRules.resolve(half: game.half, order: game.nextOrder, landing: ball.landing, flight: ball.flight,
+                runners: before, batter: hitter, outs: game.outs, stats: nil, defending: false, ownBatter: false,
+                doublePlayEnabled: true, groundBall: true, relayEnabled: true, npc: defenders, continuationEnabled: true)
+        return try compact(play, in: game, batter: batter.id, pitcher: pitcher.id, pitches: pitches,
+                           fielder: UUID(uuidString: defenders[play.fielder].id), rngAfter: rng)
+    }
+
+    static func compact(_ play: MatchDetailedPlay, in game: ManagerMatchGame, batter: UUID, pitcher: UUID,
+                                pitches: [ManagerMatchPitch], fielder: UUID?, rngAfter: UInt64) throws -> ManagerMatchEvent {
+        func id(_ runner: DetailedRunner) throws -> UUID {
+            guard let text = runner.profile.id, let value = UUID(uuidString: text) else { throw ManagerMatchError.invalidRecord }
+            return value
+        }
+        let retired = play.runners.filter(\.out).sorted { ($0.retiredAt ?? $0.arrival) < ($1.retiredAt ?? $1.arrival) }
+        let third = game.outs + play.outsAdded == 3
+        let thirdAt = retired.last.map { $0.retiredAt ?? $0.arrival } ?? .infinity
+        let batterBeforeFirst = play.fly?.caught != true && play.runners.contains { $0.from == 0 && $0.out && $0.destination <= 1 }
+        let cancel = third && (play.secondThrow?.out == true || (play.out && play.force) || batterBeforeFirst)
+        let scored = play.runners.filter { !$0.out && $0.destination == 4 && !cancel && (!third || $0.arrival < thirdAt) }
+            .sorted { $0.arrival == $1.arrival ? ($0.profile.id ?? "") < ($1.profile.id ?? "") : $0.arrival < $1.arrival }
+        guard scored.count == play.runs, retired.count == play.outsAdded else { throw ManagerMatchError.invalidRecord }
+        var actualScored = scored, actualRetired = retired
+        var creditedHitBases = play.hitBases
+        var after = try play.afterRunners.map { profile -> UUID? in
+            guard let profile else { return nil }
+            guard let text = profile.id, let uuid = UUID(uuidString: text) else { throw ManagerMatchError.invalidRecord }
+            return uuid
+        }
+        if !game.half.isMultiple(of: 2), game.half >= 17, game.homeScore + scored.count > game.awayScore {
+            let needed = game.awayScore - game.homeScore + 1
+            actualScored = Array(scored.prefix(needed))
+            let winner = actualScored.last!
+            if creditedHitBases > 0 { creditedHitBases = min(creditedHitBases, max(1, 4 - winner.from)) }
+            let winningAt = winner.arrival
+            actualRetired = retired.filter { ($0.retiredAt ?? $0.arrival) <= winningAt }
+            // The game ends at this home touch. Multiple runners can be between the same two
+            // bags; their last passed bag is not a unique live occupancy to carry forward.
+            after = [nil, nil, nil]
+        }
+        let retiredIDs = try actualRetired.map { try id($0) }, scoredIDs = try actualScored.map { try id($0) }
+        let outcome: ManagerMatchOutcome
+        switch creditedHitBases {
+        case 1: outcome = .single
+        case 2: outcome = .double
+        case 3: outcome = .triple
+        default:
+            if play.fly?.caught == true && !scoredIDs.isEmpty && game.outs < 2 { outcome = .sacrificeFly }
+            else if retiredIDs.contains(batter) { outcome = play.fly?.caught == true ? .flyOut : .groundOut }
+            else { outcome = .fieldersChoice }
+        }
+        var event = ManagerMatchEvent(number: game.events.count, half: game.half, batterID: batter, pitcherID: pitcher,
+            pitches: pitches, outcome: outcome, outsBefore: game.outs, outsAdded: retiredIDs.count,
+            basesBefore: game.bases, basesAfter: after, scored: scoredIDs, retired: retiredIDs,
+            rbi: min(play.rbi, scoredIDs.count), fielderID: fielder, rngBefore: game.rngState, rngAfter: rngAfter)
+        let hitter = play.runners.first { $0.from == 0 }
+        event.batterSafeBase = max(play.hitBases, min(3, hitter.map { $0.out ? max(0, $0.destination - 1) : $0.destination } ?? 0))
+        if game.outs + retiredIDs.count == 3 {
+            let last = actualRetired.last
+            if cancel { event.thirdOut = batterBeforeFirst ? .batterBeforeFirst : .force }
+            else if play.fly?.caught == true, try last.map({ try id($0) }) == batter { event.thirdOut = .batterBeforeFirst }
+            else { event.thirdOut = .tag }
+        }
+        return event
+    }
+
+    private static func clamp(_ value: Double, _ low: Double, _ high: Double) -> Double { min(high, max(low, value)) }
+
+    /// SplitMix64 is deterministic even when the saved seed/state is zero.
+    private static func draw(_ state: inout UInt64) -> Double {
+        state &+= 0x9E3779B97F4A7C15
+        var value = state
+        value = (value ^ (value >> 30)) &* 0xBF58476D1CE4E5B9
+        value = (value ^ (value >> 27)) &* 0x94D049BB133111EB
+        value ^= value >> 31
+        return Double(value >> 11) / 9_007_199_254_740_992
+    }
+}

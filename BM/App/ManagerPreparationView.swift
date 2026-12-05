@@ -86,6 +86,17 @@ import SwiftUI
     private var issues: [String] { ManagerLineupRules.issues(draft.lineup, in: world) }
     private var legalStarter: Bool { draft.starter.map { draft.rotation.contains($0) } ?? false }
     private var dirty: Bool { draft != baseline }
+    private var preparationLocked: Bool {
+        world.nextFixture.map { world.play?.match(fixtureID: $0.id) != nil } ?? false
+    }
+    private var nextStarter: ManagerWorldPlayer? {
+        if let savedID = world.play?.nextStarters[career.teamID] {
+            return roster.first { $0.id == savedID }
+        }
+        guard draft.rotation.compactMap({ $0 }).count == 5, Set(draft.rotation.compactMap { $0 }).count == 5 else { return nil }
+        guard let id = world.nextRotationStarter(in: draft.lineup, teamID: career.teamID) else { return nil }
+        return roster.first { $0.id == id }
+    }
     private var defaultsMatch: Bool { world.preparation?.defaults?.lineup == draft.lineup }
     private var confirmationMatches: Bool {
         world.preparation?.confirmations.contains {
@@ -119,11 +130,11 @@ import SwiftUI
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         fixtureSummary
-                        proposal
-                        battingSection
-                        defenseSection
-                        rotationSection
-                        starterSection
+                        proposal.disabled(preparationLocked)
+                        battingSection.disabled(preparationLocked)
+                        defenseSection.disabled(preparationLocked)
+                        rotationSection.disabled(preparationLocked)
+                        starterSection.disabled(preparationLocked)
                         reserves
                         validation
                     }
@@ -203,6 +214,10 @@ import SwiftUI
             } else { Text("확정할 다음 경기가 없습니다.").managementFont(.body) }
             Text("DH 필수 · 수비 8명과 DH 1명 · 선발진 5명\n편성을 저장해도 날짜나 경기는 진행되지 않습니다.")
                 .managementFont(.helper).fixedSize(horizontal: false, vertical: true)
+            if preparationLocked {
+                Text("이미 시작한 경기입니다. 저장된 출전 편성은 변경할 수 없습니다.")
+                    .managementFont(.body).accessibilityIdentifier("managerLineupLocked")
+            }
         }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(panel)
     }
 
@@ -258,7 +273,7 @@ import SwiftUI
     private var rotationSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             heading("선발진 · 순서가 있는 5명")
-            Text("다른 순번 4명은 불펜으로 넣지 않습니다. 순번 자동 이동과 등판은 아직 실행하지 않습니다.")
+            Text("다른 순번 4명은 불펜으로 넣지 않습니다. 경기 완료 결과가 저장되면 실제 등판한 선발의 다음 선수가 다음 순번 후보가 됩니다.")
                 .managementFont(.helper).fixedSize(horizontal: false, vertical: true)
             ForEach(0..<5, id: \.self) { index in assignment(.rotation(index), selected: draft.rotation[index], subtitle: "투수만 선택") }
         }.padding(12).background(panel)
@@ -269,6 +284,25 @@ import SwiftUI
             heading("이번 경기 선발")
             assignment(.starter, selected: draft.starter, subtitle: "선발진 5명 중 직접 선택")
                 .disabled(draft.rotation.compactMap { $0 }.isEmpty)
+            if let nextStarter {
+                Text("다음 순번 후보 · " + playerName(nextStarter.id)).managementFont(.label).foregroundStyle(gold)
+                    .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("managerLineupNextStarter")
+                    .accessibilityValue(qaValue(nextStarter.id.uuidString))
+                Button("다음 순번 선발 사용") {
+                    if canUseNextStarter(nextStarter.id) { draft.starter = nextStarter.id }
+                }.buttonStyle(ManagementButtonStyle(variant: .secondary))
+                    .disabled(!canUseNextStarter(nextStarter.id)).accessibilityIdentifier("managerLineupUseNextStarter")
+                if !draft.rotation.contains(nextStarter.id) {
+                    Text("저장된 다음 순번 선수가 현재 선발진에 없습니다. 선발진에 추가하거나 이번 경기 선발을 직접 선택해 주세요.")
+                        .managementFont(.helper).fixedSize(horizontal: false, vertical: true)
+                } else if !canUseNextStarter(nextStarter.id) {
+                    Text("선발진 5명을 먼저 편성해 주세요. 이번 경기 선발을 직접 선택할 수도 있습니다.")
+                        .managementFont(.helper).fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text("초안의 선발만 선택합니다. 이번 경기 확정은 별도로 눌러 주세요.")
+                        .managementFont(.helper).fixedSize(horizontal: false, vertical: true)
+                }
+            }
             if draft.starter != nil && !legalStarter {
                 Text("선발진이 바뀌었습니다. 이번 경기 선발을 다시 선택해 주세요.")
                     .managementFont(.label).foregroundStyle(gold).fixedSize(horizontal: false, vertical: true)
@@ -321,12 +355,12 @@ import SwiftUI
 
     private var saveButton: some View {
         Button(defaultsMatch ? "기본 편성 저장됨" : "기본 편성 저장", action: saveDefaults)
-            .buttonStyle(ManagementButtonStyle(variant: .secondary)).disabled(!issues.isEmpty || defaultsMatch)
+            .buttonStyle(ManagementButtonStyle(variant: .secondary)).disabled(!issues.isEmpty || defaultsMatch || preparationLocked)
             .accessibilityIdentifier("managerLineupSaveDefaults")
     }
     private var confirmButton: some View {
         Button(confirmationMatches ? "이번 경기 확정됨" : "이번 경기 확정", action: confirmFixture)
-            .buttonStyle(ManagementButtonStyle()).disabled(!issues.isEmpty || !legalStarter || world.nextFixture == nil || confirmationMatches)
+            .buttonStyle(ManagementButtonStyle()).disabled(!issues.isEmpty || !legalStarter || world.nextFixture == nil || confirmationMatches || preparationLocked)
             .accessibilityIdentifier("managerLineupConfirm")
     }
 
@@ -411,6 +445,11 @@ import SwiftUI
         focused = "managerBatting-\(destination)"
     }
 
+    private func canUseNextStarter(_ id: UUID) -> Bool {
+        let rotation = draft.rotation.compactMap { $0 }
+        return rotation.count == 5 && Set(rotation).count == 5 && rotation.contains(id)
+    }
+
     private func loadDefaults() {
         guard let saved = world.preparation?.defaults else { return }
         var replacement = Draft()
@@ -428,7 +467,7 @@ import SwiftUI
     }
 
     private func saveDefaults() {
-        guard issues.isEmpty, !defaultsMatch else { return }
+        guard issues.isEmpty, !defaultsMatch, !preparationLocked else { return }
         invalidateChangedIntents()
         let command = saveIntent ?? ManagerSaveLineupCommand(id: UUID(), expectedRevision: world.revision,
             expectedGameDate: world.gameDate, lineup: draft.lineup)
@@ -440,7 +479,7 @@ import SwiftUI
     }
 
     private func confirmFixture() {
-        guard issues.isEmpty, legalStarter, !confirmationMatches, let starter = draft.starter, let fixture = world.nextFixture else { return }
+        guard issues.isEmpty, legalStarter, !confirmationMatches, !preparationLocked, let starter = draft.starter, let fixture = world.nextFixture else { return }
         invalidateChangedIntents()
         let command = confirmIntent ?? ManagerConfirmLineupCommand(id: UUID(), expectedRevision: world.revision,
             expectedGameDate: world.gameDate, fixtureID: fixture.id, lineup: draft.lineup, starterID: starter)

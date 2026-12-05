@@ -602,6 +602,21 @@ struct AppEntryVerification: View {
                         managerFailureRemaining = false
                         throw CocoaError(.fileWriteOutOfSpace)
                     }
+                    if managerScenario == "match-write-failure", managerFailureRemaining,
+                       let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                       let play = object["play"] as? [String: Any], let matches = play["matches"] as? [[String: Any]],
+                       matches.contains(where: { ($0["game"] as? [String: Any])?["complete"] as? Bool == true }) {
+                        let old = try Data(contentsOf: url)
+                        let saved = try JSONSerialization.jsonObject(with: old) as? [String: Any]
+                        let savedPlay = saved?["play"] as? [String: Any]
+                        let savedMatches = savedPlay?["matches"] as? [[String: Any]] ?? []
+                        let oldCompleted = savedMatches.filter { ($0["game"] as? [String: Any])?["complete"] as? Bool == true }.count
+                        let newCompleted = matches.filter { ($0["game"] as? [String: Any])?["complete"] as? Bool == true }.count
+                        if newCompleted > oldCompleted {
+                            managerFailureRemaining = false
+                            throw CocoaError(.fileWriteOutOfSpace)
+                        }
+                    }
                     try data.write(to: url, options: .atomic)
                 }).modelContainer(protection?.container ?? container)
                     .environment(\.saveProtection, protection).id(protection?.generation)
@@ -620,11 +635,23 @@ struct AppEntryVerification: View {
             if managerScenario == "failure", !FileManager.default.fileExists(atPath: managerFile.path) {
                 try Data("invalid QA manager profile".utf8).write(to: managerFile, options: .atomic)
             }
-            if ["list", "world-write-failure", "world-corrupt", "world-rest-day", "lineup-write-failure"].contains(managerScenario), !FileManager.default.fileExists(atPath: managerFile.path) {
+            if ["list", "world-write-failure", "world-corrupt", "world-rest-day", "lineup-write-failure", "match-ready", "match-write-failure"].contains(managerScenario), !FileManager.default.fileExists(atPath: managerFile.path) {
                 let managers = ManagerCareerStore(url: managerFile)
                 for teamID in ["pro-stars", "pro-gears"] {
                     var draft = ManagerDraft(); draft.name = "한지훈"; draft.teamID = teamID
                     _ = try managers.create(draft)
+                }
+                if ["match-ready", "match-write-failure"].contains(managerScenario) {
+                    for career in try managers.load() {
+                        let worlds = ManagerWorldStore(profileURL: managerFile)
+                        var world = try worlds.open(for: career)
+                        let lineup = ManagerLineupRules.suggest(in: world)
+                        world = try worlds.saveDefaults(ManagerSaveLineupCommand(id: UUID(), expectedRevision: world.revision,
+                            expectedGameDate: world.gameDate, lineup: lineup), for: career)
+                        guard let fixture = world.nextFixture, let starter = lineup.rotation.first else { throw ManagerWorldError.invalidFile }
+                        _ = try worlds.confirmFixture(ManagerConfirmLineupCommand(id: UUID(), expectedRevision: world.revision,
+                            expectedGameDate: world.gameDate, fixtureID: fixture.id, lineup: lineup, starterID: starter), for: career)
+                    }
                 }
                 if managerScenario == "world-corrupt", let career = try managers.load().first {
                     let worlds = ManagerWorldStore(profileURL: managerFile)

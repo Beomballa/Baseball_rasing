@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// V287 A uses the saved world. Browsing never runs a game, advances a date or commits state.
+/// V287 A separates browsing, match commands and explicit date commands.
 struct ManagerHomeView: View {
     let career: ManagerCareer
     let profileURL: URL
@@ -11,12 +11,21 @@ struct ManagerHomeView: View {
     @State private var page: String?
     @State private var opener: String?
     @State private var showingPreparation = false
+    @State private var gameRoute: GameRoute?
+    @State private var startIntent: ManagerStartMatchCommand?
+    @State private var dateIntent: ManagerAdvanceDateCommand?
+    @State private var startFailure: String?
+    @State private var dateFailure: String?
+    @State private var requestedDateKind: ManagerAdvanceDateKind?
+    @State private var confirmingDate = false
+    @State private var saving = false
     @AccessibilityFocusState private var focused: String?
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private let ink = Color(hex: 0xfff4dc)
     private let gold = Color(hex: 0xffda89)
     private let panel = Color(hex: 0x17334e)
+    private struct GameRoute: Identifiable { let id: UUID }
 
     var body: some View {
         GeometryReader { viewport in
@@ -47,6 +56,7 @@ struct ManagerHomeView: View {
                         focused = new == nil ? opener : "destination"
                     }
             }
+            if let world, failure == nil { dateFooter(world, width: viewport.size.width) }
           }.frame(width: viewport.size.width, height: viewport.size.height)
         }
         .foregroundStyle(ink).tint(gold)
@@ -62,6 +72,21 @@ struct ManagerHomeView: View {
             if let world {
                 ManagerPreparationView(career: career, profileURL: profileURL, initialWorld: world, write: write,
                     onChange: { self.world = $0 }, onClose: { showingPreparation = false })
+            }
+        }
+        .fullScreenCover(item: $gameRoute, onDismiss: reloadWorld) { route in
+            if let world {
+                ManagerGameView(career: career, profileURL: profileURL, initialWorld: world, fixtureID: route.id, write: write,
+                    onChange: { accept($0) }, onClose: { gameRoute = nil })
+            }
+        }
+        .managementAlert("날짜를 진행할까요?", isPresented: $confirmingDate, kind: .confirmation,
+                         identifier: "managerDateAdvanceDialog") {
+            Button("날짜 진행 확정", action: advanceDate).accessibilityIdentifier("managerConfirmDateAdvance")
+            Button("취소", role: .cancel) { }.accessibilityIdentifier("managerDateAdvanceCancel")
+        } message: {
+            if let world, let kind = requestedDateKind, let target = try? world.advanceDateTarget(kind: kind) {
+                Text("\(world.gameDate) → \(target)\n날짜만 진행합니다. 다음 경기는 자동으로 시작하지 않습니다.")
             }
         }
     }
@@ -129,9 +154,27 @@ struct ManagerHomeView: View {
     private func dashboard(_ world: ManagerWorld) -> some View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 14) {
-                Text(world.nextFixture?.date == world.gameDate ? "오늘의 경기" : "다음 경기")
+                if let startFailure {
+                    Text(startFailure).managementFont(.body).fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("managerMatchStartError").accessibilityValue(qaValue(startIntent?.id.uuidString ?? ""))
+                }
+                if let dateFailure {
+                    Text(dateFailure).managementFont(.body).fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("managerDateError").accessibilityValue(qaValue(dateIntent?.id.uuidString ?? ""))
+                    Button("날짜 진행 다시 시도") {
+                        requestedDateKind = dateIntent?.kind
+                        advanceDate()
+                    }.buttonStyle(ManagementButtonStyle())
+                        .disabled(dateIntent == nil || saving).accessibilityIdentifier("managerDateRetry")
+                }
+                if startFailure != nil || dateFailure != nil {
+                    Button("최신 운영 자료 불러오기", action: reloadWorld)
+                        .buttonStyle(ManagementButtonStyle(variant: .secondary)).disabled(saving)
+                        .accessibilityIdentifier("managerPlayReload")
+                }
+                Text(displayFixture(world)?.date == world.gameDate ? "오늘의 경기" : "다음 경기")
                     .managementFont(.sectionTitle).foregroundStyle(gold).accessibilityIdentifier("managerFixtureHeading")
-                if let fixture = world.nextFixture {
+                if let fixture = displayFixture(world) {
                     GeometryReader { area in
                       ZStack {
                         Image("ManagerStadiumA").resizable().interpolation(.none).scaledToFill()
@@ -142,7 +185,7 @@ struct ManagerHomeView: View {
                             team(fixture.awayID, role: "원정")
                         }.padding(12).background(Color.black.opacity(0.68))
                       }.frame(width: area.size.width, height: area.size.height)
-                    }.frame(height: 205)
+                    }.frame(height: typeSize.isAccessibilitySize ? 320 : 205)
                     Text("\(fixture.date) · \(fixture.round)번째 경기")
                         .managementFont(.label).accessibilityIdentifier("managerNextFixture")
                         .accessibilityValue(qaValue(fixture.id.uuidString))
@@ -150,15 +193,39 @@ struct ManagerHomeView: View {
                         Text("우리 팀 선발")
                         Spacer()
                         let confirmation = world.preparation?.confirmations.first { $0.fixtureID == fixture.id }
-                        let starter = confirmation.flatMap { saved in world.players.first { $0.id == saved.starterID } }
+                        let game = world.play?.match(fixtureID: fixture.id)?.game
+                        let actualStarter = game.map { $0.home.teamID == career.teamID ? $0.home.starterID : $0.away.starterID }
+                        let starter = (actualStarter ?? confirmation?.starterID).flatMap { id in world.players.first { $0.id == id } }
                         Text(starter?.name ?? "미확정").accessibilityIdentifier("managerConfirmedStarter")
                             .accessibilityValue(qaValue(starter?.id.uuidString ?? ""))
                     }.managementFont(.label)
                     Button("경기 준비") { show("prepare") }
                         .buttonStyle(ManagementButtonStyle()).accessibilityIdentifier("managerWorldPrepare")
+                        .disabled(world.play?.match(fixtureID: fixture.id) != nil || saving)
                         .accessibilityFocused($focused, equals: "prepare").id("prepare")
+                    if let record = world.play?.match(fixtureID: fixture.id) {
+                        if !record.game.complete {
+                            Text("진행 중인 경기를 완료한 뒤 다음 경기를 준비할 수 있습니다.")
+                                .managementFont(.helper).fixedSize(horizontal: false, vertical: true)
+                        } else if world.nextFixture != nil {
+                            Text("오늘 경기 결과가 저장됐습니다. 날짜를 명시적으로 진행한 뒤 다음 경기를 준비해 주세요.")
+                                .managementFont(.helper).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    matchAction(fixture, world: world)
+                    if let next = nextStarter(in: world) {
+                        Text("다음 순번 후보 · #\(next.number) \(next.name)").managementFont(.label).foregroundStyle(gold)
+                            .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("managerNextStarter")
+                            .accessibilityValue(qaValue(next.id.uuidString))
+                        if world.nextFixture != nil {
+                            Text("다음 경기의 확정 선발과 구분합니다. 경기 준비에서 직접 사용하고 확정해 주세요.")
+                                .managementFont(.helper).fixedSize(horizontal: false, vertical: true)
+                        }
+                    } else {
+                        Text("다음 순번 후보 · 선발진 편성 후 확인").managementFont(.label).accessibilityIdentifier("managerNextStarter")
+                    }
                 } else {
-                    Text("남은 일정이 없습니다. 시즌 기록은 경기 연결 후 집계됩니다.").managementFont(.body)
+                    Text("예정된 다음 경기가 없습니다. 저장된 결과는 시즌에서 확인할 수 있습니다.").managementFont(.body)
                 }
             }.padding(16).background(panel)
             VStack(spacing: 10) {
@@ -221,18 +288,115 @@ struct ManagerHomeView: View {
                         .accessibilityElement(children: .combine).accessibilityIdentifier("managerWorldPlayer-" + player.id.uuidString)
                 }
             } else if key == "season" {
-                Text("2026 시즌 · \(world.controlledFixtures.count)경기 · 순위 집계 전")
+                Text("2026 시즌 · \(world.controlledFixtures.count)경기 · 완료 \(world.controlledFixtures.filter { world.play?.match(fixtureID: $0.id)?.game.complete == true }.count)경기")
                     .managementFont(.label).accessibilityIdentifier("managerSeasonCount")
                 ForEach(world.controlledFixtures) { fixture in
-                    Text(fixture.date + " · " + clubName(fixture.homeID) + "(홈) / " + clubName(fixture.awayID) + "(원정)")
-                        .managementFont(.body).frame(maxWidth: .infinity, alignment: .leading).padding(12).background(panel)
-                        .accessibilityIdentifier("managerWorldFixture-" + fixture.id.uuidString)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(fixture.date + " · " + clubName(fixture.homeID) + "(홈) / " + clubName(fixture.awayID) + "(원정)")
+                            .managementFont(.body).fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("managerWorldFixture-" + fixture.id.uuidString)
+                        if let record = world.play?.match(fixtureID: fixture.id) {
+                            Button(record.game.complete ? "결과 보기 · 원정 \(record.game.awayScore) : 홈 \(record.game.homeScore)" : "진행 중 경기 이어하기") {
+                                gameRoute = GameRoute(id: fixture.id)
+                            }.buttonStyle(ManagementButtonStyle(variant: .secondary))
+                                .accessibilityIdentifier("managerMatchResult-" + fixture.id.uuidString)
+                        } else { Text("미기록").managementFont(.label) }
+                    }.frame(maxWidth: .infinity, alignment: .leading).padding(12).background(panel)
                 }
             } else {
                 Text(key == "training" ? "훈련 계획과 성장 처리는 아직 연결되지 않았습니다." : "영입 후보·계약·예산은 아직 연결되지 않았습니다.")
                     .managementFont(.body)
             }
         }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder private func matchAction(_ fixture: ManagerWorldFixture, world: ManagerWorld) -> some View {
+        if let record = world.play?.match(fixtureID: fixture.id) {
+            Button(record.game.complete ? "경기 결과 보기" : "진행 중 경기 이어하기") { gameRoute = GameRoute(id: fixture.id) }
+                .buttonStyle(ManagementButtonStyle()).accessibilityIdentifier(record.game.complete ? "managerMatchResult" : "managerMatchResume")
+                .accessibilityValue(qaValue(fixture.id.uuidString))
+        } else if fixture.date == world.gameDate {
+            let confirmed = world.preparation?.confirmations.first { $0.fixtureID == fixture.id }
+            Button(startFailure == nil ? "경기 시작" : "같은 경기 시작 다시 시도") { start(fixture, world: world) }
+                .buttonStyle(ManagementButtonStyle()).disabled(confirmed == nil || saving || world.play?.activeMatch != nil)
+                .accessibilityIdentifier("managerMatchStart").accessibilityValue(qaValue(fixture.id.uuidString))
+            if confirmed == nil { Text("오늘의 경기 편성을 확정하면 시작할 수 있습니다.").managementFont(.helper) }
+        } else { Text("미래 경기입니다. 경기일로 날짜를 진행한 뒤 시작할 수 있습니다.").managementFont(.helper) }
+    }
+
+    private func dateFooter(_ world: ManagerWorld, width: CGFloat) -> some View {
+        let day = try? world.advanceDateTarget(kind: .oneDay)
+        let next = try? world.advanceDateTarget(kind: .nextGameDate)
+        return VStack(alignment: .leading, spacing: 8) {
+            if typeSize.isAccessibilitySize || width < 360 {
+                VStack(spacing: 8) { dateButton(.oneDay, target: day); dateButton(.nextGameDate, target: next) }
+            } else { HStack(alignment: .top, spacing: 8) { dateButton(.oneDay, target: day); dateButton(.nextGameDate, target: next) } }
+            Text(day == nil && next == nil ? dateLockReason(world) : "경기는 자동으로 시작하지 않습니다.")
+                .managementFont(.helper).fixedSize(horizontal: false, vertical: true)
+        }.padding(12).frame(width: width).background(Color(hex: 0x2d2018))
+    }
+
+    private func dateButton(_ kind: ManagerAdvanceDateKind, target: String?) -> some View {
+        let title = kind == .oneDay ? "하루 진행" : "다음 경기일"
+        return Button(target.map { title + "\n" + $0 } ?? title) {
+            requestedDateKind = kind; confirmingDate = true
+        }.buttonStyle(ManagementButtonStyle(variant: .secondary)).disabled(target == nil || saving)
+            .accessibilityIdentifier(kind == .oneDay ? "managerAdvanceOneDay" : "managerAdvanceNextGameDate")
+            .accessibilityValue(target ?? "")
+    }
+
+    private func dateLockReason(_ world: ManagerWorld) -> String {
+        do { _ = try world.advanceDateTarget(kind: .oneDay); return "" }
+        catch { return error.localizedDescription }
+    }
+
+    private func displayFixture(_ world: ManagerWorld) -> ManagerWorldFixture? {
+        world.play?.activeMatch?.game.fixture ?? world.controlledFixtures.first { $0.date == world.gameDate } ?? world.nextFixture
+    }
+
+    private func nextStarter(in world: ManagerWorld) -> ManagerWorldPlayer? {
+        if let savedID = world.play?.nextStarters[career.teamID] {
+            return world.roster(career.teamID).first { $0.id == savedID }
+        }
+        let upcoming = world.nextFixture.flatMap { next in world.preparation?.confirmations.first { $0.fixtureID == next.id }?.lineup }
+        let recentGame = displayFixture(world).flatMap { world.play?.match(fixtureID: $0.id)?.game }
+        let recentLineup = recentGame.map { $0.home.teamID == career.teamID ? $0.home.lineup : $0.away.lineup }
+        guard let lineup = upcoming ?? world.preparation?.defaults?.lineup ?? recentLineup,
+              let id = world.nextRotationStarter(in: lineup, teamID: career.teamID) else { return nil }
+        return world.roster(career.teamID).first { $0.id == id }
+    }
+
+    private func start(_ fixture: ManagerWorldFixture, world current: ManagerWorld) {
+        guard !saving, let confirmation = current.preparation?.confirmations.first(where: { $0.fixtureID == fixture.id }) else { return }
+        if let startIntent, startIntent.expectedRevision != current.revision || startIntent.expectedGameDate != current.gameDate || startIntent.fixtureID != fixture.id || startIntent.confirmationID != confirmation.id {
+            self.startIntent = nil
+        }
+        let command = startIntent ?? ManagerStartMatchCommand(id: UUID(), expectedRevision: current.revision,
+            expectedGameDate: current.gameDate, fixtureID: fixture.id, confirmationID: confirmation.id)
+        startIntent = command; saving = true
+        defer { saving = false }
+        do {
+            let saved = try ManagerWorldStore(profileURL: profileURL, write: write).startMatch(command, for: career)
+            accept(saved); gameRoute = GameRoute(id: fixture.id)
+        } catch { startFailure = "경기 시작 저장 실패\n" + error.localizedDescription }
+    }
+
+    private func advanceDate() {
+        guard !saving, let current = world, let kind = requestedDateKind ?? dateIntent?.kind else { return }
+        if let dateIntent, dateIntent.expectedRevision != current.revision || dateIntent.expectedGameDate != current.gameDate || dateIntent.kind != kind {
+            self.dateIntent = nil
+        }
+        let command = dateIntent ?? ManagerAdvanceDateCommand(id: UUID(), expectedRevision: current.revision, expectedGameDate: current.gameDate, kind: kind)
+        dateIntent = command; saving = true
+        defer { saving = false }
+        do {
+            accept(try ManagerWorldStore(profileURL: profileURL, write: write).advanceDate(command, for: career))
+            requestedDateKind = nil
+        } catch { dateFailure = "날짜 진행 실패\n" + error.localizedDescription }
+    }
+
+    private func accept(_ saved: ManagerWorld) {
+        world = saved; failure = nil; startFailure = nil; dateFailure = nil; startIntent = nil; dateIntent = nil
     }
 
     private func show(_ key: String) {
@@ -253,8 +417,7 @@ struct ManagerHomeView: View {
     }
     private func load() {
         do {
-            world = try ManagerWorldStore(profileURL: profileURL, write: write).open(for: career)
-            failure = nil
+            accept(try ManagerWorldStore(profileURL: profileURL, write: write).open(for: career))
         } catch { failure = error.localizedDescription; world = nil }
     }
     private func reloadWorld() {
@@ -262,7 +425,7 @@ struct ManagerHomeView: View {
             guard let stored = try ManagerWorldStore(profileURL: profileURL, write: write).load(for: career) else {
                 throw ManagerWorldError.missingWorld
             }
-            world = stored; failure = nil; focused = "prepare"
+            accept(stored); focused = "prepare"
         } catch { failure = error.localizedDescription; world = nil }
     }
 }
