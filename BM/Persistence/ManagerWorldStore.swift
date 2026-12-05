@@ -1,0 +1,54 @@
+import Foundation
+
+@MainActor final class ManagerWorldStore {
+    typealias Write = (Data, URL) throws -> Void
+    let directory: URL
+    private let write: Write
+
+    init(profileURL: URL, write: @escaping Write = { try $0.write(to: $1, options: .atomic) }) {
+        directory = profileURL.appendingPathExtension("worlds-v1")
+        self.write = write
+    }
+
+    func url(for managerID: UUID) -> URL { directory.appendingPathComponent(managerID.uuidString + ".json") }
+
+    func load(for career: ManagerCareer) throws -> ManagerWorld? {
+        let data: Data
+        do { data = try Data(contentsOf: url(for: career.id)) }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile { return nil }
+        let world: ManagerWorld
+        do {
+            world = try JSONDecoder().decode(ManagerWorld.self, from: data)
+            try world.validate(for: career)
+        } catch { throw ManagerWorldError.invalidFile }
+        return world
+    }
+
+    /// Explicit Continue is the only first-connection command. Opening an existing world never writes.
+    func open(for career: ManagerCareer) throws -> ManagerWorld {
+        if let world = try load(for: career) { return world }
+        let world = try ManagerWorldGeneration.make(for: career)
+        try persist(world, for: career)
+        return world
+    }
+
+    /// Foundation for later commands; current home/menu reads never call commit.
+    func commit(_ world: ManagerWorld, for career: ManagerCareer, expectedRevision: Int) throws {
+        guard let current = try load(for: career) else { throw ManagerWorldError.missingWorld }
+        guard expectedRevision >= 0, expectedRevision < Int.max,
+              current.revision == expectedRevision, world.revision == expectedRevision + 1,
+              current.id == world.id, current.seed == world.seed, current.rules == world.rules,
+              current.generationVersion == world.generationVersion,
+              Set(current.players.map(\.id)) == Set(world.players.map(\.id)),
+              current.fixtures == world.fixtures, world.gameDate >= current.gameDate else { throw ManagerWorldError.conflict }
+        try persist(world, for: career)
+    }
+
+    private func persist(_ world: ManagerWorld, for career: ManagerCareer) throws {
+        try world.validate(for: career)
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+        let data = try encoder.encode(world)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try write(data, url(for: career.id))
+    }
+}

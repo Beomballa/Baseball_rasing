@@ -10,6 +10,7 @@ struct AppEntryView: View {
     var saveCreatedPlayer: CalendarProgression.Save = { try $0.save() }
     var managerStoreURL: URL?
     var managerWrite: ManagerCareerStore.Write = { try $0.write(to: $1, options: .atomic) }
+    var managerWorldWrite: ManagerWorldStore.Write = { try $0.write(to: $1, options: .atomic) }
     @Environment(\.modelContext) private var context
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var showingPlayers = false
@@ -75,7 +76,7 @@ struct AppEntryView: View {
             }
         }
         .fullScreenCover(isPresented: $showingManager, onDismiss: { focused = "manager" }) {
-            ManagerEntryView(storeURL: managerStoreURL, write: managerWrite) { showingManager = false }
+            ManagerEntryView(storeURL: managerStoreURL, write: managerWrite, worldWrite: managerWorldWrite) { showingManager = false }
         }
         .fullScreenCover(item: $opened, onDismiss: {
             reload(); focused = selectedID?.uuidString
@@ -591,6 +592,12 @@ struct AppEntryVerification: View {
                         throw CocoaError(.fileWriteOutOfSpace)
                     }
                     try data.write(to: url, options: .atomic)
+                }, managerWorldWrite: { data, url in
+                    if managerScenario == "world-write-failure", managerFailureRemaining {
+                        managerFailureRemaining = false
+                        throw CocoaError(.fileWriteOutOfSpace)
+                    }
+                    try data.write(to: url, options: .atomic)
                 }).modelContainer(protection?.container ?? container)
                     .environment(\.saveProtection, protection).id(protection?.generation)
             } else if let error { Text(error).accessibilityIdentifier("entryQAError") }
@@ -608,11 +615,22 @@ struct AppEntryVerification: View {
             if managerScenario == "failure", !FileManager.default.fileExists(atPath: managerFile.path) {
                 try Data("invalid QA manager profile".utf8).write(to: managerFile, options: .atomic)
             }
-            if managerScenario == "list", !FileManager.default.fileExists(atPath: managerFile.path) {
+            if ["list", "world-write-failure", "world-corrupt", "world-rest-day"].contains(managerScenario), !FileManager.default.fileExists(atPath: managerFile.path) {
                 let managers = ManagerCareerStore(url: managerFile)
                 for teamID in ["pro-stars", "pro-gears"] {
                     var draft = ManagerDraft(); draft.name = "한지훈"; draft.teamID = teamID
                     _ = try managers.create(draft)
+                }
+                if managerScenario == "world-corrupt", let career = try managers.load().first {
+                    let worlds = ManagerWorldStore(profileURL: managerFile)
+                    try FileManager.default.createDirectory(at: worlds.directory, withIntermediateDirectories: true)
+                    try Data("invalid QA world".utf8).write(to: worlds.url(for: career.id), options: .atomic)
+                }
+                if managerScenario == "world-rest-day", let career = try managers.load().first {
+                    let worlds = ManagerWorldStore(profileURL: managerFile)
+                    var world = try worlds.open(for: career)
+                    world.gameDate = "2026-04-02"; world.revision = 1
+                    try worlds.commit(world, for: career, expectedRevision: 0)
                 }
             }
             managerURL = managerFile

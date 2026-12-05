@@ -593,6 +593,11 @@ ART_HASHES.update({
 })
 
 
+# Approved V287 A background reused without image editing.
+EXACT_PATHS.add("BM/Resources/Assets.xcassets/ManagerStadiumA.imageset/Contents.json")
+ART_HASHES["BM/Resources/Assets.xcassets/ManagerStadiumA.imageset/stadium.png"] = "d020aae6bfa8bfe5ad6b91c1a35c90a3028094ddad787dee0874d055b8fcfb19"
+
+
 def main() -> int:
     names = git("diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z").split(b"\0")
     failures = []

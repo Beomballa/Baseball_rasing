@@ -4,6 +4,7 @@ import SwiftUI
 struct ManagerEntryView: View {
     var storeURL: URL?
     var write: ManagerCareerStore.Write = { try $0.write(to: $1, options: .atomic) }
+    var worldWrite: ManagerWorldStore.Write = { try $0.write(to: $1, options: .atomic) }
     let onExit: () -> Void
     @State private var store: ManagerCareerStore?
     @State private var rows: [ManagerCareer] = []
@@ -11,6 +12,7 @@ struct ManagerEntryView: View {
     @State private var selectedID: UUID?
     @State private var creation: Creation?
     @State private var opened: ManagerCareer?
+    @State private var worldDateErrors = Set<UUID>()
     @Environment(\.dynamicTypeSize) private var typeSize
     @AccessibilityFocusState private var focused: String?
 
@@ -78,7 +80,9 @@ struct ManagerEntryView: View {
             ManagerCreationView(store: request.store) { id in selectedID = id; creation = nil }
         }
         .fullScreenCover(item: $opened, onDismiss: { reload(); focused = selectedID?.uuidString }) { career in
-            ManagerCareerSummary(career: career) { opened = nil }
+            if let store {
+                ManagerHomeView(career: career, profileURL: store.url, write: worldWrite) { opened = nil }
+            }
         }
     }
 
@@ -100,7 +104,7 @@ struct ManagerEntryView: View {
                     }
                     Text("감독").font(ManagementPixelFont.readable(.label)).foregroundStyle(EntryPalette.gold)
                     Text(club?.name ?? career.teamID).font(ManagementPixelFont.readable(.body))
-                    Text("진행일 · " + career.gameDate).font(ManagementPixelFont.readable(.label))
+                    Text(worldDateErrors.contains(career.id) ? "운영일 조회 실패" : "진행일 · " + career.gameDate).font(ManagementPixelFont.readable(.label))
                         .foregroundStyle(EntryPalette.muted)
                 }
                 .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
@@ -110,7 +114,7 @@ struct ManagerEntryView: View {
         .buttonStyle(.plain)
         .background(chosen ? EntryPalette.selected : EntryPalette.panel)
         .overlay(Rectangle().strokeBorder(chosen ? EntryPalette.gold : EntryPalette.border, lineWidth: chosen ? 2 : 1))
-        .accessibilityLabel("\(career.name), 감독, \(club?.name ?? career.teamID), 진행일 \(career.gameDate)")
+        .accessibilityLabel("\(career.name), 감독, \(club?.name ?? career.teamID), " + (worldDateErrors.contains(career.id) ? "운영일 조회 실패" : "진행일 \(career.gameDate)"))
         .accessibilityAddTraits(chosen ? [.isSelected] : [])
         .accessibilityIdentifier("managerCareer-" + career.id.uuidString)
         .accessibilityFocused($focused, equals: career.id.uuidString)
@@ -121,7 +125,16 @@ struct ManagerEntryView: View {
             let current: ManagerCareerStore
             if let store { current = store }
             else { current = try ManagerCareerStore(url: storeURL ?? ManagerCareerStore.defaultURL(), write: write) }
-            rows = try current.load(); store = current; failure = nil
+            let worlds = ManagerWorldStore(profileURL: current.url)
+            worldDateErrors = []
+            rows = try current.load().map { raw in
+                var career = raw
+                do {
+                    if let world = try worlds.load(for: raw) { career.gameDate = world.gameDate }
+                } catch { worldDateErrors.insert(raw.id) }
+                return career
+            }
+            store = current; failure = nil
             if !rows.contains(where: { $0.id == selectedID }) { selectedID = nil }
         } catch { failure = error.localizedDescription; rows = []; selectedID = nil }
     }
@@ -209,27 +222,5 @@ private struct ManagerCreationView: View {
         saving = true; defer { saving = false }
         do { let career = try store.create(draft); onCreated(career.id) }
         catch { failure = error.localizedDescription }
-    }
-}
-
-private struct ManagerCareerSummary: View {
-    let career: ManagerCareer
-    let onReturn: () -> Void
-    var body: some View {
-        ScrollView {
-            VStack(spacing: 24) {
-                Text(career.name + " 감독").managementFont(.screenTitle).accessibilityAddTraits(.isHeader)
-                    .accessibilityIdentifier("managerOpenedName")
-                if let club = ClubIdentity.resolve(teamID: career.teamID) {
-                    Image(club.asset).resizable().interpolation(.none).scaledToFit().frame(height: 140).accessibilityHidden(true)
-                    Text(club.name).managementFont(.sectionTitle).accessibilityIdentifier("managerOpenedClub")
-                }
-                Text("진행일 " + career.gameDate).managementFont(.body).accessibilityIdentifier("managerOpenedDate")
-                Text("감독 커리어를 불러왔습니다. 구단 운영 화면은 이어서 연결할 예정입니다.")
-                    .managementFont(.body).multilineTextAlignment(.center)
-                Button("감독 선택으로", action: onReturn).buttonStyle(ManagementButtonStyle())
-                    .accessibilityIdentifier("managerReturnToRoster").accessibilityValue(career.id.uuidString)
-            }.padding(24).frame(maxWidth: .infinity)
-        }.background(EntryPalette.canvas).foregroundStyle(EntryPalette.ink).tint(EntryPalette.gold).preferredColorScheme(.dark)
     }
 }
