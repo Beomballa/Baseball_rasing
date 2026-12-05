@@ -1,0 +1,382 @@
+import XCTest
+@testable import BM
+
+@MainActor final class ManagerLineupTests: XCTestCase {
+    override func setUpWithError() throws {
+        let args = ProcessInfo.processInfo.arguments
+        guard Bundle.main.bundleIdentifier == "dev.bm.career.performanceqa", args.contains("-app-entry-verification"),
+              let index = args.firstIndex(of: "-entry-session"), args.indices.contains(index + 1),
+              UUID(uuidString: args[index + 1]) != nil, args.contains("empty") else {
+            throw XCTSkip("새 UUID empty QA 호스트가 필요합니다.")
+        }
+        let evidence = XCTAttachment(string: "QA host: dev.bm.career.performanceqa\n-app-entry-verification\n-entry-session " + args[index + 1] + "\n-entry-scenario empty")
+        evidence.name = "isolated-host-arguments"; evidence.lifetime = .keepAlways; add(evidence)
+    }
+
+    private func profile(_ team: String = "pro-stars") -> ManagerCareer {
+        ManagerCareer(id: UUID(), name: "한지훈", teamID: team, leagueID: "domestic-first",
+                      startDate: "2026-04-01", gameDate: "2026-04-01")
+    }
+
+    private func folder() throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("manager-lineup-unit-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    private func save(_ lineup: ManagerLineup, in world: ManagerWorld, id: UUID = UUID()) -> ManagerSaveLineupCommand {
+        ManagerSaveLineupCommand(id: id, expectedRevision: world.revision, expectedGameDate: world.gameDate, lineup: lineup)
+    }
+
+    private func confirm(_ lineup: ManagerLineup, in world: ManagerWorld, id: UUID = UUID()) throws -> ManagerConfirmLineupCommand {
+        ManagerConfirmLineupCommand(id: id, expectedRevision: world.revision, expectedGameDate: world.gameDate,
+            fixtureID: try XCTUnwrap(world.nextFixture).id, lineup: lineup, starterID: try XCTUnwrap(lineup.rotation.first))
+    }
+
+    private func reordered(_ lineup: ManagerLineup) -> ManagerLineup {
+        var copy = lineup
+        copy.battingOrder.swapAt(0, 1)
+        copy.rotation.swapAt(0, 1)
+        return copy
+    }
+
+    private func assertConflict<T>(_ action: @autoclosure () throws -> T, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertThrowsError(try action(), file: file, line: line) { error in
+            guard case ManagerWorldError.conflict = error else {
+                return XCTFail("Expected conflict, got \(error)", file: file, line: line)
+            }
+        }
+    }
+
+    func testExplicitSuggestionUsesRawAbilitiesStableIDsAndNeverWrites() throws {
+        let directory = try folder(); defer { try? FileManager.default.removeItem(at: directory) }
+        let career = profile(); var writes = 0
+        let store = ManagerWorldStore(profileURL: directory.appendingPathComponent("profiles.json"), write: { data, url in
+            writes += 1; try data.write(to: url, options: .atomic)
+        })
+        let world = try store.open(for: career), bytes = try Data(contentsOf: store.url(for: career.id))
+        let rawSuggestion = ManagerLineupRules.suggest(in: world), rawRoster = world.roster(world.controlledClubID)
+        for position in FieldPosition.allCases {
+            let selected = try XCTUnwrap(rawRoster.first { $0.id == rawSuggestion.defense[position.rawValue] })
+            XCTAssertEqual(selected.abilities.defense, rawRoster.filter { $0.role == .batter && $0.position == position.rawValue }
+                .map { $0.abilities.defense }.max())
+        }
+        let dh = try XCTUnwrap(rawRoster.first { rawSuggestion.battingOrder.contains($0.id) && !Set(rawSuggestion.defense.values).contains($0.id) })
+        XCTAssertEqual(dh.abilities.contact, rawRoster.filter { $0.role == .batter && !Set(rawSuggestion.defense.values).contains($0.id) }
+            .map { $0.abilities.contact }.max())
+        let stamina = rawSuggestion.rotation.compactMap { id in rawRoster.first { $0.id == id }?.abilities.stamina }
+        XCTAssertEqual(stamina, Array(rawRoster.filter { $0.role == .pitcher }.map { $0.abilities.stamina }.sorted(by: >).prefix(5)))
+        var tied = world
+        for index in tied.players.indices where tied.players[index].teamID == tied.controlledClubID {
+            tied.players[index].abilities.defense = 50
+            tied.players[index].abilities.contact = 50
+            tied.players[index].abilities.stamina = 50
+        }
+        let lineup = ManagerLineupRules.suggest(in: tied)
+        XCTAssertTrue(ManagerLineupRules.issues(lineup, in: tied).isEmpty)
+        XCTAssertEqual(ManagerLineupRules.suggest(in: tied), lineup)
+        let roster = tied.roster(tied.controlledClubID)
+        for position in FieldPosition.allCases {
+            let expected = roster.filter { $0.role == .batter && $0.position == position.rawValue }
+                .map(\.id).sorted { $0.uuidString < $1.uuidString }.first
+            XCTAssertEqual(lineup.defense[position.rawValue], expected)
+        }
+        let reserve = roster.filter { $0.role == .batter && !Set(lineup.defense.values).contains($0.id) }
+            .map(\.id).sorted { $0.uuidString < $1.uuidString }
+        XCTAssertEqual(Set(lineup.battingOrder).subtracting(lineup.defense.values), Set(reserve.prefix(1)))
+        XCTAssertEqual(lineup.battingOrder, lineup.battingOrder.sorted { $0.uuidString < $1.uuidString })
+        XCTAssertEqual(lineup.rotation, Array(roster.filter { $0.role == .pitcher }.map(\.id)
+            .sorted { $0.uuidString < $1.uuidString }.prefix(5)))
+        XCTAssertEqual(roster.filter { $0.role == .pitcher && !lineup.rotation.contains($0.id) }.count, 7)
+        XCTAssertEqual(roster.filter { $0.role == .batter && !lineup.battingOrder.contains($0.id) }.count, 5)
+        XCTAssertNil(world.preparation); XCTAssertEqual(writes, 1)
+        XCTAssertEqual(try Data(contentsOf: store.url(for: career.id)), bytes)
+    }
+
+    func testLineupRejectsDuplicatesWrongRolesMissingDefenseAndPrimaryPositionConflicts() throws {
+        let world = try ManagerWorldGeneration.make(for: profile()), legal = ManagerLineupRules.suggest(in: world)
+        XCTAssertTrue(ManagerLineupRules.issues(legal, in: world).isEmpty)
+        var bad = legal; bad.battingOrder[1] = bad.battingOrder[0]
+        XCTAssertFalse(ManagerLineupRules.issues(bad, in: world).isEmpty)
+        bad = legal; bad.battingOrder[0] = legal.rotation[0]
+        XCTAssertFalse(ManagerLineupRules.issues(bad, in: world).isEmpty)
+        bad = legal; bad.battingOrder.removeLast()
+        XCTAssertFalse(ManagerLineupRules.issues(bad, in: world).isEmpty)
+        bad = legal; bad.defense.removeValue(forKey: "SS")
+        XCTAssertFalse(ManagerLineupRules.issues(bad, in: world).isEmpty)
+        bad = legal; bad.defense["DH"] = bad.battingOrder[0]
+        XCTAssertFalse(ManagerLineupRules.issues(bad, in: world).isEmpty)
+        bad = legal; bad.defense["SS"] = legal.defense["CF"]
+        XCTAssertFalse(ManagerLineupRules.issues(bad, in: world).isEmpty)
+        bad = legal
+        let reserve = try XCTUnwrap(world.roster(world.controlledClubID).first { $0.role == .batter && !legal.battingOrder.contains($0.id) })
+        bad.defense[reserve.position] = reserve.id
+        XCTAssertFalse(ManagerLineupRules.issues(bad, in: world).isEmpty)
+        bad = legal; bad.rotation[1] = bad.rotation[0]
+        XCTAssertFalse(ManagerLineupRules.issues(bad, in: world).isEmpty)
+        bad = legal; bad.rotation[0] = legal.battingOrder[0]
+        XCTAssertFalse(ManagerLineupRules.issues(bad, in: world).isEmpty)
+        bad = legal; bad.rotation.removeLast()
+        XCTAssertFalse(ManagerLineupRules.issues(bad, in: world).isEmpty)
+    }
+
+    func testOtherClubAndOtherManagerIDsCannotEnterControlledLineup() throws {
+        let world = try ManagerWorldGeneration.make(for: profile()), legal = ManagerLineupRules.suggest(in: world)
+        let foreign = try XCTUnwrap(world.players.first { $0.teamID != world.controlledClubID && $0.role == .batter })
+        var bad = legal; bad.battingOrder[0] = foreign.id
+        XCTAssertFalse(ManagerLineupRules.issues(bad, in: world).isEmpty)
+        let other = try ManagerWorldGeneration.make(for: profile())
+        bad = legal; bad.rotation[0] = try XCTUnwrap(other.roster(other.controlledClubID).first { $0.role == .pitcher }).id
+        XCTAssertFalse(ManagerLineupRules.issues(bad, in: world).isEmpty)
+    }
+
+    func testAbsentPreparationLoadsLegacyBytesWithoutWritesAndMalformedStateIsRejected() throws {
+        let directory = try folder(); defer { try? FileManager.default.removeItem(at: directory) }
+        let career = profile(); var writes = 0
+        let store = ManagerWorldStore(profileURL: directory.appendingPathComponent("profiles.json"), write: { data, url in
+            writes += 1; try data.write(to: url, options: .atomic)
+        })
+        let world = try store.open(for: career), url = store.url(for: career.id)
+        var old = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        old.removeValue(forKey: "preparation")
+        let legacy = try JSONSerialization.data(withJSONObject: old, options: [.sortedKeys])
+        try legacy.write(to: url, options: .atomic)
+        XCTAssertNil(try store.load(for: career)?.preparation); XCTAssertEqual(writes, 1)
+        XCTAssertEqual(try Data(contentsOf: url), legacy)
+        let lineup = ManagerLineupRules.suggest(in: world)
+        var saved = world; saved.revision = 1
+        saved.preparation = ManagerPreparationState(defaults: save(lineup, in: world))
+        try saved.validate(for: career)
+        var invalid = saved; invalid.preparation?.version = 99
+        XCTAssertThrowsError(try invalid.validate(for: career))
+        invalid = world; invalid.preparation = ManagerPreparationState(defaults: save(lineup, in: world))
+        XCTAssertThrowsError(try invalid.validate(for: career))
+        invalid = saved
+        invalid.preparation?.defaults = ManagerSaveLineupCommand(id: UUID(), expectedRevision: -1,
+            expectedGameDate: world.gameDate, lineup: lineup)
+        XCTAssertThrowsError(try invalid.validate(for: career))
+        invalid = saved
+        invalid.preparation?.defaults = ManagerSaveLineupCommand(id: UUID(), expectedRevision: 0,
+            expectedGameDate: "2026-04-07", lineup: lineup)
+        XCTAssertThrowsError(try invalid.validate(for: career))
+        let encoded = try JSONEncoder().encode(saved)
+        var missingVersion = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        var state = try XCTUnwrap(missingVersion["preparation"] as? [String: Any]); state.removeValue(forKey: "version")
+        missingVersion["preparation"] = state
+        let corrupt = try JSONSerialization.data(withJSONObject: missingVersion)
+        try corrupt.write(to: url, options: .atomic)
+        XCTAssertThrowsError(try store.load(for: career))
+        XCTAssertEqual(try Data(contentsOf: url), corrupt)
+    }
+
+    func testDefaultsUseCASAndIdempotencyBeforeRevisionComparison() throws {
+        let directory = try folder(); defer { try? FileManager.default.removeItem(at: directory) }
+        let career = profile(); var writes = 0
+        let store = ManagerWorldStore(profileURL: directory.appendingPathComponent("profiles.json"), write: { data, url in
+            writes += 1; try data.write(to: url, options: .atomic)
+        })
+        let original = try store.open(for: career), lineup = ManagerLineupRules.suggest(in: original)
+        let command = save(lineup, in: original), first = try store.saveDefaults(command, for: career)
+        let bytes = try Data(contentsOf: store.url(for: career.id))
+        XCTAssertEqual(first.revision, 1)
+        XCTAssertEqual(try store.saveDefaults(command, for: career), first); XCTAssertEqual(writes, 2)
+        XCTAssertEqual(try Data(contentsOf: store.url(for: career.id)), bytes)
+        let identical = save(lineup, in: first)
+        XCTAssertNotEqual(identical.id, command.id)
+        XCTAssertEqual(try store.saveDefaults(identical, for: career), first)
+        XCTAssertEqual(try store.load(for: career)?.revision, 1); XCTAssertEqual(writes, 2)
+        XCTAssertEqual(try Data(contentsOf: store.url(for: career.id)), bytes)
+        let changed = ManagerSaveLineupCommand(id: command.id, expectedRevision: command.expectedRevision,
+            expectedGameDate: command.expectedGameDate, lineup: reordered(lineup))
+        assertConflict(try store.saveDefaults(changed, for: career))
+        assertConflict(try store.saveDefaults(save(lineup, in: original), for: career))
+        let wrongDate = ManagerSaveLineupCommand(id: UUID(), expectedRevision: 1, expectedGameDate: "2026-04-07", lineup: lineup)
+        assertConflict(try store.saveDefaults(wrongDate, for: career))
+        let crossType = try confirm(lineup, in: first, id: command.id)
+        assertConflict(try store.confirmFixture(crossType, for: career))
+        XCTAssertEqual(try Data(contentsOf: store.url(for: career.id)), bytes)
+    }
+
+    func testAtomicDefaultWriteFailurePreservesWorldAndRetriesSameDraftOnce() throws {
+        let directory = try folder(); defer { try? FileManager.default.removeItem(at: directory) }
+        let career = profile(), file = directory.appendingPathComponent("profiles.json")
+        let baseline = Data("profile checkpoint".utf8); try baseline.write(to: file)
+        var fail = false
+        let store = ManagerWorldStore(profileURL: file, write: { data, url in
+            if fail { fail = false; throw CocoaError(.fileWriteOutOfSpace) }
+            try data.write(to: url, options: .atomic)
+        })
+        let world = try store.open(for: career), original = try Data(contentsOf: store.url(for: career.id))
+        let command = save(ManagerLineupRules.suggest(in: world), in: world)
+        fail = true
+        XCTAssertThrowsError(try store.saveDefaults(command, for: career))
+        XCTAssertEqual(try Data(contentsOf: store.url(for: career.id)), original)
+        XCTAssertNil(try store.load(for: career)?.preparation)
+        let saved = try store.saveDefaults(command, for: career)
+        XCTAssertEqual(saved.revision, 1); XCTAssertEqual(saved.preparation?.defaults, command)
+        XCTAssertEqual(try store.saveDefaults(command, for: career), saved)
+        let savedBytes = try Data(contentsOf: store.url(for: career.id)), confirmation = try confirm(command.lineup, in: saved)
+        fail = true
+        XCTAssertThrowsError(try store.confirmFixture(confirmation, for: career))
+        XCTAssertEqual(try Data(contentsOf: store.url(for: career.id)), savedBytes)
+        XCTAssertEqual(try store.load(for: career)?.preparation?.confirmations, [])
+        XCTAssertEqual(try store.confirmFixture(confirmation, for: career).preparation?.confirmations, [confirmation])
+        XCTAssertEqual(try Data(contentsOf: file), baseline)
+    }
+
+    func testUncertainCommittedDefaultsAndConfirmationRetryReadWithoutSecondWrite() throws {
+        let directory = try folder(); defer { try? FileManager.default.removeItem(at: directory) }
+        let career = profile(); var failAfterWrite = false; var writes = 0
+        let store = ManagerWorldStore(profileURL: directory.appendingPathComponent("profiles.json"), write: { data, url in
+            writes += 1; try data.write(to: url, options: .atomic)
+            if failAfterWrite { failAfterWrite = false; throw CocoaError(.fileWriteUnknown) }
+        })
+        let world = try store.open(for: career), lineup = ManagerLineupRules.suggest(in: world)
+        let defaults = save(lineup, in: world)
+        failAfterWrite = true
+        XCTAssertThrowsError(try store.saveDefaults(defaults, for: career))
+        let defaultBytes = try Data(contentsOf: store.url(for: career.id))
+        let saved = try store.saveDefaults(defaults, for: career)
+        XCTAssertEqual(writes, 2); XCTAssertEqual(saved.revision, 1)
+        XCTAssertEqual(try Data(contentsOf: store.url(for: career.id)), defaultBytes)
+        let confirmation = try confirm(lineup, in: saved)
+        failAfterWrite = true
+        XCTAssertThrowsError(try store.confirmFixture(confirmation, for: career))
+        let confirmedBytes = try Data(contentsOf: store.url(for: career.id))
+        let confirmed = try store.confirmFixture(confirmation, for: career)
+        XCTAssertEqual(writes, 3); XCTAssertEqual(confirmed.revision, 2)
+        XCTAssertEqual(try Data(contentsOf: store.url(for: career.id)), confirmedBytes)
+    }
+
+    func testConfirmationSnapshotSurvivesDefaultsChangesAndLaterWorldDateReads() throws {
+        let directory = try folder(); defer { try? FileManager.default.removeItem(at: directory) }
+        let career = profile(), store = ManagerWorldStore(profileURL: directory.appendingPathComponent("profiles.json"))
+        let original = try store.open(for: career), lineup = ManagerLineupRules.suggest(in: original)
+        let defaults = try store.saveDefaults(save(lineup, in: original), for: career)
+        let command = try confirm(lineup, in: defaults)
+        let confirmed = try store.confirmFixture(command, for: career)
+        let changed = try store.saveDefaults(save(reordered(lineup), in: confirmed), for: career)
+        XCTAssertEqual(changed.preparation?.confirmations, [command])
+        XCTAssertEqual(changed.preparation?.defaults?.lineup, reordered(lineup))
+        XCTAssertEqual(changed.preparation?.confirmations.first?.lineup, lineup)
+        var later = changed; later.gameDate = "2026-04-07"; later.revision += 1
+        try store.commit(later, for: career, expectedRevision: changed.revision)
+        XCTAssertEqual(try store.load(for: career)?.preparation?.confirmations, [command])
+        XCTAssertEqual(try store.confirmFixture(command, for: career), later)
+    }
+
+    func testSameFixtureReconfirmationReplacesSnapshotAndOldCommandCannotReapply() throws {
+        let directory = try folder(); defer { try? FileManager.default.removeItem(at: directory) }
+        let career = profile(); var writes = 0
+        let store = ManagerWorldStore(profileURL: directory.appendingPathComponent("profiles.json"), write: { data, url in
+            writes += 1; try data.write(to: url, options: .atomic)
+        })
+        let original = try store.open(for: career), lineup = ManagerLineupRules.suggest(in: original)
+        let old = try confirm(lineup, in: original), first = try store.confirmFixture(old, for: career)
+        let replacement = try confirm(reordered(lineup), in: first)
+        let second = try store.confirmFixture(replacement, for: career)
+        XCTAssertEqual(second.preparation?.confirmations, [replacement])
+        XCTAssertEqual(second.revision, 2)
+        let bytes = try Data(contentsOf: store.url(for: career.id))
+        XCTAssertEqual(try store.confirmFixture(replacement, for: career), second)
+        let identical = try confirm(replacement.lineup, in: second)
+        XCTAssertNotEqual(identical.id, replacement.id)
+        XCTAssertEqual(try store.confirmFixture(identical, for: career), second)
+        XCTAssertEqual(try store.load(for: career)?.revision, 2); XCTAssertEqual(writes, 3)
+        XCTAssertEqual(try Data(contentsOf: store.url(for: career.id)), bytes)
+        let staleIdentical = ManagerConfirmLineupCommand(id: UUID(), expectedRevision: first.revision,
+            expectedGameDate: first.gameDate, fixtureID: replacement.fixtureID,
+            lineup: replacement.lineup, starterID: replacement.starterID)
+        assertConflict(try store.confirmFixture(staleIdentical, for: career))
+        assertConflict(try store.confirmFixture(old, for: career))
+        let altered = ManagerConfirmLineupCommand(id: replacement.id, expectedRevision: replacement.expectedRevision,
+            expectedGameDate: replacement.expectedGameDate, fixtureID: replacement.fixtureID,
+            lineup: replacement.lineup, starterID: replacement.lineup.rotation[1])
+        assertConflict(try store.confirmFixture(altered, for: career))
+        XCTAssertEqual(try Data(contentsOf: store.url(for: career.id)), bytes)
+    }
+
+    func testConfirmationRejectsWrongFixtureStarterAndInvalidSavedReceiptsWithoutWriting() throws {
+        let directory = try folder(); defer { try? FileManager.default.removeItem(at: directory) }
+        let career = profile(), store = ManagerWorldStore(profileURL: directory.appendingPathComponent("profiles.json"))
+        let world = try store.open(for: career), lineup = ManagerLineupRules.suggest(in: world)
+        let bytes = try Data(contentsOf: store.url(for: career.id))
+        let wrongFixtures = [UUID(), world.controlledFixtures[1].id,
+                             try XCTUnwrap(world.fixtures.first { !$0.includes(world.controlledClubID) }).id]
+        for fixtureID in wrongFixtures {
+            let command = ManagerConfirmLineupCommand(id: UUID(), expectedRevision: 0, expectedGameDate: world.gameDate,
+                fixtureID: fixtureID, lineup: lineup, starterID: lineup.rotation[0])
+            XCTAssertThrowsError(try store.confirmFixture(command, for: career))
+        }
+        let nonRotation = try XCTUnwrap(world.roster(world.controlledClubID).first { $0.role == .pitcher && !lineup.rotation.contains($0.id) })
+        let invalid = ManagerConfirmLineupCommand(id: UUID(), expectedRevision: 0, expectedGameDate: world.gameDate,
+            fixtureID: try XCTUnwrap(world.nextFixture).id, lineup: lineup, starterID: nonRotation.id)
+        XCTAssertThrowsError(try store.confirmFixture(invalid, for: career))
+        let good = try confirm(lineup, in: world)
+        var saved = world; saved.revision = 1
+        saved.preparation = ManagerPreparationState(defaults: nil, confirmations: [good, good])
+        XCTAssertThrowsError(try saved.validate(for: career))
+        saved.preparation = ManagerPreparationState(defaults: save(lineup, in: world, id: good.id), confirmations: [good])
+        XCTAssertThrowsError(try saved.validate(for: career))
+        saved.preparation = ManagerPreparationState(defaults: nil, confirmations: [invalid])
+        XCTAssertThrowsError(try saved.validate(for: career))
+        XCTAssertEqual(try Data(contentsOf: store.url(for: career.id)), bytes)
+        _ = try store.confirmFixture(good, for: career)
+        let validBytes = try Data(contentsOf: store.url(for: career.id))
+        var file = try XCTUnwrap(JSONSerialization.jsonObject(with: validBytes) as? [String: Any])
+        var preparation = try XCTUnwrap(file["preparation"] as? [String: Any])
+        var confirmations = try XCTUnwrap(preparation["confirmations"] as? [[String: Any]])
+        confirmations[0]["fixtureID"] = world.controlledFixtures[1].id.uuidString
+        preparation["confirmations"] = confirmations; file["preparation"] = preparation
+        let tampered = try JSONSerialization.data(withJSONObject: file, options: [.sortedKeys])
+        try tampered.write(to: store.url(for: career.id), options: .atomic)
+        XCTAssertThrowsError(try store.load(for: career))
+        XCTAssertEqual(try Data(contentsOf: store.url(for: career.id)), tampered)
+    }
+
+    func testMissingAndCorruptWorldsAreNeverRegeneratedByLineupCommands() throws {
+        let directory = try folder(); defer { try? FileManager.default.removeItem(at: directory) }
+        let career = profile(); var writes = 0
+        let store = ManagerWorldStore(profileURL: directory.appendingPathComponent("profiles.json"), write: { data, url in
+            writes += 1; try data.write(to: url, options: .atomic)
+        })
+        let world = try ManagerWorldGeneration.make(for: career), lineup = ManagerLineupRules.suggest(in: world)
+        let defaults = save(lineup, in: world), confirmation = try confirm(lineup, in: world)
+        XCTAssertThrowsError(try store.saveDefaults(defaults, for: career))
+        XCTAssertThrowsError(try store.confirmFixture(confirmation, for: career)); XCTAssertEqual(writes, 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.directory.path))
+        _ = try store.open(for: career)
+        try FileManager.default.removeItem(at: store.url(for: career.id))
+        XCTAssertThrowsError(try store.saveDefaults(defaults, for: career))
+        XCTAssertThrowsError(try store.confirmFixture(confirmation, for: career)); XCTAssertEqual(writes, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.url(for: career.id).path))
+        let corrupt = Data("corrupt lineup world".utf8)
+        try corrupt.write(to: store.url(for: career.id), options: .atomic)
+        XCTAssertThrowsError(try store.saveDefaults(defaults, for: career))
+        XCTAssertThrowsError(try store.confirmFixture(confirmation, for: career))
+        XCTAssertEqual(try Data(contentsOf: store.url(for: career.id)), corrupt); XCTAssertEqual(writes, 1)
+    }
+
+    func testCommandsPreservePlayersFixturesDatesRulesProfileAndOtherManagerBytes() throws {
+        let directory = try folder(); defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("profiles.json"), profiles = ManagerCareerStore(url: file)
+        var draft = ManagerDraft(); draft.name = "한지훈"; draft.teamID = "pro-stars"
+        let career = try profiles.create(draft)
+        draft = ManagerDraft(); draft.name = "한지훈"; draft.teamID = "pro-gears"
+        let other = try profiles.create(draft)
+        let profileBytes = try Data(contentsOf: file), store = ManagerWorldStore(profileURL: file)
+        let original = try store.open(for: career)
+        _ = try store.open(for: other)
+        let otherBytes = try Data(contentsOf: store.url(for: other.id))
+        let lineup = ManagerLineupRules.suggest(in: original)
+        let defaults = try store.saveDefaults(save(lineup, in: original), for: career)
+        let result = try store.confirmFixture(try confirm(lineup, in: defaults), for: career)
+        var restored = result; restored.preparation = original.preparation; restored.revision = original.revision
+        XCTAssertEqual(restored, original)
+        XCTAssertEqual(try Data(contentsOf: file), profileBytes)
+        XCTAssertEqual(try Data(contentsOf: store.url(for: other.id)), otherBytes)
+        XCTAssertEqual(try ManagerWorldStore(profileURL: file).load(for: career), result)
+        let evidence = XCTAttachment(string: "manager=\(career.id)\nworld=\(result.id)\nfixture=\(try XCTUnwrap(result.nextFixture).id)\nrevision=\(result.revision)\ndate=\(result.gameDate)\nbatting=\(lineup.battingOrder.map(\.uuidString).joined(separator: ","))\nrotation=\(lineup.rotation.map(\.uuidString).joined(separator: ","))")
+        evidence.name = "saved-lineup-identities"; evidence.lifetime = .keepAlways; add(evidence)
+    }
+}

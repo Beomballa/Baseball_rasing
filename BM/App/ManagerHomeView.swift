@@ -10,6 +10,7 @@ struct ManagerHomeView: View {
     @State private var failure: String?
     @State private var page: String?
     @State private var opener: String?
+    @State private var showingPreparation = false
     @AccessibilityFocusState private var focused: String?
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -57,6 +58,12 @@ struct ManagerHomeView: View {
         }
         .background(Color(hex: 0x251b16)).preferredColorScheme(.dark)
         .task { load() }
+        .fullScreenCover(isPresented: $showingPreparation, onDismiss: reloadWorld) {
+            if let world {
+                ManagerPreparationView(career: career, profileURL: profileURL, initialWorld: world, write: write,
+                    onChange: { self.world = $0 }, onClose: { showingPreparation = false })
+            }
+        }
     }
 
     private func header(width: CGFloat) -> some View {
@@ -139,7 +146,14 @@ struct ManagerHomeView: View {
                     Text("\(fixture.date) · \(fixture.round)번째 경기")
                         .managementFont(.label).accessibilityIdentifier("managerNextFixture")
                         .accessibilityValue(qaValue(fixture.id.uuidString))
-                    HStack { Text("우리 팀 선발"); Spacer(); Text("미확정") }.managementFont(.label)
+                    HStack {
+                        Text("우리 팀 선발")
+                        Spacer()
+                        let confirmation = world.preparation?.confirmations.first { $0.fixtureID == fixture.id }
+                        let starter = confirmation.flatMap { saved in world.players.first { $0.id == saved.starterID } }
+                        Text(starter?.name ?? "미확정").accessibilityIdentifier("managerConfirmedStarter")
+                            .accessibilityValue(qaValue(starter?.id.uuidString ?? ""))
+                    }.managementFont(.label)
                     Button("경기 준비") { show("prepare") }
                         .buttonStyle(ManagementButtonStyle()).accessibilityIdentifier("managerWorldPrepare")
                         .accessibilityFocused($focused, equals: "prepare").id("prepare")
@@ -214,11 +228,6 @@ struct ManagerHomeView: View {
                         .managementFont(.body).frame(maxWidth: .infinity, alignment: .leading).padding(12).background(panel)
                         .accessibilityIdentifier("managerWorldFixture-" + fixture.id.uuidString)
                 }
-            } else if key == "prepare", let fixture = world.nextFixture {
-                Text(fixture.date + " · " + clubName(fixture.homeID) + "(홈) / " + clubName(fixture.awayID) + "(원정)")
-                    .managementFont(.sectionTitle).accessibilityIdentifier("managerPreparedFixture")
-                    .accessibilityValue(qaValue(fixture.id.uuidString))
-                Text("선발과 출전 편성은 미확정입니다. 편성 확정과 경기 실행은 다음 단계에서 연결합니다.").managementFont(.body)
             } else {
                 Text(key == "training" ? "훈련 계획과 성장 처리는 아직 연결되지 않았습니다." : "영입 후보·계약·예산은 아직 연결되지 않았습니다.")
                     .managementFont(.body)
@@ -226,7 +235,11 @@ struct ManagerHomeView: View {
         }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func show(_ key: String) { opener = key; page = key }
+    private func show(_ key: String) {
+        opener = key
+        if key == "prepare" { showingPreparation = true }
+        else { page = key }
+    }
     private func title(_ key: String) -> String {
         ["prepare": "경기 준비", "roster": "선수단", "training": "훈련", "market": "영입 시장", "season": "시즌"] [key] ?? "감독실"
     }
@@ -242,6 +255,14 @@ struct ManagerHomeView: View {
         do {
             world = try ManagerWorldStore(profileURL: profileURL, write: write).open(for: career)
             failure = nil
+        } catch { failure = error.localizedDescription; world = nil }
+    }
+    private func reloadWorld() {
+        do {
+            guard let stored = try ManagerWorldStore(profileURL: profileURL, write: write).load(for: career) else {
+                throw ManagerWorldError.missingWorld
+            }
+            world = stored; failure = nil; focused = "prepare"
         } catch { failure = error.localizedDescription; world = nil }
     }
 }

@@ -597,6 +597,11 @@ struct AppEntryVerification: View {
                         managerFailureRemaining = false
                         throw CocoaError(.fileWriteOutOfSpace)
                     }
+                    if managerScenario == "lineup-write-failure", managerFailureRemaining,
+                       let object = try JSONSerialization.jsonObject(with: data) as? [String: Any], object["preparation"] != nil {
+                        managerFailureRemaining = false
+                        throw CocoaError(.fileWriteOutOfSpace)
+                    }
                     try data.write(to: url, options: .atomic)
                 }).modelContainer(protection?.container ?? container)
                     .environment(\.saveProtection, protection).id(protection?.generation)
@@ -615,7 +620,7 @@ struct AppEntryVerification: View {
             if managerScenario == "failure", !FileManager.default.fileExists(atPath: managerFile.path) {
                 try Data("invalid QA manager profile".utf8).write(to: managerFile, options: .atomic)
             }
-            if ["list", "world-write-failure", "world-corrupt", "world-rest-day"].contains(managerScenario), !FileManager.default.fileExists(atPath: managerFile.path) {
+            if ["list", "world-write-failure", "world-corrupt", "world-rest-day", "lineup-write-failure"].contains(managerScenario), !FileManager.default.fileExists(atPath: managerFile.path) {
                 let managers = ManagerCareerStore(url: managerFile)
                 for teamID in ["pro-stars", "pro-gears"] {
                     var draft = ManagerDraft(); draft.name = "한지훈"; draft.teamID = teamID

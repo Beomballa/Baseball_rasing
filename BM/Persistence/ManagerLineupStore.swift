@@ -1,0 +1,59 @@
+import Foundation
+
+@MainActor extension ManagerWorldStore {
+    func saveDefaults(_ command: ManagerSaveLineupCommand, for career: ManagerCareer) throws -> ManagerWorld {
+        guard let current = try load(for: career) else { throw ManagerWorldError.missingWorld }
+        let preparation = current.preparation ?? ManagerPreparationState()
+        // A committed response may have been lost. Inspect the full saved command before CAS.
+        if let saved = preparation.defaults, saved.id == command.id {
+            guard saved == command else { throw ManagerWorldError.conflict }
+            return current
+        }
+        guard !preparation.confirmations.contains(where: { $0.id == command.id }) else { throw ManagerWorldError.conflict }
+        try requireCurrent(command.expectedRevision, date: command.expectedGameDate, in: current)
+        let issues = ManagerLineupRules.issues(command.lineup, in: current)
+        guard issues.isEmpty else { throw ManagerLineupError.invalidLineup(issues) }
+        if preparation.defaults?.lineup == command.lineup { return current }
+        var next = current
+        var state = preparation
+        state.defaults = command
+        next.preparation = state
+        next.revision += 1
+        try commit(next, for: career, expectedRevision: command.expectedRevision)
+        return next
+    }
+
+    func confirmFixture(_ command: ManagerConfirmLineupCommand, for career: ManagerCareer) throws -> ManagerWorld {
+        guard let current = try load(for: career) else { throw ManagerWorldError.missingWorld }
+        let preparation = current.preparation ?? ManagerPreparationState()
+        if let saved = preparation.confirmations.first(where: { $0.id == command.id }) {
+            guard saved == command else { throw ManagerWorldError.conflict }
+            return current
+        }
+        guard preparation.defaults?.id != command.id else { throw ManagerWorldError.conflict }
+        try requireCurrent(command.expectedRevision, date: command.expectedGameDate, in: current)
+        let issues = ManagerLineupRules.issues(command.lineup, in: current)
+        guard issues.isEmpty else { throw ManagerLineupError.invalidLineup(issues) }
+        guard command.lineup.rotation.contains(command.starterID) else { throw ManagerLineupError.invalidStarter }
+        guard let fixture = current.nextFixture, fixture.id == command.fixtureID,
+              fixture.includes(current.controlledClubID), fixture.date >= current.gameDate else {
+            throw ManagerLineupError.invalidFixture
+        }
+        if let saved = preparation.confirmations.first(where: { $0.fixtureID == command.fixtureID }),
+           saved.lineup == command.lineup, saved.starterID == command.starterID { return current }
+        var next = current
+        var state = preparation
+        state.confirmations.removeAll { $0.fixtureID == command.fixtureID }
+        state.confirmations.append(command)
+        next.preparation = state
+        next.revision += 1
+        try commit(next, for: career, expectedRevision: command.expectedRevision)
+        return next
+    }
+
+    private func requireCurrent(_ revision: Int, date: String, in world: ManagerWorld) throws {
+        guard revision >= 0, revision < Int.max, revision == world.revision, date == world.gameDate else {
+            throw ManagerWorldError.conflict
+        }
+    }
+}

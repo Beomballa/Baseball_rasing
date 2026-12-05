@@ -1,0 +1,497 @@
+import SwiftUI
+
+/// Editing a draft never changes the world. Only the two explicit commands below write it.
+@MainActor struct ManagerPreparationView: View {
+    let career: ManagerCareer
+    let profileURL: URL
+    let write: ManagerWorldStore.Write
+    let onChange: (ManagerWorld) -> Void
+    let onClose: () -> Void
+    @State private var world: ManagerWorld
+    @State private var draft: Draft
+    @State private var baseline: Draft
+    @State private var picker: CandidateRequest?
+    @State private var saveIntent: ManagerSaveLineupCommand?
+    @State private var confirmIntent: ManagerConfirmLineupCommand?
+    @State private var lastCommandID: UUID?
+    @State private var failure: String?
+    @State private var notice: String?
+    @State private var replacing = false
+    @State private var discarding = false
+    @State private var reloading = false
+    @State private var loadingDefaults = false
+    @AccessibilityFocusState private var focused: String?
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private let ink = Color(hex: 0xfff4dc)
+    private let gold = Color(hex: 0xffda89)
+    private let panel = Color(hex: 0x17334e)
+
+    init(career: ManagerCareer, profileURL: URL, initialWorld: ManagerWorld,
+         write: @escaping ManagerWorldStore.Write = { try $0.write(to: $1, options: .atomic) },
+         onChange: @escaping (ManagerWorld) -> Void, onClose: @escaping () -> Void) {
+        self.career = career; self.profileURL = profileURL; self.write = write
+        self.onChange = onChange; self.onClose = onClose
+        let initial = Draft(world: initialWorld)
+        _world = State(initialValue: initialWorld)
+        _draft = State(initialValue: initial)
+        _baseline = State(initialValue: initial)
+    }
+
+    private struct Draft: Equatable {
+        var batting: [UUID?] = Array(repeating: nil, count: 9)
+        var defense: [String: UUID] = [:]
+        var rotation: [UUID?] = Array(repeating: nil, count: 5)
+        var starter: UUID?
+
+        init() { }
+        init(world: ManagerWorld) {
+            let confirmed = world.preparation?.confirmations.first { $0.fixtureID == world.nextFixture?.id }
+            if let lineup = confirmed?.lineup ?? world.preparation?.defaults?.lineup { apply(lineup) }
+            starter = confirmed?.starterID
+        }
+        mutating func apply(_ lineup: ManagerLineup) {
+            batting = (0..<9).map { lineup.battingOrder.indices.contains($0) ? lineup.battingOrder[$0] : nil }
+            defense = lineup.defense
+            rotation = (0..<5).map { lineup.rotation.indices.contains($0) ? lineup.rotation[$0] : nil }
+        }
+        var lineup: ManagerLineup {
+            ManagerLineup(battingOrder: batting.compactMap { $0 }, defense: defense,
+                          rotation: rotation.compactMap { $0 })
+        }
+        var hasAssignments: Bool { batting.contains { $0 != nil } || !defense.isEmpty || rotation.contains { $0 != nil } }
+    }
+
+    private enum CandidateRequest: Identifiable {
+        case batting(Int), defense(FieldPosition), rotation(Int), starter
+        var id: String {
+            switch self {
+            case .batting(let index): "managerBatting-\(index)"
+            case .defense(let position): "managerDefense-" + position.rawValue
+            case .rotation(let index): "managerRotation-\(index)"
+            case .starter: "managerLineupStarter"
+            }
+        }
+        var title: String {
+            switch self {
+            case .batting(let index): "\(index + 1)번 타자 선택"
+            case .defense(let position): position.label + " 선택"
+            case .rotation(let index): "선발진 \(index + 1)순번 선택"
+            case .starter: "이번 경기 선발 선택"
+            }
+        }
+    }
+
+    private var roster: [ManagerWorldPlayer] { world.roster(world.controlledClubID) }
+    private var issues: [String] { ManagerLineupRules.issues(draft.lineup, in: world) }
+    private var legalStarter: Bool { draft.starter.map { draft.rotation.contains($0) } ?? false }
+    private var dirty: Bool { draft != baseline }
+    private var defaultsMatch: Bool { world.preparation?.defaults?.lineup == draft.lineup }
+    private var confirmationMatches: Bool {
+        world.preparation?.confirmations.contains {
+            $0.fixtureID == world.nextFixture?.id && $0.lineup == draft.lineup && $0.starterID == draft.starter
+        } ?? false
+    }
+    private var sourceLabel: String {
+        if confirmationMatches { return "현재 경기 확정본" }
+        if defaultsMatch && draft.starter == nil { return "저장 기본 편성" }
+        return draft.hasAssignments || draft.starter != nil ? "수정 초안" : "빈 초안"
+    }
+    private var designatedHitter: UUID? {
+        let order = draft.batting.compactMap { $0 }, battingIDs = Set(order)
+        let fielders = Set(draft.defense.values)
+        guard order.count == 9, battingIDs.count == 9,
+              battingIDs.isSubset(of: Set(roster.filter { $0.role == .batter }.map(\.id))),
+              draft.defense.count == 8, fielders.count == 8,
+              Set(draft.defense.keys) == Set(FieldPosition.allCases.map(\.rawValue)),
+              fielders.isSubset(of: battingIDs),
+              FieldPosition.allCases.allSatisfy({ position in
+                  guard let id = draft.defense[position.rawValue], let candidate = player(id) else { return false }
+                  return candidate.role == .batter && candidate.position == position.rawValue
+              }) else { return nil }
+        return order.first { !fielders.contains($0) }
+    }
+
+    var body: some View {
+        GeometryReader { viewport in
+            VStack(spacing: 0) {
+                header(width: viewport.size.width)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        fixtureSummary
+                        proposal
+                        battingSection
+                        defenseSection
+                        rotationSection
+                        starterSection
+                        reserves
+                        validation
+                    }
+                    .padding(viewport.size.width < 350 ? 12 : 16)
+                    .frame(width: viewport.size.width, alignment: .leading)
+                }
+                .frame(width: viewport.size.width)
+                .accessibilityIdentifier("managerPreparationScroll")
+                footer(width: viewport.size.width)
+            }
+            .frame(width: viewport.size.width, height: viewport.size.height)
+        }
+        .foregroundStyle(ink).tint(gold).preferredColorScheme(.dark)
+        .background {
+            GeometryReader { viewport in
+                Image("EntryLocker").resizable().interpolation(.none).scaledToFill()
+                    .frame(width: viewport.size.width, height: viewport.size.height).clipped()
+            }.ignoresSafeArea()
+        }
+        .background(Color(hex: 0x251b16))
+        .onChange(of: draft) { _, _ in invalidateChangedIntents(); failure = nil; notice = nil }
+        .sheet(item: $picker) { request in candidateSheet(request) }
+        .managementAlert("현재 초안을 제안으로 바꿀까요?", isPresented: $replacing, kind: .confirmation,
+                         identifier: "managerLineupReplaceDialog") {
+            Button("제안으로 바꾸기", action: applySuggestion).accessibilityIdentifier("managerLineupReplace")
+            Button("계속 편집", role: .cancel) { }.accessibilityIdentifier("managerLineupKeepEditing")
+        } message: { Text("지금 편집한 초안만 바뀝니다. 저장된 기본 편성과 경기 확정은 바뀌지 않습니다.") }
+        .managementAlert("저장하지 않은 초안을 닫을까요?", isPresented: $discarding, kind: .confirmation,
+                         identifier: "managerLineupDiscardDialog") {
+            Button("초안 버리기", role: .destructive, action: onClose).accessibilityIdentifier("managerLineupDiscard")
+            Button("계속 편집", role: .cancel) { }.accessibilityIdentifier("managerLineupKeepEditing")
+        } message: { Text("마지막으로 저장하거나 확정한 편성은 그대로 남습니다.") }
+        .managementAlert("최신 저장 편성을 불러올까요?", isPresented: $reloading, kind: .confirmation,
+                         identifier: "managerLineupReloadDialog") {
+            Button("최신 자료 불러오기", action: reload).accessibilityIdentifier("managerLineupConfirmReload")
+            Button("계속 편집", role: .cancel) { }.accessibilityIdentifier("managerLineupKeepEditing")
+        } message: { Text("현재 초안 대신 이 경기의 확정 편성 또는 저장된 기본 편성을 불러옵니다.") }
+        .managementAlert("현재 초안을 기본 편성으로 바꿀까요?", isPresented: $loadingDefaults, kind: .confirmation,
+                         identifier: "managerLineupLoadDefaultsDialog") {
+            Button("기본 편성 불러오기", action: loadDefaults).accessibilityIdentifier("managerLineupConfirmLoadDefaults")
+            Button("계속 편집", role: .cancel) { }.accessibilityIdentifier("managerLineupKeepEditing")
+        } message: { Text("초안만 저장된 기본 편성으로 바꿉니다. 이번 경기 확정본은 새로 확정하기 전까지 그대로 남습니다.") }
+    }
+
+    private func header(width: CGFloat) -> some View {
+        Group {
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 8) { EntryBrand(width: min(150, width * 0.45), proportion: 1); closeButton }
+            } else {
+                HStack(spacing: 12) { EntryBrand(width: min(150, width * 0.42), proportion: 1); Spacer(minLength: 0); closeButton }
+            }
+        }.padding(12).frame(width: width).background(Color(hex: 0x2d2018))
+    }
+
+    private var closeButton: some View {
+        Button("감독실") { if dirty { discarding = true } else { onClose() } }
+            .buttonStyle(ManagementButtonStyle(variant: .secondary))
+            .accessibilityIdentifier("managerWorldReturn")
+    }
+
+    private var fixtureSummary: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("경기 준비").managementFont(.screenTitle).accessibilityAddTraits(.isHeader)
+            Text("진행일 \(world.gameDate)").managementFont(.label)
+                .accessibilityIdentifier("managerPreparationIdentity")
+                .accessibilityValue(qaValue(world.id.uuidString + "/" + String(world.revision)))
+            Text("초안 기준 · " + sourceLabel).managementFont(.label).foregroundStyle(gold)
+                .accessibilityIdentifier("managerLineupSource")
+            if let fixture = world.nextFixture {
+                Text(fixture.date + " · " + clubName(fixture.homeID) + "(홈) / " + clubName(fixture.awayID) + "(원정)")
+                    .managementFont(.sectionTitle).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("managerPreparedFixture").accessibilityValue(qaValue(fixture.id.uuidString))
+                if let confirmed = world.preparation?.confirmations.first(where: { $0.fixtureID == fixture.id }) {
+                    Text("확정 선발 · " + playerName(confirmed.starterID)).managementFont(.label).foregroundStyle(gold)
+                        .accessibilityIdentifier("managerLineupConfirmed").accessibilityValue(qaValue(confirmed.starterID.uuidString))
+                } else { Text("이번 경기 편성 미확정").managementFont(.label).accessibilityIdentifier("managerLineupUnconfirmed") }
+            } else { Text("확정할 다음 경기가 없습니다.").managementFont(.body) }
+            Text("DH 필수 · 수비 8명과 DH 1명 · 선발진 5명\n편성을 저장해도 날짜나 경기는 진행되지 않습니다.")
+                .managementFont(.helper).fixedSize(horizontal: false, vertical: true)
+        }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(panel)
+    }
+
+    private var proposal: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button("편성 제안") { if dirty && draft.hasAssignments { replacing = true } else { applySuggestion() } }
+                .buttonStyle(ManagementButtonStyle(variant: .secondary)).accessibilityIdentifier("managerLineupSuggest")
+            Text("요청할 때만 주 포지션과 수비 능력으로 수비를, 정확도로 타순을, 지구력으로 선발진을 제안합니다. 최적 편성은 아니며 선발 선택과 저장은 직접 해 주세요.")
+                .managementFont(.helper).fixedSize(horizontal: false, vertical: true)
+            if world.preparation?.defaults != nil {
+                Button("기본 편성 불러오기") { if dirty { loadingDefaults = true } else { loadDefaults() } }
+                    .buttonStyle(ManagementButtonStyle(variant: .secondary))
+                    .disabled(defaultsMatch && draft.starter == nil).accessibilityIdentifier("managerLineupLoadDefaults")
+                Text("불러오기는 초안만 바꿉니다. 이미 확정한 경기 편성은 유지합니다.")
+                    .managementFont(.helper).fixedSize(horizontal: false, vertical: true)
+            }
+        }.padding(12).background(panel)
+    }
+
+    private var battingSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            heading("타순 · 야수 9명")
+            ForEach(0..<9, id: \.self) { index in
+                VStack(spacing: 8) {
+                    assignment(.batting(index), selected: draft.batting[index], subtitle: "야수만 선택")
+                    HStack(spacing: 8) {
+                        Button("위로") { moveBatter(at: index, by: -1) }
+                            .buttonStyle(ManagementButtonStyle(variant: .secondary, compact: true)).disabled(index == 0)
+                            .accessibilityLabel("\(index + 1)번 타자 한 칸 위로").accessibilityIdentifier("managerBattingUp-\(index)")
+                        Button("아래로") { moveBatter(at: index, by: 1) }
+                            .buttonStyle(ManagementButtonStyle(variant: .secondary, compact: true)).disabled(index == 8)
+                            .accessibilityLabel("\(index + 1)번 타자 한 칸 아래로").accessibilityIdentifier("managerBattingDown-\(index)")
+                    }
+                }
+            }
+            Text("DH · " + (designatedHitter.map(playerName) ?? "미정 · 타순과 수비 편성 후 확인"))
+                .managementFont(.label).foregroundStyle(gold).fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("managerLineupDH").accessibilityValue(qaValue(designatedHitter?.uuidString ?? ""))
+        }.padding(12).background(panel)
+    }
+
+    private var defenseSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            heading("수비 · 주 포지션 8자리")
+            Text("각 선수의 주 포지션만 사용할 수 있습니다. 수비 선수는 타순에도 포함해 주세요.")
+                .managementFont(.helper).fixedSize(horizontal: false, vertical: true)
+            ForEach(FieldPosition.allCases) { position in
+                assignment(.defense(position), selected: draft.defense[position.rawValue], subtitle: "주 포지션 " + position.label)
+            }
+        }.padding(12).background(panel)
+    }
+
+    private var rotationSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            heading("선발진 · 순서가 있는 5명")
+            Text("다른 순번 4명은 불펜으로 넣지 않습니다. 순번 자동 이동과 등판은 아직 실행하지 않습니다.")
+                .managementFont(.helper).fixedSize(horizontal: false, vertical: true)
+            ForEach(0..<5, id: \.self) { index in assignment(.rotation(index), selected: draft.rotation[index], subtitle: "투수만 선택") }
+        }.padding(12).background(panel)
+    }
+
+    private var starterSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            heading("이번 경기 선발")
+            assignment(.starter, selected: draft.starter, subtitle: "선발진 5명 중 직접 선택")
+                .disabled(draft.rotation.compactMap { $0 }.isEmpty)
+            if draft.starter != nil && !legalStarter {
+                Text("선발진이 바뀌었습니다. 이번 경기 선발을 다시 선택해 주세요.")
+                    .managementFont(.label).foregroundStyle(gold).fixedSize(horizontal: false, vertical: true)
+            }
+        }.padding(12).background(panel)
+    }
+
+    private var reserves: some View {
+        let batting = Set(draft.batting.compactMap { $0 }), rotation = Set(draft.rotation.compactMap { $0 })
+        let bench = roster.filter { $0.role == .batter && !batting.contains($0.id) }
+        let bullpen = roster.filter { $0.role == .pitcher && !rotation.contains($0.id) }
+        return VStack(alignment: .leading, spacing: 10) {
+            heading("벤치와 불펜")
+            Text("벤치 \(bench.count)명 · 불펜 \(bullpen.count)명").managementFont(.label)
+                .accessibilityIdentifier("managerLineupReserves")
+            Text("벤치 · " + bench.map { playerName($0.id) }.joined(separator: ", ")).managementFont(.body)
+                .accessibilityIdentifier("managerLineupBench")
+            Text("불펜 · " + bullpen.map { playerName($0.id) }.joined(separator: ", ")).managementFont(.body)
+                .accessibilityIdentifier("managerLineupBullpen")
+        }.fixedSize(horizontal: false, vertical: true).padding(12).frame(maxWidth: .infinity, alignment: .leading).background(panel)
+    }
+
+    private var validation: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if issues.isEmpty {
+                Text("편성 조건 충족").managementFont(.label).foregroundStyle(gold)
+            } else {
+                heading("편성 확인")
+                ForEach(Array(issues.enumerated()), id: \.offset) { _, issue in Text(issue).managementFont(.body) }
+            }
+            Button("최신 저장 자료 불러오기") { if dirty { reloading = true } else { reload() } }
+                .buttonStyle(ManagementButtonStyle(variant: .secondary)).accessibilityIdentifier("managerLineupReload")
+        }.fixedSize(horizontal: false, vertical: true).padding(12).background(panel)
+    }
+
+    private func footer(width: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let failure {
+                Text(failure).managementFont(.label).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("managerLineupError").accessibilityValue(qaValue(lastCommandID?.uuidString ?? ""))
+            } else if let notice {
+                Text(notice).managementFont(.label).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("managerLineupStatus").accessibilityValue(qaValue(lastCommandID?.uuidString ?? ""))
+            }
+            if typeSize.isAccessibilitySize || width < 360 {
+                VStack(spacing: 8) { saveButton; confirmButton }
+            } else { HStack(alignment: .top, spacing: 8) { saveButton; confirmButton } }
+        }.padding(12).frame(width: width).background(Color(hex: 0x2d2018))
+    }
+
+    private var saveButton: some View {
+        Button(defaultsMatch ? "기본 편성 저장됨" : "기본 편성 저장", action: saveDefaults)
+            .buttonStyle(ManagementButtonStyle(variant: .secondary)).disabled(!issues.isEmpty || defaultsMatch)
+            .accessibilityIdentifier("managerLineupSaveDefaults")
+    }
+    private var confirmButton: some View {
+        Button(confirmationMatches ? "이번 경기 확정됨" : "이번 경기 확정", action: confirmFixture)
+            .buttonStyle(ManagementButtonStyle()).disabled(!issues.isEmpty || !legalStarter || world.nextFixture == nil || confirmationMatches)
+            .accessibilityIdentifier("managerLineupConfirm")
+    }
+
+    private func heading(_ title: String) -> some View {
+        Text(title).managementFont(.sectionTitle).foregroundStyle(gold).accessibilityAddTraits(.isHeader)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func assignment(_ request: CandidateRequest, selected: UUID?, subtitle: String) -> some View {
+        Button { picker = request } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(request.title.replacingOccurrences(of: " 선택", with: "")).managementFont(.label).foregroundStyle(gold)
+                Text(selected.map(playerName) ?? "미지정 · 선택하기").managementFont(.sectionTitle)
+                Text(selected.flatMap(player).map(playerDetail) ?? subtitle).managementFont(.helper)
+            }.fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).padding(12).contentShape(Rectangle())
+        }.buttonStyle(.plain).background(panel)
+            .overlay(Rectangle().strokeBorder(Color(hex: 0xbd9362), lineWidth: 1))
+            .accessibilityIdentifier(request.id).accessibilityValue(qaValue(selected?.uuidString ?? ""))
+            .accessibilityFocused($focused, equals: request.id)
+    }
+
+    private func candidateSheet(_ request: CandidateRequest) -> some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(request.title).managementFont(.screenTitle).accessibilityAddTraits(.isHeader)
+                    Text(request.id.hasPrefix("managerDefense-") ? "현재 구단에서 이 주 포지션을 가진 야수입니다. 타순 포함 여부는 편성 확인에서 안내합니다." : "현재 구단의 실제 명단입니다. 다른 자리는 자동으로 바꾸지 않습니다.")
+                        .managementFont(.helper).fixedSize(horizontal: false, vertical: true)
+                    ForEach(candidates(request)) { candidate in
+                        Button { assign(candidate.id, to: request); picker = nil; focused = request.id } label: {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("#\(candidate.number) \(candidate.name)").managementFont(.sectionTitle)
+                                Text(playerDetail(candidate)).managementFont(.label)
+                                Text(rawAbilities(candidate)).managementFont(.helper)
+                                Text(currentAssignment(candidate)).managementFont(.helper)
+                            }.fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).padding(12).contentShape(Rectangle())
+                        }.buttonStyle(.plain).background(panel)
+                            .accessibilityIdentifier("managerLineupCandidate-" + candidate.id.uuidString)
+                    }
+                    if candidates(request).isEmpty { Text("선택할 수 있는 선수가 없습니다.").managementFont(.body) }
+                }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
+            }.accessibilityIdentifier("managerLineupCandidateScroll").background(Color(hex: 0x0c2933))
+                .toolbar { ToolbarItem(placement: .cancellationAction) {
+                    Button("닫기") { picker = nil; focused = request.id }.accessibilityIdentifier("managerLineupCloseCandidates")
+                } }
+        }.foregroundStyle(ink).tint(gold).preferredColorScheme(.dark)
+    }
+
+    private func candidates(_ request: CandidateRequest) -> [ManagerWorldPlayer] {
+        switch request {
+        case .batting: roster.filter { $0.role == .batter }
+        case .defense(let position): roster.filter { $0.role == .batter && $0.position == position.rawValue }
+        case .rotation: roster.filter { $0.role == .pitcher }
+        case .starter:
+            draft.rotation.compactMap { $0 }.reduce(into: [ManagerWorldPlayer]()) { result, id in
+                if !result.contains(where: { $0.id == id }), let candidate = player(id) { result.append(candidate) }
+            }
+        }
+    }
+
+    private func assign(_ id: UUID, to request: CandidateRequest) {
+        switch request {
+        case .batting(let index): draft.batting[index] = id
+        case .defense(let position): draft.defense[position.rawValue] = id
+        case .rotation(let index): draft.rotation[index] = id
+        case .starter: draft.starter = id
+        }
+    }
+
+    private func applySuggestion() {
+        draft.apply(ManagerLineupRules.suggest(in: world))
+        // A proposal never picks today's starter, including when replacing an edited draft.
+        draft.starter = nil
+    }
+
+    private func moveBatter(at index: Int, by offset: Int) {
+        let destination = index + offset
+        guard draft.batting.indices.contains(index), draft.batting.indices.contains(destination) else { return }
+        draft.batting.swapAt(index, destination)
+        focused = "managerBatting-\(destination)"
+    }
+
+    private func loadDefaults() {
+        guard let saved = world.preparation?.defaults else { return }
+        var replacement = Draft()
+        replacement.apply(saved.lineup)
+        draft = replacement
+    }
+
+    private func invalidateChangedIntents() {
+        if let saveIntent, saveIntent.lineup != draft.lineup || saveIntent.expectedRevision != world.revision || saveIntent.expectedGameDate != world.gameDate {
+            self.saveIntent = nil
+        }
+        if let confirmIntent, confirmIntent.lineup != draft.lineup || confirmIntent.starterID != draft.starter || confirmIntent.fixtureID != world.nextFixture?.id || confirmIntent.expectedRevision != world.revision || confirmIntent.expectedGameDate != world.gameDate {
+            self.confirmIntent = nil
+        }
+    }
+
+    private func saveDefaults() {
+        guard issues.isEmpty, !defaultsMatch else { return }
+        invalidateChangedIntents()
+        let command = saveIntent ?? ManagerSaveLineupCommand(id: UUID(), expectedRevision: world.revision,
+            expectedGameDate: world.gameDate, lineup: draft.lineup)
+        saveIntent = command; lastCommandID = command.id
+        do {
+            let saved = try ManagerWorldStore(profileURL: profileURL, write: write).saveDefaults(command, for: career)
+            accept(saved, savingDefaults: true, notice: "기본 편성을 저장했습니다. 이번 경기 선발과 확정은 별도로 선택해 주세요.")
+        } catch { failure = "기본 편성 저장 실패\n" + error.localizedDescription; notice = nil }
+    }
+
+    private func confirmFixture() {
+        guard issues.isEmpty, legalStarter, !confirmationMatches, let starter = draft.starter, let fixture = world.nextFixture else { return }
+        invalidateChangedIntents()
+        let command = confirmIntent ?? ManagerConfirmLineupCommand(id: UUID(), expectedRevision: world.revision,
+            expectedGameDate: world.gameDate, fixtureID: fixture.id, lineup: draft.lineup, starterID: starter)
+        confirmIntent = command; lastCommandID = command.id
+        do {
+            let saved = try ManagerWorldStore(profileURL: profileURL, write: write).confirmFixture(command, for: career)
+            accept(saved, savingDefaults: false, notice: "이번 경기 편성을 확정했습니다. 경기는 진행하지 않았습니다.")
+        } catch { failure = "경기 편성 확정 실패\n" + error.localizedDescription; notice = nil }
+    }
+
+    private func accept(_ saved: ManagerWorld, savingDefaults: Bool, notice: String) {
+        world = saved; baseline = draft; failure = nil; self.notice = notice
+        if savingDefaults {
+            // Saving defaults does not persist a locally chosen fixture starter.
+            baseline.starter = saved.preparation?.confirmations.first { $0.fixtureID == saved.nextFixture?.id }?.starterID
+        }
+        invalidateChangedIntents(); onChange(saved)
+    }
+
+    private func reload() {
+        do {
+            guard let saved = try ManagerWorldStore(profileURL: profileURL, write: write).load(for: career) else { throw ManagerWorldError.missingWorld }
+            world = saved; draft = Draft(world: saved); baseline = draft
+            saveIntent = nil; confirmIntent = nil; lastCommandID = nil; failure = nil; notice = nil
+            onChange(saved)
+        } catch { failure = error.localizedDescription; notice = nil }
+    }
+
+    private func player(_ id: UUID) -> ManagerWorldPlayer? { roster.first { $0.id == id } }
+    private func playerName(_ id: UUID) -> String { player(id).map { "#\($0.number) \($0.name)" } ?? "명단에서 확인할 수 없는 선수" }
+    private func playerDetail(_ player: ManagerWorldPlayer) -> String {
+        player.role == .pitcher ? "투수" : "타자 · " + (FieldPosition(rawValue: player.position)?.label ?? player.position)
+    }
+    private func rawAbilities(_ player: ManagerWorldPlayer) -> String {
+        if player.role == .pitcher {
+            return "지구력 \(number(player.abilities.stamina)) · 제구 \(number(player.abilities.control)) · 구위 \(number(player.abilities.stuff))"
+        }
+        return "수비 \(number(player.abilities.defense)) · 정확도 \(number(player.abilities.contact)) · 장타 \(number(player.abilities.power))"
+    }
+    private func currentAssignment(_ player: ManagerWorldPlayer) -> String {
+        let slots = player.role == .batter ? draft.batting : draft.rotation
+        let positions = slots.indices.filter { slots[$0] == player.id }.map { "\($0 + 1)" + (player.role == .batter ? "번" : "순번") }
+        return (player.role == .batter ? "현재 타순 · " : "현재 선발진 · ") + (positions.isEmpty ? "미지정" : positions.joined(separator: ", "))
+    }
+    private func number(_ value: Double) -> String { String(format: "%.1f", value) }
+    private func clubName(_ id: String) -> String { ClubIdentity.resolve(teamID: id)?.name ?? id }
+    private func qaValue(_ value: String) -> String {
+        #if DEBUG
+        if Bundle.main.bundleIdentifier == "dev.bm.career.performanceqa",
+           ProcessInfo.processInfo.arguments.contains("-app-entry-verification") { return value }
+        #endif
+        return ""
+    }
+}

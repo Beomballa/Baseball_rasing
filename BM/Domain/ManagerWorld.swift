@@ -73,6 +73,7 @@ struct ManagerWorld: Codable, Equatable, Identifiable {
     var clubs: [ManagerWorldClub]
     var players: [ManagerWorldPlayer]
     var fixtures: [ManagerWorldFixture]
+    var preparation: ManagerPreparationState? = nil
 
     func roster(_ teamID: String) -> [ManagerWorldPlayer] { players.filter { $0.teamID == teamID } }
     var controlledFixtures: [ManagerWorldFixture] { fixtures.filter { $0.includes(controlledClubID) } }
@@ -126,6 +127,7 @@ struct ManagerWorld: Codable, Equatable, Identifiable {
                 try require(abs(pair.filter { $0.homeID == team }.count - pair.filter { $0.awayID == team }.count) <= 1)
             }
         }
+        try preparation?.validate(in: self)
     }
 }
 
@@ -136,7 +138,7 @@ enum ManagerWorldError: LocalizedError {
         case .invalidFile: "감독 운영 자료를 확인할 수 없습니다. 기존 자료를 보존했습니다."
         case .unsupportedProfileDate: "이미 진행한 감독에게 운영 자료가 없습니다. 과거 경기나 날짜를 새로 만들 수 없습니다."
         case .conflict: "운영 자료가 변경됐습니다. 다시 불러온 뒤 진행해 주세요."
-        case .missingWorld: "감독 운영 자료가 없습니다. 감독 선택에서 다시 열어 주세요."
+        case .missingWorld: "연결된 감독 운영 자료가 없습니다. 새 세계를 만들지 않았으며 자료 복구가 필요합니다."
         }
     }
 }

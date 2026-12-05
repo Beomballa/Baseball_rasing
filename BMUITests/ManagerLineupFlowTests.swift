@@ -1,0 +1,384 @@
+import XCTest
+
+final class ManagerLineupFlowTests: XCTestCase {
+    @MainActor private func launch(_ scenario: String = "list", session: UUID, large: Bool = false) -> XCUIApplication {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-app-entry-verification", "-entry-session", session.uuidString, "-entry-scenario", "list",
+            "-entry-manager-scenario", scenario, "-bm-music-enabled", "NO", "-bm-sound-enabled", "NO",
+            "-bm-haptics-enabled", "NO", "-bm-umpire-voice-enabled", "NO"]
+        if large { app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] }
+        app.launch()
+        return app
+    }
+
+    @MainActor private func tap(_ target: XCUIElement, in app: XCUIApplication, content: Bool = false) {
+        XCTAssertTrue(target.waitForExistence(timeout: 10))
+        if content { reveal(target, in: app) }
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true AND hittable == true"), object: target)
+        if XCTWaiter.wait(for: [ready], timeout: 5) != .completed {
+            navigationFailure(target, scroll: nil, trace: "tap: enabled=\(target.isEnabled), hittable=\(target.isHittable)", in: app)
+        }
+        XCTAssertTrue(target.isEnabled)
+        XCTAssertTrue(target.isHittable)
+        target.tap()
+    }
+
+    @MainActor private func reveal(_ target: XCUIElement, in app: XCUIApplication) {
+        let scrolls = app.scrollViews.allElementsBoundByIndex
+        let containing = scrolls.filter {
+            $0.descendants(matching: .any).matching(NSPredicate(format: "identifier == %@", target.identifier)).firstMatch.exists
+        }.min { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }
+        let known = ["managerLineupCandidateScroll", "managerPreparationScroll", "managerWorldScroll"]
+            .map { app.scrollViews[$0] }.first { $0.exists }
+        guard let scroll = containing ?? known ?? scrolls.first else {
+            navigationFailure(target, scroll: nil, trace: "No containing or fallback scroll", in: app)
+            XCTFail("목표가 속한 스크롤을 찾지 못했습니다."); return
+        }
+        func viewport() -> CGRect { scroll.frame.intersection(app.frame).insetBy(dx: 4, dy: 4) }
+        func visible(_ frame: CGRect, within area: CGRect) -> Bool {
+            if frame.height <= area.height {
+                return frame.minY >= area.minY && frame.maxY <= area.maxY
+            }
+            // A large-text row can be taller than the viewport. Reveal its center and a real hit area.
+            let exposed = frame.intersection(area)
+            return exposed.width >= 44 && exposed.height >= 44 && frame.midY >= area.minY + 22 && frame.midY <= area.maxY - 22
+        }
+        let initialArea = viewport()
+        guard initialArea.width > 44, initialArea.height > 44 else {
+            navigationFailure(target, scroll: scroll, trace: "Invalid viewport \(initialArea)", in: app)
+            XCTFail("유효한 스크롤 영역이 없습니다."); return
+        }
+        let step = min(220, initialArea.height * 0.4)
+        let limit = min(100, max(12, Int(ceil(abs(target.frame.midY - initialArea.midY) / step)) + 12))
+        var trace: [String] = [], unmoved = 0
+        for index in 0..<limit {
+            let area = viewport(), before = target.frame
+            if visible(before, within: area) { break }
+            let distance = max(-min(220, area.height * 0.4), min(min(220, area.height * 0.4), area.midY - before.midY))
+            let origin = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
+            let start = origin.withOffset(CGVector(dx: area.midX - scroll.frame.minX, dy: area.midY - scroll.frame.minY))
+            let end = start.withOffset(CGVector(dx: 0, dy: distance))
+            start.press(forDuration: 0.08, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.15)
+            let after = target.frame
+            trace.append("\(index): viewport=\(area) target=\(before) drag=\(distance) after=\(after)")
+            unmoved = abs(after.minY - before.minY) < 0.5 ? unmoved + 1 : 0
+            if unmoved >= 2 { break }
+        }
+        let area = viewport(), frame = target.frame
+        if !visible(frame, within: area) || !target.isHittable {
+            navigationFailure(target, scroll: scroll, trace: trace.joined(separator: "\n"), in: app)
+        }
+        if frame.height <= area.height {
+            XCTAssertGreaterThanOrEqual(frame.minY, area.minY - 1)
+            XCTAssertLessThanOrEqual(frame.maxY, area.maxY + 1)
+        } else {
+            let exposed = frame.intersection(area)
+            XCTAssertGreaterThanOrEqual(exposed.width, 44)
+            XCTAssertGreaterThanOrEqual(exposed.height, 44)
+            XCTAssertGreaterThanOrEqual(frame.midY, area.minY + 22)
+            XCTAssertLessThanOrEqual(frame.midY, area.maxY - 22)
+        }
+        XCTAssertTrue(target.isHittable)
+    }
+
+    @MainActor private func navigationFailure(_ target: XCUIElement, scroll: XCUIElement?, trace: String, in app: XCUIApplication) {
+        evidence("target=\(target.identifier) frame=\(target.frame) enabled=\(target.isEnabled) hittable=\(target.isHittable)\nscroll=\(scroll?.identifier ?? "none") frame=\(String(describing: scroll?.frame))\napp=\(app.frame)\n\(trace)\n\(app.debugDescription)",
+                 "manager-lineup-navigation-failure")
+        shot(app, "manager-lineup-navigation-failure")
+    }
+
+    @MainActor private func firstManager(_ app: XCUIApplication) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'managerCareer-'" )).firstMatch
+    }
+
+    @MainActor @discardableResult private func openWorld(_ app: XCUIApplication, managerID: String? = nil) -> String {
+        tap(app.buttons["entryManagerMode"], in: app)
+        let row = managerID.map { app.buttons[$0] } ?? firstManager(app)
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        let id = row.identifier
+        tap(row, in: app, content: true)
+        tap(app.buttons["managerContinue"], in: app, content: true)
+        XCTAssertTrue(app.staticTexts["managerWorldSummary"].waitForExistence(timeout: 10))
+        XCTAssertEqual(app.buttons["managerReturnToRoster"].value as? String, String(id.dropFirst("managerCareer-".count)))
+        return id
+    }
+
+    @MainActor private func openPreparation(_ app: XCUIApplication) {
+        tap(app.buttons["managerWorldPrepare"], in: app, content: true)
+        XCTAssertTrue(app.staticTexts["managerPreparedFixture"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["managerLineupSaveDefaults"].exists)
+    }
+
+    @MainActor private func qaValue(_ element: XCUIElement) -> String { element.value as? String ?? "" }
+
+    @MainActor private func revision(_ app: XCUIApplication) -> Int {
+        let value = qaValue(app.staticTexts["managerPreparationIdentity"])
+        let result = value.split(separator: "/").last.flatMap { Int($0) }
+        XCTAssertNotNil(result)
+        return result ?? -1
+    }
+
+    @MainActor private func lineup(_ app: XCUIApplication) -> [String: String] {
+        let slots = (0..<9).map { "managerBatting-\($0)" }
+            + ["C", "1B", "2B", "3B", "SS", "LF", "CF", "RF"].map { "managerDefense-" + $0 }
+            + (0..<5).map { "managerRotation-\($0)" }
+        return Dictionary(uniqueKeysWithValues: slots.map { ($0, qaValue(app.buttons[$0])) })
+    }
+
+    @MainActor private func choose(_ slot: String, playerID: String, in app: XCUIApplication) {
+        tap(app.buttons[slot], in: app, content: true)
+        let candidate = app.buttons["managerLineupCandidate-" + playerID]
+        XCTAssertTrue(candidate.waitForExistence(timeout: 5))
+        XCTAssertTrue(candidate.label.contains("#"))
+        XCTAssertTrue(candidate.label.contains("현재 타순") || candidate.label.contains("현재 선발진"))
+        tap(candidate, in: app, content: true)
+        XCTAssertEqual(qaValue(app.buttons[slot]), playerID)
+    }
+
+    @MainActor private func suggest(_ app: XCUIApplication, replacing: Bool = false) {
+        tap(app.buttons["managerLineupSuggest"], in: app, content: true)
+        if replacing { tap(app.buttons["managerLineupReplace"], in: app) }
+        XCTAssertTrue(app.buttons["managerLineupSaveDefaults"].isEnabled)
+        XCTAssertEqual(qaValue(app.buttons["managerLineupStarter"]), "")
+    }
+
+    @MainActor private func shot(_ app: XCUIApplication, _ name: String) {
+        let evidence = XCTAttachment(screenshot: app.screenshot())
+        evidence.name = name; evidence.lifetime = .keepAlways; add(evidence)
+    }
+
+    private func evidence(_ text: String, _ name: String) {
+        let attachment = XCTAttachment(string: text)
+        attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
+    }
+
+    @MainActor func testRequestedProposalManualAssignmentsExplicitSaveConfirmAndDiskIdentities() {
+        let session = UUID(), app = launch(session: session)
+        defer { app.terminate() }
+        let managerID = openWorld(app)
+        let initialWorld = qaValue(app.staticTexts["managerWorldSummary"])
+        let date = app.staticTexts["managerOpenedDate"].label
+        let fixture = qaValue(app.staticTexts["managerNextFixture"])
+        XCTAssertFalse(fixture.isEmpty)
+        openPreparation(app)
+        XCTAssertEqual(qaValue(app.staticTexts["managerPreparedFixture"]), fixture)
+        XCTAssertTrue(lineup(app).values.allSatisfy(\.isEmpty))
+        XCTAssertFalse(app.buttons["managerLineupSaveDefaults"].isEnabled)
+        XCTAssertFalse(app.buttons["managerLineupConfirm"].isEnabled)
+        let initialRevision = revision(app)
+        XCTAssertTrue(app.staticTexts["managerLineupSource"].label.contains("빈 초안"))
+        tap(app.buttons["managerBatting-0"], in: app, content: true)
+        let single = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'managerLineupCandidate-'" )).firstMatch
+        XCTAssertTrue(single.waitForExistence(timeout: 5))
+        let singleID = String(single.identifier.dropFirst("managerLineupCandidate-".count))
+        tap(single, in: app, content: true)
+        XCTAssertEqual(qaValue(app.buttons["managerBatting-0"]), singleID)
+        XCTAssertTrue(app.staticTexts["managerLineupDH"].label.contains("미정"))
+        XCTAssertEqual(qaValue(app.staticTexts["managerLineupDH"]), "")
+        XCTAssertTrue(app.staticTexts["managerLineupSource"].label.contains("수정 초안"))
+        XCTAssertFalse(app.buttons["managerLineupSaveDefaults"].isEnabled)
+        suggest(app, replacing: true)
+        XCTAssertEqual(revision(app), initialRevision)
+        XCTAssertEqual(qaValue(app.staticTexts["managerPreparationIdentity"]), initialWorld)
+        XCTAssertFalse(app.staticTexts["managerLineupConfirmed"].exists)
+        let proposal = lineup(app)
+        let dhID = qaValue(app.staticTexts["managerLineupDH"])
+        XCTAssertNotNil(UUID(uuidString: dhID))
+        XCTAssertEqual(Set((0..<9).compactMap { proposal["managerBatting-\($0)"] }).count, 9)
+        XCTAssertEqual(app.staticTexts["managerLineupReserves"].label, "벤치 5명 · 불펜 7명")
+        XCTAssertTrue(app.staticTexts["managerLineupBench"].label.contains("#"))
+        XCTAssertTrue(app.staticTexts["managerLineupBullpen"].label.contains("#"))
+        tap(app.buttons["managerBattingDown-0"], in: app, content: true)
+        let reordered = lineup(app)
+        XCTAssertEqual(reordered["managerBatting-0"], proposal["managerBatting-1"])
+        XCTAssertEqual(reordered["managerBatting-1"], proposal["managerBatting-0"])
+        XCTAssertEqual(reordered.filter { $0.key.hasPrefix("managerDefense-") }, proposal.filter { $0.key.hasPrefix("managerDefense-") })
+        XCTAssertEqual(qaValue(app.staticTexts["managerLineupDH"]), dhID)
+        XCTAssertTrue(app.buttons["managerLineupSaveDefaults"].isEnabled)
+        tap(app.buttons["managerBattingUp-1"], in: app, content: true)
+        XCTAssertEqual(lineup(app), proposal)
+
+        // A manual duplicate remains visible. Choosing it must not silently move another player.
+        let secondBatter = proposal["managerBatting-1"]!
+        tap(app.buttons["managerBatting-0"], in: app, content: true)
+        let assignedCandidate = app.buttons["managerLineupCandidate-" + secondBatter]
+        XCTAssertTrue(assignedCandidate.waitForExistence(timeout: 5))
+        XCTAssertTrue(assignedCandidate.label.contains("현재 타순")); XCTAssertTrue(assignedCandidate.label.contains("2번"))
+        XCTAssertTrue(assignedCandidate.label.contains("#"))
+        tap(assignedCandidate, in: app, content: true)
+        XCTAssertEqual(qaValue(app.buttons["managerBatting-0"]), secondBatter)
+        XCTAssertEqual(qaValue(app.buttons["managerBatting-1"]), secondBatter)
+        XCTAssertFalse(app.buttons["managerLineupSaveDefaults"].isEnabled)
+        XCTAssertEqual(revision(app), initialRevision)
+        suggest(app, replacing: true)
+
+        let beforeRotation = lineup(app)
+        let rotationIDs = Set((0..<5).compactMap { beforeRotation["managerRotation-\($0)"] })
+        tap(app.buttons["managerRotation-0"], in: app, content: true)
+        let candidates = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'managerLineupCandidate-'"))
+        let replacement = candidates.allElementsBoundByIndex.first {
+            !rotationIDs.contains(String($0.identifier.dropFirst("managerLineupCandidate-".count)))
+        }
+        XCTAssertNotNil(replacement)
+        let starterID = String((replacement?.identifier ?? "").dropFirst("managerLineupCandidate-".count))
+        XCTAssertNotNil(UUID(uuidString: starterID))
+        if let replacement { tap(replacement, in: app, content: true) }
+        XCTAssertEqual(qaValue(app.buttons["managerRotation-0"]), starterID)
+        for index in 1..<5 { XCTAssertEqual(qaValue(app.buttons["managerRotation-\(index)"]), beforeRotation["managerRotation-\(index)"]) }
+        choose("managerLineupStarter", playerID: starterID, in: app)
+        let finalLineup = lineup(app)
+        XCTAssertTrue(app.buttons["managerLineupConfirm"].isEnabled)
+        shot(app, "manager-lineup-explicit-starter-draft")
+        tap(app.buttons["managerLineupSaveDefaults"], in: app)
+        XCTAssertTrue(app.staticTexts["managerLineupStatus"].waitForExistence(timeout: 5))
+        XCTAssertEqual(revision(app), initialRevision + 1)
+        XCTAssertFalse(app.buttons["managerLineupSaveDefaults"].isEnabled)
+        XCTAssertFalse(app.staticTexts["managerLineupConfirmed"].exists)
+        tap(app.buttons["managerLineupConfirm"], in: app)
+        XCTAssertTrue(app.staticTexts["managerLineupConfirmed"].waitForExistence(timeout: 5))
+        XCTAssertEqual(revision(app), initialRevision + 2)
+        XCTAssertFalse(app.buttons["managerLineupConfirm"].isEnabled)
+        XCTAssertEqual(qaValue(app.staticTexts["managerLineupConfirmed"]), starterID)
+        XCTAssertTrue(app.staticTexts["managerLineupSource"].label.contains("현재 경기 확정본"))
+
+        // A different default is independent of this fixture's already-confirmed snapshot.
+        tap(app.buttons["managerBattingDown-0"], in: app, content: true)
+        let differentDefaults = lineup(app)
+        XCTAssertNotEqual(differentDefaults, finalLineup)
+        tap(app.buttons["managerLineupSaveDefaults"], in: app)
+        XCTAssertEqual(revision(app), initialRevision + 3)
+        XCTAssertEqual(qaValue(app.staticTexts["managerLineupConfirmed"]), starterID)
+        tap(app.buttons["managerLineupReload"], in: app, content: true)
+        XCTAssertEqual(lineup(app), finalLineup)
+        XCTAssertTrue(app.staticTexts["managerLineupSource"].label.contains("현재 경기 확정본"))
+        tap(app.buttons["managerLineupLoadDefaults"], in: app, content: true)
+        XCTAssertEqual(lineup(app), differentDefaults)
+        XCTAssertEqual(qaValue(app.buttons["managerLineupStarter"]), "")
+        XCTAssertTrue(app.staticTexts["managerLineupSource"].label.contains("저장 기본 편성"))
+        XCTAssertEqual(qaValue(app.staticTexts["managerLineupConfirmed"]), starterID)
+        XCTAssertFalse(app.buttons["managerLineupConfirm"].isEnabled)
+        tap(app.buttons["managerBattingDown-0"], in: app, content: true)
+        let edited = lineup(app)
+        tap(app.buttons["managerLineupLoadDefaults"], in: app, content: true)
+        tap(app.buttons["managerLineupKeepEditing"], in: app)
+        XCTAssertEqual(lineup(app), edited)
+        tap(app.buttons["managerLineupLoadDefaults"], in: app, content: true)
+        tap(app.buttons["managerLineupConfirmLoadDefaults"], in: app)
+        XCTAssertEqual(lineup(app), differentDefaults)
+        XCTAssertEqual(revision(app), initialRevision + 3)
+        let savedIdentity = qaValue(app.staticTexts["managerPreparationIdentity"])
+        tap(app.buttons["managerWorldReturn"], in: app)
+        tap(app.buttons["managerLineupDiscard"], in: app)
+        XCTAssertEqual(qaValue(app.staticTexts["managerWorldSummary"]), savedIdentity)
+        XCTAssertEqual(qaValue(app.staticTexts["managerConfirmedStarter"]), starterID)
+        XCTAssertEqual(app.staticTexts["managerOpenedDate"].label, date)
+        XCTAssertEqual(qaValue(app.staticTexts["managerNextFixture"]), fixture)
+        shot(app, "manager-home-actual-confirmed-starter")
+
+        app.terminate(); app.launch()
+        XCTAssertEqual(openWorld(app, managerID: managerID), managerID)
+        XCTAssertEqual(qaValue(app.staticTexts["managerWorldSummary"]), savedIdentity)
+        XCTAssertEqual(qaValue(app.staticTexts["managerConfirmedStarter"]), starterID)
+        XCTAssertEqual(app.staticTexts["managerOpenedDate"].label, date)
+        openPreparation(app)
+        XCTAssertEqual(qaValue(app.staticTexts["managerPreparedFixture"]), fixture)
+        XCTAssertEqual(lineup(app), finalLineup)
+        XCTAssertEqual(qaValue(app.buttons["managerLineupStarter"]), starterID)
+        XCTAssertTrue(app.staticTexts["managerLineupSource"].label.contains("현재 경기 확정본"))
+        evidence("session=\(session)\nmanager=\(managerID)\nworld=\(savedIdentity)\nfixture=\(fixture)\nstarter=\(starterID)\ndate=\(date)\nconfirmedLineup=\(finalLineup.sorted { $0.key < $1.key })\ndefaultLineup=\(differentDefaults.sorted { $0.key < $1.key })",
+                 "manager-lineup-disk-identities")
+    }
+
+    @MainActor func testFailedSaveKeepsIntentDraftRetryAndExplicitDiscard() {
+        let session = UUID(), app = launch("lineup-write-failure", session: session)
+        defer { app.terminate() }
+        openWorld(app); openPreparation(app)
+        let initialRevision = revision(app)
+        suggest(app)
+        let before = lineup(app), starter = before["managerRotation-0"]!
+        choose("managerLineupStarter", playerID: starter, in: app)
+        tap(app.buttons["managerLineupSaveDefaults"], in: app)
+        let error = app.staticTexts["managerLineupError"]
+        XCTAssertTrue(error.waitForExistence(timeout: 5))
+        let failedIntent = qaValue(error)
+        XCTAssertNotNil(UUID(uuidString: failedIntent))
+        XCTAssertEqual(revision(app), initialRevision)
+        XCTAssertEqual(lineup(app), before)
+        XCTAssertEqual(qaValue(app.buttons["managerLineupStarter"]), starter)
+        shot(app, "manager-lineup-write-failure-kept-draft")
+        tap(app.buttons["managerWorldReturn"], in: app)
+        tap(app.buttons["managerLineupKeepEditing"], in: app)
+        XCTAssertEqual(qaValue(error), failedIntent)
+        XCTAssertEqual(lineup(app), before)
+        tap(app.buttons["managerLineupSaveDefaults"], in: app)
+        XCTAssertTrue(app.staticTexts["managerLineupStatus"].waitForExistence(timeout: 5))
+        XCTAssertEqual(qaValue(app.staticTexts["managerLineupStatus"]), failedIntent)
+        XCTAssertEqual(revision(app), initialRevision + 1)
+        XCTAssertFalse(app.buttons["managerLineupSaveDefaults"].isEnabled)
+        XCTAssertFalse(app.staticTexts["managerLineupConfirmed"].exists)
+
+        choose("managerBatting-0", playerID: before["managerBatting-1"]!, in: app)
+        XCTAssertFalse(app.buttons["managerLineupSaveDefaults"].isEnabled)
+        tap(app.buttons["managerWorldReturn"], in: app)
+        tap(app.buttons["managerLineupDiscard"], in: app)
+        XCTAssertTrue(app.staticTexts["managerWorldSummary"].waitForExistence(timeout: 5))
+        XCTAssertEqual(qaValue(app.staticTexts["managerWorldSummary"]).split(separator: "/").last.map(String.init), String(initialRevision + 1))
+        openPreparation(app)
+        XCTAssertEqual(lineup(app), before)
+        XCTAssertEqual(qaValue(app.buttons["managerLineupStarter"]), "")
+        XCTAssertTrue(app.staticTexts["managerLineupSource"].label.contains("저장 기본 편성"))
+        XCTAssertFalse(app.buttons["managerLineupConfirm"].isEnabled)
+        evidence("session=\(session)\nretriedCommand=\(failedIntent)\nrevision=\(revision(app))\nlineup=\(before.sorted { $0.key < $1.key })",
+                 "manager-lineup-same-intent-retry")
+    }
+
+    @MainActor func testLargestTextFixedControlsAndScrollableSlotsRemainWithinViewport() {
+        let app = launch(session: UUID(), large: true)
+        defer { app.terminate() }
+        openWorld(app); openPreparation(app)
+        let back = app.buttons["managerWorldReturn"]
+        let save = app.buttons["managerLineupSaveDefaults"], confirm = app.buttons["managerLineupConfirm"]
+        let headerFrame = back.frame, footerFrame = confirm.frame
+        for target in [back, save, confirm, app.staticTexts["managerPreparedFixture"]] { assertWithinWidth(target, app: app) }
+        for target in [back, save, confirm] { XCTAssertGreaterThanOrEqual(target.frame.height, 43.999) }
+        suggest(app)
+        let starter = qaValue(app.buttons["managerRotation-0"])
+        choose("managerLineupStarter", playerID: starter, in: app)
+        XCTAssertTrue(confirm.isEnabled)
+        XCTAssertEqual(back.frame.minY, headerFrame.minY, accuracy: 1)
+        XCTAssertEqual(confirm.frame.maxY, footerFrame.maxY, accuracy: 1)
+        for target in [back, save, confirm] { assertWithinWidth(target, app: app); XCTAssertTrue(target.isHittable) }
+        shot(app, "manager-lineup-largest-scrolled-starter")
+        tap(app.buttons["managerBatting-0"], in: app, content: true)
+        let candidate = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'managerLineupCandidate-'" )).firstMatch
+        XCTAssertTrue(candidate.waitForExistence(timeout: 5)); assertWithinWidth(candidate, app: app)
+        XCTAssertTrue(candidate.label.contains("#")); XCTAssertTrue(candidate.label.contains("현재 타순"))
+        shot(app, "manager-lineup-largest-actual-candidates")
+        tap(app.buttons["managerLineupCloseCandidates"], in: app)
+        XCTAssertEqual(revision(app), 0)
+        tap(back, in: app)
+        tap(app.buttons["managerLineupKeepEditing"], in: app)
+        XCTAssertTrue(app.buttons["managerLineupConfirm"].isEnabled)
+        tap(confirm, in: app)
+        XCTAssertTrue(app.staticTexts["managerLineupConfirmed"].waitForExistence(timeout: 5))
+        tap(back, in: app)
+        let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"),
+                                                 object: app.scrollViews["managerPreparationScroll"])
+        XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 10), .completed)
+        let homeButton = app.buttons["managerReturnToRoster"]
+        let homeReady = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND hittable == true"), object: homeButton)
+        XCTAssertEqual(XCTWaiter.wait(for: [homeReady], timeout: 10), .completed)
+        let confirmedStarter = app.staticTexts["managerConfirmedStarter"]
+        XCTAssertTrue(confirmedStarter.waitForExistence(timeout: 5))
+        reveal(confirmedStarter, in: app)
+        XCTAssertEqual(qaValue(confirmedStarter), starter)
+        shot(app, "manager-lineup-largest-stable-confirmed-home")
+    }
+
+    @MainActor private func assertWithinWidth(_ element: XCUIElement, app: XCUIApplication) {
+        XCTAssertTrue(element.exists)
+        XCTAssertGreaterThanOrEqual(element.frame.minX, app.frame.minX - 1)
+        XCTAssertLessThanOrEqual(element.frame.maxX, app.frame.maxX + 1)
+    }
+}

@@ -1,0 +1,129 @@
+import Foundation
+
+struct ManagerLineup: Codable, Equatable {
+    var battingOrder: [UUID]
+    var defense: [String: UUID]
+    var rotation: [UUID]
+}
+
+struct ManagerSaveLineupCommand: Codable, Equatable {
+    let id: UUID
+    let expectedRevision: Int
+    let expectedGameDate: String
+    let lineup: ManagerLineup
+}
+
+struct ManagerConfirmLineupCommand: Codable, Equatable {
+    let id: UUID
+    let expectedRevision: Int
+    let expectedGameDate: String
+    let fixtureID: UUID
+    let lineup: ManagerLineup
+    let starterID: UUID
+}
+
+struct ManagerPreparationState: Codable, Equatable {
+    var version = 1
+    var defaults: ManagerSaveLineupCommand?
+    var confirmations: [ManagerConfirmLineupCommand] = []
+
+    @MainActor func validate(in world: ManagerWorld) throws {
+        func require(_ value: Bool) throws {
+            if !value { throw ManagerWorldError.invalidFile }
+        }
+        try require(version == 1)
+        let commandIDs = (defaults.map { [$0.id] } ?? []) + confirmations.map(\.id)
+        try require(Set(commandIDs).count == commandIDs.count)
+        try require(Set(confirmations.map(\.fixtureID)).count == confirmations.count)
+        let start = try GameDate(world.startDate), current = try GameDate(world.gameDate)
+        if let defaults {
+            try require(defaults.expectedRevision >= 0 && defaults.expectedRevision < world.revision)
+            let date = try GameDate(defaults.expectedGameDate)
+            try require(date >= start && date <= current)
+            try require(ManagerLineupRules.issues(defaults.lineup, in: world).isEmpty)
+        }
+        for command in confirmations {
+            try require(command.expectedRevision >= 0 && command.expectedRevision < world.revision)
+            let date = try GameDate(command.expectedGameDate)
+            try require(date >= start && date <= current)
+            try require(ManagerLineupRules.issues(command.lineup, in: world).isEmpty)
+            try require(command.lineup.rotation.contains(command.starterID))
+            try require(world.controlledFixtures.first { $0.date >= command.expectedGameDate }?.id == command.fixtureID)
+        }
+    }
+}
+
+enum ManagerLineupError: LocalizedError {
+    case invalidLineup([String]), invalidFixture, invalidStarter
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidLineup(let issues): issues.joined(separator: "\n")
+        case .invalidFixture: "현재 구단의 다음 경기만 편성을 확정할 수 있습니다. 일정을 다시 확인해 주세요."
+        case .invalidStarter: "이번 경기 선발은 저장할 5인 선발진에서 선택해 주세요."
+        }
+    }
+}
+
+@MainActor enum ManagerLineupRules {
+    static func issues(_ lineup: ManagerLineup, in world: ManagerWorld) -> [String] {
+        let roster = world.roster(world.controlledClubID)
+        let batters = Set(roster.filter { $0.role == .batter }.map(\.id))
+        let pitchers = Set(roster.filter { $0.role == .pitcher }.map(\.id))
+        let battingIDs = Set(lineup.battingOrder)
+        let positions = Set(FieldPosition.allCases.map(\.rawValue))
+        var result: [String] = []
+        if lineup.battingOrder.count != 9 || battingIDs.count != 9 {
+            result.append("타순은 서로 다른 야수 9명으로 편성해 주세요. 투수는 타순에 넣을 수 없습니다.")
+        }
+        if !battingIDs.isSubset(of: batters) {
+            result.append("타순에는 현재 구단의 야수만 넣을 수 있습니다.")
+        }
+        if Set(lineup.defense.keys) != positions {
+            result.append("포수부터 우익수까지 수비 8자리를 모두 지정해 주세요.")
+        }
+        if lineup.defense.count != 8 || Set(lineup.defense.values).count != 8 {
+            result.append("수비 8자리는 서로 다른 야수에게 맡겨 주세요.")
+        }
+        for position in FieldPosition.allCases {
+            guard let id = lineup.defense[position.rawValue] else { continue }
+            guard let player = roster.first(where: { $0.id == id }), player.role == .batter,
+                  player.position == position.rawValue, battingIDs.contains(id) else {
+                result.append("\(position.label)는 해당 주 포지션의 타순 선수를 지정해 주세요.")
+                continue
+            }
+        }
+        if lineup.rotation.count != 5 || Set(lineup.rotation).count != 5 {
+            result.append("선발진은 순서가 있는 서로 다른 투수 5명으로 편성해 주세요.")
+        }
+        if !Set(lineup.rotation).isSubset(of: pitchers) {
+            result.append("선발진에는 현재 구단의 투수만 넣을 수 있습니다.")
+        }
+        return result
+    }
+
+    /// Raw current abilities only. Calling this never assigns or saves a lineup.
+    static func suggest(in world: ManagerWorld) -> ManagerLineup {
+        let roster = world.roster(world.controlledClubID)
+        func ordered(_ players: [ManagerWorldPlayer], by value: (ManagerWorldPlayer) -> Double) -> [ManagerWorldPlayer] {
+            players.sorted {
+                let left = value($0), right = value($1)
+                return left == right ? $0.id.uuidString < $1.id.uuidString : left > right
+            }
+        }
+        let batters = roster.filter { $0.role == .batter }
+        var defense: [String: UUID] = [:]
+        for position in FieldPosition.allCases {
+            if let player = ordered(batters.filter { $0.position == position.rawValue }, by: { $0.abilities.defense }).first {
+                defense[position.rawValue] = player.id
+            }
+        }
+        var battingIDs = Set(defense.values)
+        if let dh = ordered(batters.filter { !battingIDs.contains($0.id) }, by: { $0.abilities.contact }).first {
+            battingIDs.insert(dh.id)
+        }
+        let order = ordered(batters.filter { battingIDs.contains($0.id) }, by: { $0.abilities.contact }).map(\.id)
+        let rotation = ordered(roster.filter { $0.role == .pitcher }, by: { $0.abilities.stamina }).prefix(5).map(\.id)
+        return ManagerLineup(battingOrder: order, defense: defense, rotation: rotation)
+    }
+}
