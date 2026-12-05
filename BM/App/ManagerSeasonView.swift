@@ -56,10 +56,10 @@ struct ManagerSeasonNavigation {
                                 tabs
                                 if navigation.tab != .standings { teamFilter }
                                 switch navigation.tab {
-                                case .standings: standings(snapshot)
-                                case .batters: batters(snapshot)
-                                case .pitchers: pitchers(snapshot)
-                                case .schedule: schedule
+                                case .standings: standings(snapshot, width: viewport.size.width)
+                                case .batters: batters(snapshot, width: viewport.size.width)
+                                case .pitchers: pitchers(snapshot, width: viewport.size.width)
+                                case .schedule: schedule(width: viewport.size.width)
                                 }
                             } else if failure == nil { ProgressView("시즌 기록 확인 중").padding(16) }
                         }.padding(viewport.size.width < 350 ? 12 : 16)
@@ -134,9 +134,18 @@ struct ManagerSeasonNavigation {
 
     private var teamFilter: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Button("구단 · " + clubName(teamID)) { choosingTeam = true }
-                .buttonStyle(ManagementButtonStyle(variant: .secondary)).accessibilityIdentifier("managerSeasonTeamFilter")
+            ClubFileHeader(name: clubName(teamID), subtitle: teamID == career.teamID ? "내 구단 · 선택한 구단" : "선택한 구단")
+                .accessibilityElement(children: .combine).accessibilityIdentifier("managerSeasonSelectedClub")
+                .accessibilityValue(qaValue(json(clubValues(teamID))))
+            Button { choosingTeam = true } label: {
+                HStack(spacing: 10) {
+                    clubBadge(teamID, size: 32)
+                    Text("구단 · " + clubName(teamID)).frame(maxWidth: .infinity, alignment: .leading)
+                    Image(systemName: "checkmark.square.fill").accessibilityHidden(true)
+                }.frame(minHeight: 44).contentShape(Rectangle())
+            }.buttonStyle(ManagementButtonStyle(variant: .secondary)).accessibilityIdentifier("managerSeasonTeamFilter")
                 .accessibilityValue(qaValue(teamID))
+                .accessibilityAddTraits(.isSelected)
             if navigation.tab == .batters || navigation.tab == .pitchers {
                 Text("등번호와 등록 순서로 표시합니다. 순위 경쟁이나 자격 기준을 적용하지 않습니다.")
                     .managementFont(.helper).fixedSize(horizontal: false, vertical: true)
@@ -149,10 +158,17 @@ struct ManagerSeasonNavigation {
             ScrollView {
                 VStack(spacing: 10) {
                     ForEach(world.rules.teamIDs, id: \.self) { id in
-                        Button(clubName(id)) {
+                        Button {
                             navigation.teamID = id; navigation.playerID = nil; navigation.scrollAnchor = nil; choosingTeam = false
+                        } label: {
+                            HStack(spacing: 10) {
+                                clubBadge(id, size: 32)
+                                Text(clubName(id)).frame(maxWidth: .infinity, alignment: .leading)
+                                Image(systemName: teamID == id ? "checkmark.square.fill" : "square").accessibilityHidden(true)
+                            }.frame(minHeight: 44).contentShape(Rectangle())
                         }.buttonStyle(ManagementButtonStyle(variant: .secondary, selected: teamID == id))
                             .accessibilityIdentifier("managerSeasonTeam-" + id)
+                            .accessibilityValue(qaValue(json(clubValues(id))))
                             .accessibilityAddTraits(teamID == id ? [.isSelected] : [])
                     }
                 }.padding(16)
@@ -162,36 +178,76 @@ struct ManagerSeasonNavigation {
         }.tint(gold).preferredColorScheme(.dark)
     }
 
-    private func standings(_ snapshot: ManagerSeasonSnapshot) -> some View {
+    private func standings(_ snapshot: ManagerSeasonSnapshot, width: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             sectionHeader(snapshot.hasIncompleteCoverage ? "수집분 잠정 순위" : "구단 순위") {
                 Text("승률 → 최초 동률 집단 맞대결 승률 1회 → 득실차. 끝까지 같으면 공동 순위입니다.")
                     .managementFont(.helper).fixedSize(horizontal: false, vertical: true)
             }
             ForEach(snapshot.standings, id: \.teamID) { row in
-                let joint = row.rank.map { rank in snapshot.standings.filter { $0.rank == rank }.count > 1 } ?? false
-                VStack(alignment: .leading, spacing: 8) {
-                    Text((row.rank.map { (joint ? "공동 " : "") + "\($0)위" } ?? "순위 미정") + " · " + clubName(row.teamID))
-                        .managementFont(.sectionTitle).foregroundStyle(gold)
-                    if snapshot.completedMatchCount == 0 && snapshot.hasIncompleteCoverage {
-                        Text("확인된 경기 결과 없음").managementFont(.body)
-                        Text("과거 미수집 · 승무패와 득실 확인 없음").managementFont(.label)
-                    } else {
-                        Text("G \(row.games) · W \(row.wins) · D \(row.draws) · L \(row.losses)").managementFont(.body)
-                        Text("득점 \(row.runsFor) · 실점 \(row.runsAgainst) · 득실차 \(row.runDifference)").managementFont(.body)
-                    }
-                    Text(winningPercentage(row, snapshot: snapshot)).managementFont(.label)
-                }.fixedSize(horizontal: false, vertical: true).padding(12).frame(maxWidth: .infinity, alignment: .leading).background(panel)
-                    .accessibilityElement(children: .combine).accessibilityIdentifier("managerSeasonStanding-" + row.teamID)
-                    .accessibilityValue(qaValue(json(["teamID": row.teamID, "rank": row.rank.map(String.init) ?? "", "G": String(row.games),
-                        "W": String(row.wins), "D": String(row.draws), "L": String(row.losses), "RF": String(row.runsFor),
-                        "RA": String(row.runsAgainst), "PCT": row.winningPercentage.map(String.init(describing:)) ?? "",
-                        "fixtureIDs": row.contributingFixtureIDs.map(\.uuidString).joined(separator: ",")])))
+                standingRow(row, snapshot: snapshot, width: width)
             }
         }
     }
 
-    private func batters(_ snapshot: ManagerSeasonSnapshot) -> some View {
+    private func standingRow(_ row: ManagerSeasonStanding, snapshot: ManagerSeasonSnapshot, width: CGFloat) -> some View {
+        let joint = row.rank.map { rank in snapshot.standings.filter { $0.rank == rank }.count > 1 } ?? false
+        let rank = row.rank.map { (joint ? "공동 " : "") + "\($0)위" } ?? "순위 미정"
+        return VStack(alignment: .leading, spacing: 12) {
+            if typeSize.isAccessibilitySize || width < 360 {
+                Text(rank).managementFont(.sectionTitle).foregroundStyle(gold)
+                standingClub(row.teamID)
+                percentageSummary(row, alignment: .leading)
+            } else {
+                HStack(alignment: .top, spacing: 12) {
+                    Text(rank).managementFont(.sectionTitle).foregroundStyle(gold)
+                    standingClub(row.teamID).frame(maxWidth: .infinity, alignment: .leading)
+                    percentageSummary(row, alignment: .trailing)
+                }
+            }
+            if snapshot.completedMatchCount == 0 && snapshot.hasIncompleteCoverage {
+                Text("확인된 경기 결과 없음").managementFont(.body)
+                Text("과거 미수집 · 승무패와 득실 확인 없음").managementFont(.label)
+            } else {
+                statGrid([("경기", row.games), ("승", row.wins), ("무", row.draws), ("패", row.losses)])
+                statGrid([("득점", row.runsFor), ("실점", row.runsAgainst), ("득실차", row.runDifference)])
+            }
+            if row.winningPercentage == nil { Text(winningPercentage(row, snapshot: snapshot)).managementFont(.label) }
+        }.fixedSize(horizontal: false, vertical: true).padding(12).frame(maxWidth: .infinity, alignment: .leading).background(panel)
+            .accessibilityElement(children: .combine).accessibilityIdentifier("managerSeasonStanding-" + row.teamID)
+            .accessibilityValue(qaValue(json(standingValues(row))))
+    }
+
+    private func standingClub(_ id: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            clubBadge(id, size: 44)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(clubName(id)).managementFont(.sectionTitle).fixedSize(horizontal: false, vertical: true)
+                if id == career.teamID { Text("내 구단").managementFont(.helper).foregroundStyle(gold) }
+            }
+        }
+    }
+
+    private func percentageSummary(_ row: ManagerSeasonStanding, alignment: HorizontalAlignment) -> some View {
+        VStack(alignment: alignment, spacing: 6) {
+            Text("승률").managementFont(.helper)
+            Text(row.winningPercentage.map { String(format: "%.3f", $0) } ?? "미정")
+                .managementFont(.body).monospacedDigit().foregroundStyle(gold)
+        }.fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func statGrid(_ values: [(String, Int)]) -> some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .trailing), count: typeSize.isAccessibilitySize ? 2 : values.count), spacing: 8) {
+            ForEach(Array(values.enumerated()), id: \.offset) { _, value in
+                VStack(alignment: .trailing, spacing: 4) {
+                    Text(value.0).managementFont(.helper)
+                    Text(String(value.1)).managementFont(.body).monospacedDigit()
+                }.frame(maxWidth: .infinity, alignment: .trailing).accessibilityElement(children: .combine)
+            }
+        }
+    }
+
+    private func batters(_ snapshot: ManagerSeasonSnapshot, width: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             sectionHeader(clubName(teamID) + " 타자 기록") {
                 Text("선수를 선택하면 누적 전체 기록과 근거 경기를 확인할 수 있습니다.").managementFont(.helper)
@@ -217,7 +273,7 @@ struct ManagerSeasonNavigation {
                     .accessibilityFocused($focused, equals: "player-" + record.player.id.uuidString)
                 if navigation.playerID == record.player.id {
                     playerDetail(record.player, games: record.games, fixtures: record.contributingFixtureIDs,
-                                 values: batterValues(record), snapshot: snapshot) {
+                                 values: batterValues(record), snapshot: snapshot, width: width) {
                         batterCounts(record.counts, games: record.games)
                     }
                 }
@@ -225,7 +281,7 @@ struct ManagerSeasonNavigation {
         }
     }
 
-    private func pitchers(_ snapshot: ManagerSeasonSnapshot) -> some View {
+    private func pitchers(_ snapshot: ManagerSeasonSnapshot, width: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             sectionHeader(clubName(teamID) + " 투수 기록") {
                 Text("G 등판 · IP 이닝 · BF 상대 타자 · H 피안타 · BB 볼넷 · K 탈삼진 · R 실점")
@@ -251,7 +307,7 @@ struct ManagerSeasonNavigation {
                     .accessibilityFocused($focused, equals: "player-" + record.player.id.uuidString)
                 if navigation.playerID == record.player.id {
                     playerDetail(record.player, games: record.games, fixtures: record.contributingFixtureIDs,
-                                 values: pitcherValues(record), snapshot: snapshot) {
+                                 values: pitcherValues(record), snapshot: snapshot, width: width) {
                         pitcherCounts(record.counts, games: record.games)
                     }
                 }
@@ -260,7 +316,7 @@ struct ManagerSeasonNavigation {
     }
 
     private func playerDetail<Counts: View>(_ player: ManagerWorldPlayer, games: Int, fixtures: [UUID], values: [String: String],
-                                           snapshot: ManagerSeasonSnapshot, @ViewBuilder counts: () -> Counts) -> some View {
+                                           snapshot: ManagerSeasonSnapshot, width: CGFloat, @ViewBuilder counts: () -> Counts) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(playerName(player) + (snapshot.hasIncompleteCoverage ? " · 수집분 누적" : " · 시즌 누적")).managementFont(.sectionTitle).foregroundStyle(gold).accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("managerSeasonPlayerDetail").accessibilityValue(qaValue(json(values)))
@@ -276,7 +332,7 @@ struct ManagerSeasonNavigation {
                     .managementFont(.body).fixedSize(horizontal: false, vertical: true)
             }
             ForEach(fixtures, id: \.self) { id in
-                if let fixture = world.fixtures.first(where: { $0.id == id }) { fixtureRow(fixture, evidence: true) }
+                if let fixture = world.fixtures.first(where: { $0.id == id }) { fixtureRow(fixture, evidence: true, width: width) }
             }
             Button("선수 기록 접기") { navigation.playerID = nil; focused = "player-" + player.id.uuidString }
                 .buttonStyle(ManagementButtonStyle(variant: .secondary)).accessibilityIdentifier("managerSeasonClosePlayer")
@@ -300,22 +356,26 @@ struct ManagerSeasonNavigation {
         }.managementFont(.body).fixedSize(horizontal: false, vertical: true)
     }
 
-    private var schedule: some View {
+    private func schedule(width: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             sectionHeader(clubName(teamID) + " 일정·결과") {
                 Text("완료 경기는 결과를 조회합니다. 진행 중 경기는 별도 경기 화면에서 명시적으로 이어갑니다.")
                     .managementFont(.helper).fixedSize(horizontal: false, vertical: true)
             }
-            ForEach(world.fixtures.filter { $0.includes(teamID) }) { fixture in fixtureRow(fixture, evidence: false) }
+            ForEach(world.fixtures.filter { $0.includes(teamID) }) { fixture in fixtureRow(fixture, evidence: false, width: width) }
         }
     }
 
-    private func fixtureRow(_ fixture: ManagerWorldFixture, evidence: Bool) -> some View {
+    private func fixtureRow(_ fixture: ManagerWorldFixture, evidence: Bool, width: CGFloat) -> some View {
         let anchor = (evidence ? "season-evidence-" : "season-fixture-") + fixture.id.uuidString
+        let game = world.play?.match(fixtureID: fixture.id)?.game
         return VStack(alignment: .leading, spacing: 8) {
-            Text(fixture.date + " · " + clubName(fixture.awayID) + "(원정) / " + clubName(fixture.homeID) + "(홈)")
+            Text(fixture.date)
                 .managementFont(.body).fixedSize(horizontal: false, vertical: true)
-            if let game = world.play?.match(fixtureID: fixture.id)?.game {
+                .accessibilityIdentifier("managerSeasonMatchup-" + fixture.id.uuidString)
+                .accessibilityValue(qaValue(json(matchupValues(fixture, game: game))))
+            fixtureMatchup(fixture, game: game, width: width)
+            if let game {
                 if game.complete {
                     Button("결과 보기 · 원정 \(game.awayScore) : 홈 \(game.homeScore)") { openFixture(fixture.id, anchor: anchor) }
                         .buttonStyle(ManagementButtonStyle(variant: .secondary)).accessibilityIdentifier("managerSeasonFixture-" + fixture.id.uuidString)
@@ -326,11 +386,57 @@ struct ManagerSeasonNavigation {
                         .buttonStyle(ManagementButtonStyle(variant: .secondary)).accessibilityIdentifier("managerSeasonFixture-" + fixture.id.uuidString)
                         .accessibilityValue(qaValue("active"))
                 }
-            } else {
-                Text(fixture.date < world.gameDate ? "과거 미수집" : fixture.date == world.gameDate ? "미진행" : "예정")
-                    .managementFont(.label)
             }
         }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(panel).id(anchor)
+    }
+
+    @ViewBuilder private func fixtureMatchup(_ fixture: ManagerWorldFixture, game: ManagerMatchGame?, width: CGFloat) -> some View {
+        let completed = game.flatMap { $0.complete ? $0 : nil }
+        if typeSize.isAccessibilitySize || width < 360 {
+            VStack(spacing: 12) {
+                fixtureTeamLine(fixture.awayID, role: "원정", value: completed.map { String($0.awayScore) } ?? fixtureStatus(fixture, game: game))
+                fixtureTeamLine(fixture.homeID, role: "홈", value: completed.map { String($0.homeScore) })
+            }
+        } else {
+            HStack(alignment: .center, spacing: 10) {
+                fixtureTeam(fixture.awayID, role: "원정")
+                VStack(spacing: 6) {
+                    Text(fixtureStatus(fixture, game: game)).managementFont(.helper).foregroundStyle(gold)
+                    if let game, game.complete {
+                        Text("\(game.awayScore) : \(game.homeScore)").managementFont(.sectionTitle).monospacedDigit().foregroundStyle(gold)
+                    }
+                }.fixedSize(horizontal: false, vertical: true)
+                fixtureTeam(fixture.homeID, role: "홈")
+            }
+        }
+    }
+
+    private func fixtureTeam(_ id: String, role: String) -> some View {
+        VStack(spacing: 6) {
+            clubBadge(id, size: 32)
+            Text(role).managementFont(.helper).foregroundStyle(gold)
+            Text(clubName(id)).managementFont(.label).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+        }.frame(maxWidth: .infinity)
+    }
+
+    private func fixtureTeamLine(_ id: String, role: String, value: String?) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            clubBadge(id, size: 32)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(role).managementFont(.helper).foregroundStyle(gold)
+                Text(clubName(id)).managementFont(.label).fixedSize(horizontal: false, vertical: true)
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            if let value { Text(value).managementFont(.sectionTitle).monospacedDigit().foregroundStyle(gold).fixedSize(horizontal: false, vertical: true) }
+        }
+    }
+
+    private func fixtureStatus(_ fixture: ManagerWorldFixture, game: ManagerMatchGame?) -> String {
+        if let game { return game.complete ? "완료" : "진행 중" }
+        return fixture.date < world.gameDate ? "과거 미수집" : fixture.date == world.gameDate ? "미진행" : "예정"
+    }
+
+    @ViewBuilder private func clubBadge(_ id: String, size: CGFloat) -> some View {
+        if let club = ClubIdentity.resolve(teamID: id) { ClubBadge(name: club.name, size: size) }
     }
 
     private func select(_ id: UUID) { navigation.playerID = navigation.playerID == id ? nil : id }
@@ -375,11 +481,36 @@ struct ManagerSeasonNavigation {
          "H": String(row.counts.hits), "BB": String(row.counts.walks), "K": String(row.counts.strikeouts), "R": String(row.counts.runsAllowed),
          "ER": "", "ERA": "", "W": "", "L": "", "SV": "", "fixtureIDs": row.contributingFixtureIDs.map(\.uuidString).joined(separator: ",")]
     }
+    private func clubValues(_ id: String) -> [String: String] {
+        let club = ClubIdentity.resolve(teamID: id)
+        return ["teamID": id, "name": club?.name ?? id, "asset": club?.asset ?? "", "league": club?.league.rawValue ?? "", "own": String(id == career.teamID)]
+    }
+    private func standingValues(_ row: ManagerSeasonStanding) -> [String: String] {
+        var values = clubValues(row.teamID)
+        values["rank"] = row.rank.map { String($0) } ?? ""
+        values["G"] = String(row.games)
+        values["W"] = String(row.wins)
+        values["D"] = String(row.draws)
+        values["L"] = String(row.losses)
+        values["RF"] = String(row.runsFor)
+        values["RA"] = String(row.runsAgainst)
+        values["PCT"] = row.winningPercentage.map { String($0) } ?? ""
+        values["fixtureIDs"] = row.contributingFixtureIDs.map(\.uuidString).joined(separator: ",")
+        return values
+    }
+    private func matchupValues(_ fixture: ManagerWorldFixture, game: ManagerMatchGame?) -> [String: String] {
+        let completed = game.flatMap { $0.complete ? $0 : nil }
+        return ["fixtureID": fixture.id.uuidString, "date": fixture.date, "awayID": fixture.awayID, "homeID": fixture.homeID,
+            "awayAsset": ClubIdentity.resolve(teamID: fixture.awayID)?.asset ?? "", "homeAsset": ClubIdentity.resolve(teamID: fixture.homeID)?.asset ?? "",
+            "awayScore": completed.map { String($0.awayScore) } ?? "", "homeScore": completed.map { String($0.homeScore) } ?? "",
+            "state": game.map { $0.complete ? "complete" : "active" } ?? (fixture.date < world.gameDate ? "pastMissing" : fixture.date == world.gameDate ? "todayPending" : "scheduled")]
+    }
     private func identity(_ snapshot: ManagerSeasonSnapshot) -> String {
         var values = ["worldID": snapshot.worldID.uuidString, "revision": String(world.revision), "gameDate": snapshot.gameDate,
             "completed": String(snapshot.completedMatchCount), "missing": String(snapshot.missingPastFixtureCount), "total": String(snapshot.totalFixtureCount),
             "partial": String(snapshot.hasIncompleteCoverage), "tab": navigation.tab.rawValue, "teamID": teamID,
-            "playerID": navigation.playerID?.uuidString ?? "", "worldFingerprint": worldFingerprint, "rngFingerprint": rngFingerprint]
+            "playerID": navigation.playerID?.uuidString ?? "", "worldFingerprint": worldFingerprint, "rngFingerprint": rngFingerprint,
+            "selectedTeamAsset": ClubIdentity.resolve(teamID: teamID)?.asset ?? ""]
         if let id = navigation.playerID {
             if let batter = snapshot.batters.first(where: { $0.player.id == id }) { values.merge(batterValues(batter)) { _, new in new } }
             if let pitcher = snapshot.pitchers.first(where: { $0.player.id == id }) { values.merge(pitcherValues(pitcher)) { _, new in new } }
