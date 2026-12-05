@@ -624,6 +624,57 @@ struct AppEntryVerification: View {
             else { AppEntryLoadingView() }
         }.task { if container == nil && error == nil { prepare() } }
     }
+    /// Fresh QA session only. The read-only season screen never invokes these match commands.
+    @MainActor private func prepareSeasonWorld(_ career: ManagerCareer, profileURL: URL, sample: String) throws {
+        let store = ManagerWorldStore(profileURL: profileURL)
+        var world = try store.open(for: career)
+        if sample == "season-empty" { return }
+        if sample == "season-partial" || sample == "season-legacy" {
+            var legacy = world; legacy.gameDate = "2026-04-02"; legacy.revision += 1
+            try store.commit(legacy, for: career, expectedRevision: world.revision)
+            if sample == "season-legacy" { return }
+            world = try store.advanceDate(ManagerAdvanceDateCommand(id: UUID(), expectedRevision: legacy.revision,
+                expectedGameDate: legacy.gameDate, kind: .nextGameDate), for: career)
+        }
+        let rounds = sample == "season-records" ? 2 : 1
+        for round in 0..<rounds {
+            let lineup = ManagerLineupRules.suggest(in: world)
+            if world.preparation?.defaults == nil {
+                world = try store.saveDefaults(ManagerSaveLineupCommand(id: UUID(), expectedRevision: world.revision,
+                    expectedGameDate: world.gameDate, lineup: lineup), for: career)
+            }
+            guard let fixture = world.nextFixture, let starter = lineup.rotation.first else { throw ManagerWorldError.invalidFile }
+            world = try store.confirmFixture(ManagerConfirmLineupCommand(id: UUID(), expectedRevision: world.revision,
+                expectedGameDate: world.gameDate, fixtureID: fixture.id, lineup: lineup, starterID: starter), for: career)
+            guard let confirmed = world.preparation?.confirmations.first(where: { $0.fixtureID == fixture.id }) else { throw ManagerWorldError.invalidFile }
+            world = try store.startMatch(ManagerStartMatchCommand(id: UUID(), expectedRevision: world.revision,
+                expectedGameDate: world.gameDate, fixtureID: fixture.id, confirmationID: confirmed.id), for: career)
+            for _ in 0..<20 {
+                guard let active = world.play?.activeMatch else { break }
+                world = try store.advanceMatch(ManagerAdvanceMatchCommand(id: UUID(), expectedRevision: world.revision,
+                    expectedGameDate: world.gameDate, fixtureID: active.game.fixture.id, expectedEventCount: active.game.events.count), for: career)
+            }
+            guard world.play?.activeMatch == nil else { throw ManagerMatchError.plateAppearanceLimit }
+            if round + 1 < rounds {
+                world = try store.advanceDate(ManagerAdvanceDateCommand(id: UUID(), expectedRevision: world.revision,
+                    expectedGameDate: world.gameDate, kind: .nextGameDate), for: career)
+            }
+        }
+        if sample == "season-records" {
+            world = try store.advanceDate(ManagerAdvanceDateCommand(id: UUID(), expectedRevision: world.revision,
+                expectedGameDate: world.gameDate, kind: .nextGameDate), for: career)
+            let lineup = ManagerLineupRules.suggest(in: world)
+            guard let fixture = world.nextFixture, let starter = lineup.rotation.first else { throw ManagerWorldError.invalidFile }
+            world = try store.confirmFixture(ManagerConfirmLineupCommand(id: UUID(), expectedRevision: world.revision,
+                expectedGameDate: world.gameDate, fixtureID: fixture.id, lineup: lineup, starterID: starter), for: career)
+            guard let confirmed = world.preparation?.confirmations.first(where: { $0.fixtureID == fixture.id }) else { throw ManagerWorldError.invalidFile }
+            world = try store.startMatch(ManagerStartMatchCommand(id: UUID(), expectedRevision: world.revision,
+                expectedGameDate: world.gameDate, fixtureID: fixture.id, confirmationID: confirmed.id), for: career)
+            world = try store.advanceMatch(ManagerAdvanceMatchCommand(id: UUID(), expectedRevision: world.revision,
+                expectedGameDate: world.gameDate, fixtureID: fixture.id, expectedEventCount: 0), for: career)
+        }
+    }
+
     @MainActor private func prepare() {
         do {
             let args = ProcessInfo.processInfo.arguments
@@ -635,7 +686,7 @@ struct AppEntryVerification: View {
             if managerScenario == "failure", !FileManager.default.fileExists(atPath: managerFile.path) {
                 try Data("invalid QA manager profile".utf8).write(to: managerFile, options: .atomic)
             }
-            if ["list", "world-write-failure", "world-corrupt", "world-rest-day", "lineup-write-failure", "match-ready", "match-write-failure"].contains(managerScenario), !FileManager.default.fileExists(atPath: managerFile.path) {
+            if ["list", "world-write-failure", "world-corrupt", "world-rest-day", "lineup-write-failure", "match-ready", "match-write-failure", "season-records", "season-empty", "season-partial", "season-legacy"].contains(managerScenario), !FileManager.default.fileExists(atPath: managerFile.path) {
                 let managers = ManagerCareerStore(url: managerFile)
                 for teamID in ["pro-stars", "pro-gears"] {
                     var draft = ManagerDraft(); draft.name = "한지훈"; draft.teamID = teamID
@@ -651,6 +702,11 @@ struct AppEntryVerification: View {
                         guard let fixture = world.nextFixture, let starter = lineup.rotation.first else { throw ManagerWorldError.invalidFile }
                         _ = try worlds.confirmFixture(ManagerConfirmLineupCommand(id: UUID(), expectedRevision: world.revision,
                             expectedGameDate: world.gameDate, fixtureID: fixture.id, lineup: lineup, starterID: starter), for: career)
+                    }
+                }
+                if ["season-records", "season-empty", "season-partial", "season-legacy"].contains(managerScenario) {
+                    for (index, career) in try managers.load().enumerated() {
+                        try prepareSeasonWorld(career, profileURL: managerFile, sample: index == 0 ? managerScenario : "season-empty")
                     }
                 }
                 if managerScenario == "world-corrupt", let career = try managers.load().first {

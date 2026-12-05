@@ -12,6 +12,10 @@ struct ManagerHomeView: View {
     @State private var opener: String?
     @State private var showingPreparation = false
     @State private var gameRoute: GameRoute?
+    @State private var showingSeason = false
+    @State private var seasonNavigation = ManagerSeasonNavigation()
+    @State private var pendingSeasonFixtureID: UUID?
+    @State private var gameFromSeason = false
     @State private var startIntent: ManagerStartMatchCommand?
     @State private var dateIntent: ManagerAdvanceDateCommand?
     @State private var startFailure: String?
@@ -74,10 +78,23 @@ struct ManagerHomeView: View {
                     onChange: { self.world = $0 }, onClose: { showingPreparation = false })
             }
         }
-        .fullScreenCover(item: $gameRoute, onDismiss: reloadWorld) { route in
+        .fullScreenCover(item: $gameRoute, onDismiss: gameDidClose) { route in
             if let world {
                 ManagerGameView(career: career, profileURL: profileURL, initialWorld: world, fixtureID: route.id, write: write,
                     onChange: { accept($0) }, onClose: { gameRoute = nil })
+            }
+        }
+        .fullScreenCover(isPresented: $showingSeason, onDismiss: seasonDidClose) {
+            if let world {
+                ManagerSeasonView(career: career, initialWorld: world, navigation: $seasonNavigation,
+                    onReload: {
+                        guard let latest = try ManagerWorldStore(profileURL: profileURL, write: write).load(for: career) else {
+                            throw ManagerWorldError.missingWorld
+                        }
+                        self.world = latest
+                        return latest
+                    }, onOpenFixture: { id in pendingSeasonFixtureID = id; showingSeason = false },
+                    onClose: { showingSeason = false })
             }
         }
         .managementAlert("날짜를 진행할까요?", isPresented: $confirmingDate, kind: .confirmation,
@@ -287,22 +304,6 @@ struct ManagerHomeView: View {
                     }.frame(maxWidth: .infinity, alignment: .leading).padding(12).background(panel)
                         .accessibilityElement(children: .combine).accessibilityIdentifier("managerWorldPlayer-" + player.id.uuidString)
                 }
-            } else if key == "season" {
-                Text("2026 시즌 · \(world.controlledFixtures.count)경기 · 완료 \(world.controlledFixtures.filter { world.play?.match(fixtureID: $0.id)?.game.complete == true }.count)경기")
-                    .managementFont(.label).accessibilityIdentifier("managerSeasonCount")
-                ForEach(world.controlledFixtures) { fixture in
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(fixture.date + " · " + clubName(fixture.homeID) + "(홈) / " + clubName(fixture.awayID) + "(원정)")
-                            .managementFont(.body).fixedSize(horizontal: false, vertical: true)
-                            .accessibilityIdentifier("managerWorldFixture-" + fixture.id.uuidString)
-                        if let record = world.play?.match(fixtureID: fixture.id) {
-                            Button(record.game.complete ? "결과 보기 · 원정 \(record.game.awayScore) : 홈 \(record.game.homeScore)" : "진행 중 경기 이어하기") {
-                                gameRoute = GameRoute(id: fixture.id)
-                            }.buttonStyle(ManagementButtonStyle(variant: .secondary))
-                                .accessibilityIdentifier("managerMatchResult-" + fixture.id.uuidString)
-                        } else { Text("미기록").managementFont(.label) }
-                    }.frame(maxWidth: .infinity, alignment: .leading).padding(12).background(panel)
-                }
             } else {
                 Text(key == "training" ? "훈련 계획과 성장 처리는 아직 연결되지 않았습니다." : "영입 후보·계약·예산은 아직 연결되지 않았습니다.")
                     .managementFont(.body)
@@ -402,7 +403,17 @@ struct ManagerHomeView: View {
     private func show(_ key: String) {
         opener = key
         if key == "prepare" { showingPreparation = true }
+        else if key == "season" { showingSeason = true }
         else { page = key }
+    }
+    private func seasonDidClose() {
+        if let fixture = pendingSeasonFixtureID {
+            pendingSeasonFixtureID = nil; gameFromSeason = true; gameRoute = GameRoute(id: fixture)
+        } else { focused = "season" }
+    }
+    private func gameDidClose() {
+        reloadWorld()
+        if gameFromSeason { gameFromSeason = false; showingSeason = world != nil }
     }
     private func title(_ key: String) -> String {
         ["prepare": "경기 준비", "roster": "선수단", "training": "훈련", "market": "영입 시장", "season": "시즌"] [key] ?? "감독실"
