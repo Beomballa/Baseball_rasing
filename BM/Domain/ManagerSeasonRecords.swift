@@ -53,7 +53,9 @@ struct ManagerSeasonSnapshot: Equatable {
     private static func collect(in world: ManagerWorld) throws -> ManagerSeasonSnapshot {
         let current = try GameDate(world.gameDate), start = try GameDate(world.startDate)
         let teams = world.rules.teamIDs
-        guard ((world.version == 1 && world.training == nil) || (world.version == 2 && world.training != nil)),
+        guard ((world.version == 1 && world.training == nil)
+               || (world.version == 2 && world.training?.version == 1 && world.training?.clubAI == nil)
+               || (world.version == 3 && world.training?.version == 2 && world.training?.clubAI != nil)),
               world.generationVersion == 1, world.rules.version == 1,
               world.revision >= 0, current >= start, current.year == world.seasonYear,
               teams.count == 10, Set(teams).count == 10, world.clubs.count == 10,

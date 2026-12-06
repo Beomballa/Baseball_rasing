@@ -74,6 +74,7 @@ struct ManagerSaveTrainingPlanCommand: Codable, Equatable {
     let expectedRevision: Int
     let expectedGameDate: String
     let plan: ManagerTrainingPlan
+    var clubAI: ManagerClubAISettings? = nil
 }
 
 struct ManagerTrainingPlanReceipt: Codable, Equatable, Identifiable {
@@ -96,6 +97,7 @@ struct ManagerTrainingPlayerResult: Codable, Equatable, Identifiable {
     let recovery: Int
     let afterFatigue: Int
     let changes: [ManagerTrainingAbilityChange]
+    var aiReason: ManagerClubAITrainingReason? = nil
     var id: UUID { playerID }
 }
 
@@ -104,6 +106,7 @@ struct ManagerTrainingDay: Codable, Equatable {
     let resultRevision: Int
     let planCommandID: UUID
     let players: [ManagerTrainingPlayerResult]
+    var clubAIVersion: Int? = nil
 }
 
 struct ManagerTrainingState: Codable, Equatable {
@@ -114,12 +117,26 @@ struct ManagerTrainingState: Codable, Equatable {
     var plan: ManagerTrainingPlan
     var receipts: [ManagerTrainingPlanReceipt]
     var days: [ManagerTrainingDay] = []
+    var clubAI: ManagerClubAIAdoption? = nil
+
+    func preservesPrefix(of previous: Self) -> Bool {
+        let sameVersion = version == previous.version
+        let adoptingAI = previous.version == 1 && version == 2 && previous.clubAI == nil && clubAI != nil
+        return (sameVersion || adoptingAI)
+            && adoptedAt == previous.adoptedAt && adoptedRevision == previous.adoptedRevision
+            && initialPlayers == previous.initialPlayers
+            && Array(receipts.prefix(previous.receipts.count)) == previous.receipts
+            && Array(days.prefix(previous.days.count)) == previous.days
+            && (previous.clubAI == nil || clubAI == previous.clubAI)
+    }
 
     /// Read validation replays saved inputs, never runs match RNG or edits a legacy world.
     @MainActor func validate(in world: ManagerWorld) throws {
         func require(_ condition: Bool) throws { if !condition { throw ManagerTrainingError.invalidState } }
         let adoption = try GameDate(adoptedAt), current = try GameDate(world.gameDate)
-        try require(version == 1 && world.version == 2 && adoptedRevision > 0 && adoptedRevision <= world.revision)
+        try require(((version == 1 && world.version == 2 && clubAI == nil)
+                     || (version == 2 && world.version == 3 && clubAI != nil))
+                    && adoptedRevision > 0 && adoptedRevision <= world.revision)
         try require(adoption >= GameDate(world.startDate) && adoption <= current)
         try require(initialPlayers.count == 260 && initialPlayers.map(\.id) == world.players.map(\.id))
         try require(Set(initialPlayers.map(\.id)).count == initialPlayers.count)
@@ -152,9 +169,19 @@ struct ManagerTrainingState: Codable, Equatable {
             previousRevision = receipt.resultRevision; previousDate = date
         }
         try require(plan == receipts.last?.command.plan)
+        let aiReceipts = receipts.filter { $0.command.clubAI != nil }
+        if let ai = clubAI {
+            try ai.settings.validate()
+            guard let first = aiReceipts.first else { throw ManagerTrainingError.invalidState }
+            try require(ai.version == 1 && first.id == ai.commandID && first.resultRevision == ai.adoptedRevision
+                        && first.command.expectedGameDate == ai.adoptedAt)
+            try require(ai.adoptedRevision >= adoptedRevision && ai.adoptedRevision <= world.revision)
+            try require(ai.adoptedAt >= adoptedAt && ai.adoptedAt <= world.gameDate)
+            try require(aiReceipts.allSatisfy { $0.command.clubAI == ai.settings })
+        } else { try require(aiReceipts.isEmpty) }
         let count = adoption.days(to: current)
         try require((0...366).contains(count) && days.count == count)
-        var players = initialPlayers, priorDayRevision = adoptedRevision
+        var players = initialPlayers, adoptionPlayers = initialPlayers, priorDayRevision = adoptedRevision
         for (index, day) in days.enumerated() {
             let expectedDate = adoption.adding(days: index).description
             try require(day.date == expectedDate && day.resultRevision > adoptedRevision)
@@ -164,10 +191,13 @@ struct ManagerTrainingState: Codable, Equatable {
                   case .date = dateReceipt.command else { throw ManagerTrainingError.invalidState }
             try require(planReceipt.id == day.planCommandID && planReceipt.command.expectedGameDate <= day.date)
             try require(dateReceipt.closedDates.contains(day.date))
+            let aiVersion = clubAI.flatMap { day.resultRevision > $0.adoptedRevision ? 1 : nil }
+            try require(day.clubAIVersion == aiVersion)
             let computed = try ManagerTrainingRules.day(date: day.date, players: players, world: world,
-                                                       plan: planReceipt.command.plan)
+                                                       plan: planReceipt.command.plan, clubAIVersion: aiVersion)
             try require(computed.results == day.players)
             players = computed.players; priorDayRevision = day.resultRevision
+            if let ai = clubAI, day.resultRevision <= ai.adoptedRevision { adoptionPlayers = players }
         }
         for receipt in receipts {
             let expectedDate: String
@@ -175,6 +205,12 @@ struct ManagerTrainingState: Codable, Equatable {
                 expectedDate = try GameDate(day.date).adding(days: 1).description
             } else { expectedDate = adoptedAt }
             try require(receipt.command.expectedGameDate == expectedDate)
+        }
+        if let ai = clubAI {
+            let expected = Dictionary(uniqueKeysWithValues: world.rules.teamIDs.filter { $0 != world.controlledClubID }.map { team in
+                (team, ManagerLineupRules.suggest(roster: adoptionPlayers.filter { $0.teamID == team }).rotation)
+            })
+            try require(ai.rotations == expected)
         }
         try require(players == world.players)
     }
@@ -222,6 +258,10 @@ enum ManagerTrainingError: LocalizedError {
             throw ManagerTrainingError.conflict
         }
         try command.plan.validate(roster: world.roster(world.controlledClubID))
+        try command.clubAI?.validate()
+        if let existing = world.training?.clubAI, let requested = command.clubAI, existing.settings != requested {
+            throw ManagerTrainingError.conflict
+        }
         var next = world
         let revision = world.revision + 1
         let receipt = ManagerTrainingPlanReceipt(command: command, resultRevision: revision)
@@ -232,7 +272,15 @@ enum ManagerTrainingError: LocalizedError {
             next.training = ManagerTrainingState(adoptedAt: world.gameDate, adoptedRevision: revision,
                 initialPlayers: world.players, plan: command.plan, receipts: [receipt])
         }
-        next.version = 2
+        if let settings = command.clubAI, next.training?.clubAI == nil {
+            let rotations = Dictionary(uniqueKeysWithValues: world.rules.teamIDs.filter { $0 != world.controlledClubID }.map { team in
+                (team, ManagerLineupRules.suggest(roster: world.roster(team)).rotation)
+            })
+            next.training?.clubAI = ManagerClubAIAdoption(settings: settings, adoptedAt: world.gameDate,
+                adoptedRevision: revision, commandID: command.id, rotations: rotations)
+            next.training?.version = 2
+        }
+        next.version = next.training?.clubAI == nil ? 2 : 3
         next.revision = revision
         return next
     }
@@ -253,9 +301,10 @@ enum ManagerTrainingError: LocalizedError {
         }
         var players = world.players
         for date in dates {
-            let computed = try day(date: date, players: players, world: world, plan: training.plan)
+            let aiVersion = training.clubAI.flatMap { resultRevision > $0.adoptedRevision ? 1 : nil }
+            let computed = try day(date: date, players: players, world: world, plan: training.plan, clubAIVersion: aiVersion)
             training.days.append(ManagerTrainingDay(date: date, resultRevision: resultRevision,
-                planCommandID: planReceipt.id, players: computed.results))
+                planCommandID: planReceipt.id, players: computed.results, clubAIVersion: aiVersion))
             players = computed.players
         }
         world.players = players; world.training = training
@@ -264,7 +313,8 @@ enum ManagerTrainingError: LocalizedError {
     static func preview(in world: ManagerWorld) throws -> [ManagerTrainingPlayerResult] {
         guard let training = world.training else { return [] }
         guard world.play?.activeMatch == nil else { throw ManagerTrainingError.activeMatch }
-        return try day(date: world.gameDate, players: world.players, world: world, plan: training.plan).results
+        return try day(date: world.gameDate, players: world.players, world: world, plan: training.plan,
+                       clubAIVersion: training.clubAI == nil ? nil : 1).results
     }
 
     private struct Workload {
@@ -304,11 +354,15 @@ enum ManagerTrainingError: LocalizedError {
     }
 
     static func day(date: String, players: [ManagerWorldPlayer], world: ManagerWorld,
-                    plan: ManagerTrainingPlan) throws -> (players: [ManagerWorldPlayer], results: [ManagerTrainingPlayerResult]) {
+                     plan: ManagerTrainingPlan, clubAIVersion: Int? = nil) throws -> (players: [ManagerWorldPlayer], results: [ManagerTrainingPlayerResult]) {
         _ = try GameDate(date)
         guard Set(players.map(\.id)).count == players.count else { throw ManagerTrainingError.invalidState }
         try plan.validate(roster: players.filter { $0.teamID == world.controlledClubID })
         let workload = try workloads(date: date, world: world)
+        guard clubAIVersion == nil || (clubAIVersion == 1 && world.training?.clubAI != nil) else {
+            throw ManagerTrainingError.invalidState
+        }
+        if clubAIVersion != nil { try world.training?.clubAI?.settings.validate() }
         guard Set(workload.keys).isSubset(of: Set(players.map(\.id))) else { throw ManagerTrainingError.invalidState }
         var updated: [ManagerWorldPlayer] = [], results: [ManagerTrainingPlayerResult] = []
         for original in players {
@@ -321,7 +375,15 @@ enum ManagerTrainingError: LocalizedError {
             }
             let gameCost = Int(activity.amount.rounded(.toNearestOrAwayFromZero))
             let afterGame = min(100, original.fatigue + min(100, gameCost))
-            let effectivePlan = original.teamID == world.controlledClubID ? plan : ManagerTrainingPlan()
+            let aiReason: ManagerClubAITrainingReason?
+            let effectivePlan: ManagerTrainingPlan
+            if original.teamID == world.controlledClubID {
+                effectivePlan = plan; aiReason = nil
+            } else if clubAIVersion == 1, let settings = world.training?.clubAI?.settings {
+                let reason = ManagerClubAIRules.trainingReason(afterGameFatigue: afterGame, settings: settings)
+                aiReason = reason
+                effectivePlan = ManagerTrainingPlan(focus: reason == .recovery ? .rest : .balanced)
+            } else { effectivePlan = ManagerTrainingPlan(); aiReason = nil }
             let targetAbilities = targets(for: original, plan: effectivePlan)
             let trainingCost = targetAbilities.isEmpty ? 0 : normalTrainingCost
             var player = original, changes: [ManagerTrainingAbilityChange] = []
@@ -339,7 +401,7 @@ enum ManagerTrainingError: LocalizedError {
             updated.append(player)
             results.append(ManagerTrainingPlayerResult(playerID: original.id, beforeFatigue: original.fatigue,
                 gameCost: gameCost, trainingCost: trainingCost, recovery: recovery,
-                afterFatigue: player.fatigue, changes: changes))
+                afterFatigue: player.fatigue, changes: changes, aiReason: aiReason))
         }
         return (updated, results)
     }

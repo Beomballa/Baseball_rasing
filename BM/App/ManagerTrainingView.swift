@@ -46,7 +46,13 @@ import CryptoKit
     private var roster: [ManagerWorldPlayer] { world.roster(career.teamID).sorted { $0.number < $1.number } }
     private var dirty: Bool { draft != baseline }
     private var locked: Bool { world.play?.activeMatch != nil }
-    private var canSave: Bool { !locked && !saving && (world.training == nil || dirty || failure != nil) }
+    private var canSave: Bool {
+        !locked && !saving && intent?.clubAI == nil && (world.training == nil || dirty || failure != nil)
+    }
+    private var canEnableClubAI: Bool {
+        world.training?.clubAI == nil && !dirty && !locked && !saving
+            && (intent == nil || intent?.clubAI != nil)
+    }
 
     var body: some View {
         GeometryReader { viewport in
@@ -56,6 +62,7 @@ import CryptoKit
                     ScrollView {
                         VStack(alignment: .leading, spacing: 16) {
                             summary
+                            clubAISection
                             planControls
                             settlementSummary
                             rosterSection
@@ -147,7 +154,7 @@ import CryptoKit
                 .overlay(Rectangle().strokeBorder(ManagerInfoPalette.rule, lineWidth: 1)).disabled(locked || saving)
                 .accessibilityIdentifier("managerTrainingTeamPlan").id("managerTrainingTeamPlan")
                 .accessibilityFocused($focused, equals: "managerTrainingTeamPlan")
-            if let failure {
+            if let failure, intent?.clubAI == nil {
                 Text("훈련 계획 저장 실패\n" + failure).managementFont(.body)
                     .foregroundStyle(ManagerInfoPalette.gold).fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("managerTrainingError")
@@ -165,7 +172,7 @@ import CryptoKit
     }
 
     private var saveTitle: String {
-        if intent != nil && failure != nil { return "같은 계획 다시 저장" }
+        if intent != nil && intent?.clubAI == nil && failure != nil { return "같은 계획 다시 저장" }
         return world.training == nil ? "훈련 운영 시작·계획 저장" : "계획 저장"
     }
 
@@ -190,6 +197,104 @@ import CryptoKit
                     .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("managerTrainingPreviewInfo")
             }
         }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(ManagerInfoPalette.panel)
+    }
+
+    private var clubAISection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("타 구단 운영").managementFont(.sectionTitle).foregroundStyle(ManagerInfoPalette.gold)
+                .accessibilityIdentifier("managerClubAIHeading").accessibilityValue(qa(clubAIValues))
+            if let adoption = world.training?.clubAI {
+                Text("적용 시작 " + adoption.adoptedAt).managementFont(.label)
+                    .accessibilityIdentifier("managerClubAIStatus")
+                Text("다른 9개 구단이 같은 성장·부담·회복 규칙으로 훈련과 휴식을 정합니다. 우리 팀의 계획과 확정 편성은 직접 관리합니다.")
+                    .managementFont(.body).fixedSize(horizontal: false, vertical: true)
+                clubAIPolicy
+                clubAILastDay
+                clubAILatestLineup
+            } else {
+                Text("아직 적용하지 않았습니다.").managementFont(.label)
+                    .accessibilityIdentifier("managerClubAIStatus")
+                Text("적용한 날부터 다른 9개 구단의 훈련·휴식과 다음 경기 기용에 사용합니다. 이전 기록과 우리 팀의 확정 편성은 바꾸지 않습니다.")
+                    .managementFont(.body).fixedSize(horizontal: false, vertical: true)
+                clubAIPolicy
+                if world.training == nil {
+                    Text("현재 팀 계획의 훈련 운영도 함께 시작합니다. 이 버튼만으로 선수 수치나 날짜를 진행하지 않습니다.")
+                        .managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if dirty {
+                    Text("먼저 우리 팀 계획을 저장하거나 초안을 버린 뒤 적용해 주세요.")
+                        .managementFont(.helper).foregroundStyle(ManagerInfoPalette.gold)
+                        .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("managerClubAIDirtyNotice")
+                }
+                if let failure, intent?.clubAI != nil {
+                    Text("타 구단 AI 적용 실패\n" + failure).managementFont(.body)
+                        .foregroundStyle(ManagerInfoPalette.gold).fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("managerClubAIError")
+                }
+                Button(intent?.clubAI != nil && failure != nil ? "같은 요청으로 다시 적용" : "타 구단 AI 적용", action: enableClubAI)
+                    .buttonStyle(ManagementButtonStyle()).disabled(!canEnableClubAI)
+                    .accessibilityIdentifier("managerClubAIEnable").accessibilityValue(qa(clubAIValues))
+            }
+        }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(ManagerInfoPalette.panel)
+    }
+
+    private var clubAIPolicy: some View {
+        Text("훈련·휴식 · 당일 경기 부담을 더한 피로가 40 이상이면 휴식, 미만이면 역할별 균형 훈련\n야수 기용 · 수비 능력 우선, DH·타순은 피로를 반영한 타격값\n선발 · 예정 선발 피로가 40을 넘으면 순환 중 첫 40 이하 투수, 없으면 예정 유지")
+            .managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
+            .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("managerClubAIPolicy")
+    }
+
+    @ViewBuilder private var clubAILastDay: some View {
+        if let day = world.training?.days.last(where: { $0.clubAIVersion != nil }) {
+            let rows = day.players.filter { $0.aiReason != nil }
+            let trained = rows.filter { $0.aiReason == .balanced }.count
+            let resting = rows.filter { $0.aiReason == .recovery }.count
+            VStack(alignment: .leading, spacing: 6) {
+                Text("최근 정산 · " + day.date).managementFont(.label)
+                Text("다른 9개 구단 \(rows.count)명 · 균형 훈련 \(trained)명 · 피로 회복 \(resting)명")
+                    .managementFont(.body).fixedSize(horizontal: false, vertical: true)
+                Text("이미 반영된 기록입니다. 출전일의 휴식에는 미출전 추가 회복을 적용하지 않습니다.")
+                    .managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }.accessibilityElement(children: .combine).accessibilityIdentifier("managerClubAILastDay")
+                .accessibilityValue(qa(["date": day.date, "players": String(rows.count), "trained": String(trained),
+                                        "resting": String(resting), "revision": String(day.resultRevision)]))
+        } else {
+            Text("아직 타 구단 훈련·휴식을 정산한 기록이 없습니다.").managementFont(.helper)
+                .foregroundStyle(ManagerInfoPalette.muted).fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("managerClubAINoDay")
+        }
+    }
+
+    @ViewBuilder private var clubAILatestLineup: some View {
+        if let match = world.play?.matches.last(where: {
+            $0.game.fixture.includes(world.controlledClubID) && $0.clubAIDecisions?.isEmpty == false
+        }), let decision = match.clubAIDecisions?.first {
+            let team = match.game.home.teamID == decision.teamID ? match.game.home : match.game.away
+            let starter = team.players.first { $0.id == decision.starterID }
+            VStack(alignment: .leading, spacing: 6) {
+                Text("최근 기용 · " + match.game.fixture.date).managementFont(.label)
+                ManagerInfoClubSummary(teamID: decision.teamID)
+                if let starter {
+                    Text("선발 #\(starter.number) " + starter.name).managementFont(.label)
+                }
+                Text(decision.starterReason.label)
+                    .managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
+                Text("저장된 9타순과 수비 편성입니다. 재열기로 다시 판단하지 않습니다.")
+                    .managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }.accessibilityIdentifier("managerClubAILatestLineup")
+                .accessibilityValue(qa(["fixtureID": match.game.fixture.id.uuidString, "teamID": decision.teamID,
+                                        "scheduledStarterID": decision.scheduledStarterID.uuidString,
+                                        "starterID": decision.starterID.uuidString, "batters": String(decision.battingValues.count),
+                                        "starterReason": decision.starterReason.rawValue,
+                                        "decisionFingerprint": fingerprint(decision)]))
+        } else {
+            Text("아직 타 구단 AI로 기용한 경기 기록이 없습니다.").managementFont(.helper)
+                .foregroundStyle(ManagerInfoPalette.muted).fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("managerClubAINoLineup")
+        }
     }
 
     private var rosterSection: some View {
@@ -364,12 +469,24 @@ import CryptoKit
         guard canSave else { return }
         let command = intent ?? ManagerSaveTrainingPlanCommand(id: UUID(), expectedRevision: world.revision,
             expectedGameDate: world.gameDate, plan: draft)
+        persist(command)
+    }
+
+    private func enableClubAI() {
+        guard canEnableClubAI else { return }
+        let command = intent ?? ManagerSaveTrainingPlanCommand(id: UUID(), expectedRevision: world.revision,
+            expectedGameDate: world.gameDate, plan: baseline, clubAI: .v1)
+        persist(command)
+    }
+
+    private func persist(_ command: ManagerSaveTrainingPlanCommand) {
         intent = command; lastCommandID = command.id; saving = true
         defer { saving = false }
         do {
             let saved = try ManagerWorldStore(profileURL: profileURL, write: write).saveTrainingPlan(command, for: career)
-            world = saved; baseline = draft; failure = nil; intent = nil
-            notice = "계획을 저장했습니다. 능력과 피로는 날짜를 넘길 때 정산합니다."
+            world = saved; draft = saved.training?.plan ?? draft; baseline = draft; failure = nil; intent = nil
+            notice = command.clubAI == nil ? "계획을 저장했습니다. 능력과 피로는 날짜를 넘길 때 정산합니다."
+                : "타 구단 AI를 적용했습니다. 기존 선수 상태와 경기·날짜는 그대로입니다."
             refreshPreview(); onChange(saved)
         } catch { failure = error.localizedDescription; notice = nil }
     }
@@ -434,6 +551,22 @@ import CryptoKit
          "storedFocus": world.training?.plan.focus.rawValue ?? "", "overrideCount": String(draft.overrides.count),
          "worldFingerprint": fingerprint(world), "recordsFingerprint": fingerprint(world.play?.matches.map(\.game) ?? []),
          "draftFingerprint": fingerprint(draft)]
+    }
+
+    private var clubAIValues: [String: String] {
+        guard isQA else { return [:] }
+        var values = identityValues
+        values["clubAIAdopted"] = String(world.training?.clubAI != nil)
+        values["clubAIAdoptedAt"] = world.training?.clubAI?.adoptedAt ?? ""
+        values["clubAICommandID"] = world.training?.clubAI?.commandID.uuidString ?? ""
+        values["clubAIRotationTeams"] = String(world.training?.clubAI?.rotations.count ?? 0)
+        values["playersFingerprint"] = fingerprint(world.players)
+        values["preparationFingerprint"] = fingerprint(world.preparation)
+        values["planFingerprint"] = fingerprint(world.training?.plan ?? ManagerTrainingPlan())
+        values["clubAIFingerprint"] = fingerprint(world.training?.clubAI)
+        values["clubAIDecisionsFingerprint"] = fingerprint(world.play?.matches.map(\.clubAIDecisions) ?? [])
+        values["clubAIDecisionCount"] = String(world.play?.matches.reduce(0) { $0 + ($1.clubAIDecisions?.count ?? 0) } ?? 0)
+        return values
     }
 
     private func playerValues(_ player: ManagerWorldPlayer) -> [String: String] {

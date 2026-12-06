@@ -88,13 +88,13 @@ import Foundation
               }),
               current.fixtures == world.fixtures, world.gameDate >= current.gameDate else { throw ManagerWorldError.conflict }
         if let training = current.training {
-            guard let updated = world.training,
-                  updated.version == training.version,
-                  updated.adoptedAt == training.adoptedAt,
-                  updated.adoptedRevision == training.adoptedRevision,
-                  updated.initialPlayers == training.initialPlayers,
-                  Array(updated.receipts.prefix(training.receipts.count)) == training.receipts,
-                  Array(updated.days.prefix(training.days.count)) == training.days else { throw ManagerWorldError.conflict }
+            guard let updated = world.training, updated.preservesPrefix(of: training) else { throw ManagerWorldError.conflict }
+        }
+        for match in current.play?.matches ?? [] {
+            guard let updated = world.play?.match(fixtureID: match.game.fixture.id),
+                  updated.clubAIDecisions == match.clubAIDecisions else {
+                throw ManagerWorldError.conflict
+            }
         }
         try world.validate(for: career)
         try connect(current, for: career)

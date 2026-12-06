@@ -14,8 +14,9 @@ import Foundation
         guard let confirmation = current.preparation?.confirmations.first(where: {
             $0.id == command.confirmationID && $0.fixtureID == fixture.id
         }) else { throw ManagerPlayError.missingConfirmation }
-        let home = try playTeam(fixture.homeID, in: current, play: play, confirmation: confirmation)
-        let away = try playTeam(fixture.awayID, in: current, play: play, confirmation: confirmation)
+        var decisions: [ManagerClubAILineupDecision] = []
+        let home = try playTeam(fixture.homeID, in: current, play: play, confirmation: confirmation, decisions: &decisions)
+        let away = try playTeam(fixture.awayID, in: current, play: play, confirmation: confirmation, decisions: &decisions)
         let game = try ManagerMatchEngine.make(fixture: fixture, home: home, away: away,
             rules: ManagerMatchRules(version: current.training == nil ? 1 : 2, maximumInnings: 9,
                                      battingFatigueVersion: current.training == nil ? nil : 1),
@@ -23,7 +24,8 @@ import Foundation
         let resultRevision = current.revision + 1
         play.matches.append(ManagerPlayedMatch(game: game, startCommand: command, confirmation: confirmation,
             startedRevision: resultRevision, completedRevision: nil,
-            rotationBefore: [home.teamID: home.starterID, away.teamID: away.starterID], rotationAfter: [:]))
+            rotationBefore: [home.teamID: home.starterID, away.teamID: away.starterID], rotationAfter: [:],
+            clubAIDecisions: current.training?.clubAI == nil ? nil : decisions.sorted { $0.teamID < $1.teamID }))
         play.receipts.append(ManagerPlayReceipt(command: payload, resultRevision: resultRevision,
             resultingGameDate: current.gameDate, resultEventCount: nil, closedDates: [], closedFixtureIDs: []))
         var next = current; next.play = play; next.revision = resultRevision
@@ -60,8 +62,9 @@ import Foundation
             for (team, starter) in play.matches[index].rotationAfter { play.nextStarters[team] = starter }
             for fixture in fixtures where fixture.id != game.fixture.id {
                 guard play.match(fixtureID: fixture.id) == nil else { throw ManagerPlayError.invalidTransition }
-                let home = try playTeam(fixture.homeID, in: current, play: play, confirmation: nil)
-                let away = try playTeam(fixture.awayID, in: current, play: play, confirmation: nil)
+                var decisions: [ManagerClubAILineupDecision] = []
+                let home = try playTeam(fixture.homeID, in: current, play: play, confirmation: nil, decisions: &decisions)
+                let away = try playTeam(fixture.awayID, in: current, play: play, confirmation: nil, decisions: &decisions)
                 var simulated = try ManagerMatchEngine.make(fixture: fixture, home: home, away: away,
                     rules: ManagerMatchRules(version: current.training == nil ? 1 : 2, maximumInnings: 9,
                                              battingFatigueVersion: current.training == nil ? nil : 1),
@@ -69,7 +72,8 @@ import Foundation
                 try ManagerMatchEngine.finish(&simulated)
                 var match = ManagerPlayedMatch(game: simulated, startCommand: nil, confirmation: nil,
                     startedRevision: resultRevision, completedRevision: resultRevision,
-                    rotationBefore: [home.teamID: home.starterID, away.teamID: away.starterID], rotationAfter: [:])
+                    rotationBefore: [home.teamID: home.starterID, away.teamID: away.starterID], rotationAfter: [:],
+                    clubAIDecisions: current.training?.clubAI == nil ? nil : decisions.sorted { $0.teamID < $1.teamID })
                 match.rotationAfter = try match.followingStarters()
                 for (team, starter) in match.rotationAfter { play.nextStarters[team] = starter }
                 play.matches.append(match)
@@ -122,12 +126,18 @@ import Foundation
     }
 
     private func playTeam(_ teamID: String, in world: ManagerWorld, play: ManagerSeasonPlay,
-                          confirmation: ManagerConfirmLineupCommand?) throws -> ManagerMatchTeam {
+                           confirmation: ManagerConfirmLineupCommand?,
+                           decisions: inout [ManagerClubAILineupDecision]) throws -> ManagerMatchTeam {
         let roster = world.roster(teamID)
         let lineup: ManagerLineup, starter: UUID
         if teamID == world.controlledClubID {
             guard let confirmation else { throw ManagerPlayError.missingConfirmation }
             lineup = confirmation.lineup; starter = confirmation.starterID
+        } else if let ai = world.training?.clubAI {
+            guard let rotation = ai.rotations[teamID] else { throw ManagerWorldError.invalidFile }
+            let selected = try ManagerClubAIRules.select(roster: roster, teamID: teamID,
+                rotation: rotation, scheduledStarterID: play.nextStarters[teamID], settings: ai.settings)
+            lineup = selected.lineup; starter = selected.starterID; decisions.append(selected.decision)
         } else {
             lineup = ManagerLineupRules.suggest(roster: roster)
             guard let candidate = play.nextRotationStarter(in: lineup, teamID: teamID) else { throw ManagerWorldError.invalidFile }

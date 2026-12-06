@@ -91,8 +91,10 @@ struct ManagerWorld: Codable, Equatable, Identifiable {
 
     @MainActor func validate(for career: ManagerCareer) throws {
         func require(_ condition: Bool) throws { if !condition { throw ManagerWorldError.invalidFile } }
-        try require((version == 1 || version == 2) && generationVersion == 1 && rules.version == 1 && revision >= 0)
-        try require(version == 1 ? training == nil : training != nil)
+        try require((1...3).contains(version) && generationVersion == 1 && rules.version == 1 && revision >= 0)
+        try require((version == 1 && training == nil)
+                    || (version == 2 && training?.version == 1 && training?.clubAI == nil)
+                    || (version == 3 && training?.version == 2 && training?.clubAI != nil))
         try require(managerID == career.id && managerName == career.name && controlledClubID == career.teamID)
         try require(leagueID == career.leagueID && startDate == career.startDate && seasonYear == 2026)
         try require(leagueID == "domestic-first" && rules.teamIDs.contains(controlledClubID))

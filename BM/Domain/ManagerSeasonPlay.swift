@@ -57,6 +57,7 @@ struct ManagerPlayedMatch: Codable, Equatable {
     /// Actual starters used by this immutable pair of five-person rotations.
     let rotationBefore: [String: UUID]
     var rotationAfter: [String: UUID]
+    var clubAIDecisions: [ManagerClubAILineupDecision]? = nil
 
     func followingStarters() throws -> [String: UUID] {
         var result: [String: UUID] = [:]
@@ -134,16 +135,27 @@ struct ManagerSeasonPlay: Codable, Equatable {
             } else {
                 try require(match.startCommand == nil && match.confirmation == nil && match.completedRevision == match.startedRevision)
             }
+            let ai = world.training?.clubAI.flatMap { match.startedRevision > $0.adoptedRevision ? $0 : nil }
+            var decisions: [ManagerClubAILineupDecision] = []
             for team in [game.home, game.away] where team.teamID != world.controlledClubID {
-                let proposed = ManagerLineupRules.suggest(roster: team.players)
                 let prior = matches.filter { other in
                     other.completedRevision.map { $0 < match.startedRevision } == true
                         && (other.game.home.teamID == team.teamID || other.game.away.teamID == team.teamID)
                 }.max { ($0.completedRevision ?? 0) < ($1.completedRevision ?? 0) }
                 let cursor = prior?.rotationAfter[team.teamID]
-                let starter = cursor.flatMap { proposed.rotation.contains($0) ? $0 : nil } ?? proposed.rotation.first
-                try require(team.lineup == proposed && team.starterID == starter)
+                if let ai {
+                    guard let rotation = ai.rotations[team.teamID] else { throw ManagerWorldError.invalidFile }
+                    let selected = try ManagerClubAIRules.select(roster: team.players, teamID: team.teamID,
+                        rotation: rotation, scheduledStarterID: cursor, settings: ai.settings)
+                    try require(team.lineup == selected.lineup && team.starterID == selected.starterID)
+                    decisions.append(selected.decision)
+                } else {
+                    let proposed = ManagerLineupRules.suggest(roster: team.players)
+                    let starter = cursor.flatMap { proposed.rotation.contains($0) ? $0 : nil } ?? proposed.rotation.first
+                    try require(team.lineup == proposed && team.starterID == starter)
+                }
             }
+            try require(match.clubAIDecisions == (ai == nil ? nil : decisions.sorted { $0.teamID < $1.teamID }))
         }
         try require(nextStarters == expectedCursors)
         let completed = matches.filter { $0.completedRevision != nil }

@@ -18,7 +18,13 @@ import Foundation
               command.expectedRevision == current.revision,
               command.expectedGameDate == current.gameDate else { throw ManagerWorldError.conflict }
         try command.plan.validate(roster: current.roster(current.controlledClubID))
+        try command.clubAI?.validate()
+        if let existing = current.training?.clubAI, let requested = command.clubAI, existing.settings != requested {
+            throw ManagerTrainingError.conflict
+        }
+        let adoptingAI = command.clubAI != nil && current.training?.clubAI == nil
         if let plan = current.training?.plan,
+           !adoptingAI,
            plan.focus == command.plan.focus,
            plan.overrides.sorted(by: { $0.playerID.uuidString < $1.playerID.uuidString })
             == command.plan.overrides.sorted(by: { $0.playerID.uuidString < $1.playerID.uuidString }) {

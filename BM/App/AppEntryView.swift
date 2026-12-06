@@ -726,7 +726,7 @@ struct AppEntryVerification: View {
             if managerScenario == "failure", !FileManager.default.fileExists(atPath: managerFile.path) {
                 try Data("invalid QA manager profile".utf8).write(to: managerFile, options: .atomic)
             }
-            if ["list", "world-write-failure", "world-corrupt", "world-rest-day", "lineup-write-failure", "match-ready", "match-write-failure", "season-records", "season-empty", "season-partial", "season-legacy", "training-ready", "training-write-failure", "training-active"].contains(managerScenario), !FileManager.default.fileExists(atPath: managerFile.path) {
+            if ["list", "world-write-failure", "world-corrupt", "world-rest-day", "lineup-write-failure", "match-ready", "match-write-failure", "season-records", "season-empty", "season-partial", "season-legacy", "training-ready", "training-write-failure", "training-active", "club-ai-ready", "club-ai-active"].contains(managerScenario), !FileManager.default.fileExists(atPath: managerFile.path) {
                 let managers = ManagerCareerStore(url: managerFile)
                 for teamID in ["pro-stars", "pro-gears"] {
                     var draft = ManagerDraft(); draft.name = "한지훈"; draft.teamID = teamID
@@ -749,9 +749,9 @@ struct AppEntryVerification: View {
                         try prepareSeasonWorld(career, profileURL: managerFile, sample: index == 0 ? managerScenario : "season-empty")
                     }
                 }
-                if managerScenario.hasPrefix("training-") {
+                if managerScenario.hasPrefix("training-") || managerScenario.hasPrefix("club-ai-") {
                     for (index, career) in try managers.load().enumerated() {
-                        let sample = index == 0 ? (managerScenario == "training-active" ? "season-records" : "training-ready") : "season-empty"
+                        let sample = index == 0 ? (["training-active", "club-ai-active"].contains(managerScenario) ? "season-records" : "training-ready") : "season-empty"
                         try prepareSeasonWorld(career, profileURL: managerFile, sample: sample)
                     }
                 }
