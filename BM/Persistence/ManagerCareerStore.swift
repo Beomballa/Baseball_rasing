@@ -45,10 +45,12 @@ enum ManagerCareerError: LocalizedError {
 
     let url: URL
     private let write: Write
+    private let checkWorkspace: Bool
 
-    init(url: URL, write: @escaping Write = { try $0.write(to: $1, options: .atomic) }) {
+    init(url: URL, write: @escaping Write = { try $0.write(to: $1, options: .atomic) }, checkWorkspace: Bool = true) {
         self.url = url
         self.write = write
+        self.checkWorkspace = checkWorkspace
     }
 
     static func defaultURL() throws -> URL {
@@ -66,6 +68,7 @@ enum ManagerCareerError: LocalizedError {
     }
 
     func load() throws -> [ManagerCareer] {
+        if checkWorkspace { try ManagerBackupStore.assertActiveProfile(url) }
         let data: Data
         do { data = try Data(contentsOf: url) }
         catch let error as CocoaError where error.code == .fileReadNoSuchFile { return [] }
@@ -102,6 +105,7 @@ enum ManagerCareerError: LocalizedError {
         careers.append(career)
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
         let data = try encoder.encode(File(version: 1, careers: careers))
+        if checkWorkspace { try ManagerBackupStore.assertActiveProfile(url) }
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try write(data, url)
         return career

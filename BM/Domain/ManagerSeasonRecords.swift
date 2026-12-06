@@ -64,7 +64,7 @@ struct ManagerSeasonSnapshot: Equatable {
             guard roster.count == 26, roster.filter({ $0.role == .batter }).count == 14,
                   roster.filter({ $0.role == .pitcher }).count == 12,
                   Set(roster.map(\.number)).count == 26,
-                  roster.allSatisfy({ (1...26).contains($0.number) && $0.abilities.values.allSatisfy { $0.isFinite && (0...100).contains($0) } }),
+                  roster.allSatisfy({ (1...26).contains($0.number) && (0...100).contains($0.fatigue) && $0.abilities.values.allSatisfy { $0.isFinite && (0...100).contains($0) } }),
                   let club = world.clubs.first(where: { $0.id == team }), club.playerIDs.count == 26,
                   Set(club.playerIDs) == Set(roster.map(\.id)) else { throw ManagerWorldError.invalidFile }
         }
@@ -142,9 +142,10 @@ struct ManagerSeasonSnapshot: Equatable {
                   game.fixture.date <= world.gameDate, try GameDate(game.fixture.date).year == world.seasonYear,
                   game.rules.version == 1, game.rules.maximumInnings == 9,
                   game.seed == ManagerSeasonPlay.seed(world: world, fixture: game.fixture),
-                  game.home.players == world.roster(game.home.teamID), game.away.players == world.roster(game.away.teamID),
                   match.startedRevision >= 1, match.startedRevision <= world.revision,
                   game.complete == (match.completedRevision != nil) else { throw ManagerWorldError.invalidFile }
+            try game.home.validateRoster(in: world, historical: match.completedRevision != nil)
+            try game.away.validateRoster(in: world, historical: match.completedRevision != nil)
             if let revision = match.completedRevision {
                 guard revision >= match.startedRevision, revision <= world.revision else { throw ManagerWorldError.invalidFile }
             } else {

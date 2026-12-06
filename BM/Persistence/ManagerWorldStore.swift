@@ -6,6 +6,8 @@ import Foundation
     let connectionDirectory: URL
     private let write: Write
     private let connectionWrite: Write
+    private let profileURL: URL
+    private let checkWorkspace: Bool
 
     private struct Connection: Codable, Equatable {
         enum Phase: String, Codable { case initializing, connected }
@@ -17,17 +19,20 @@ import Foundation
     }
 
     init(profileURL: URL, write: @escaping Write = { try $0.write(to: $1, options: .atomic) },
-         connectionWrite: @escaping Write = { try $0.write(to: $1, options: .atomic) }) {
+         connectionWrite: @escaping Write = { try $0.write(to: $1, options: .atomic) }, checkWorkspace: Bool = true) {
         directory = profileURL.appendingPathExtension("worlds-v1")
         connectionDirectory = profileURL.appendingPathExtension("connections-v1")
         self.write = write
         self.connectionWrite = connectionWrite
+        self.profileURL = profileURL
+        self.checkWorkspace = checkWorkspace
     }
 
     func url(for managerID: UUID) -> URL { directory.appendingPathComponent(managerID.uuidString + ".json") }
     func connectionURL(for managerID: UUID) -> URL { connectionDirectory.appendingPathComponent(managerID.uuidString + ".json") }
 
     func load(for career: ManagerCareer) throws -> ManagerWorld? {
+        if checkWorkspace { try ManagerBackupStore.assertActiveProfile(profileURL) }
         let connection = try readConnection(for: career)
         let data: Data
         do { data = try Data(contentsOf: url(for: career.id)) }
@@ -78,6 +83,9 @@ import Foundation
               current.id == world.id, current.seed == world.seed, current.rules == world.rules,
               current.generationVersion == world.generationVersion,
               Set(current.players.map(\.id)) == Set(world.players.map(\.id)),
+              current.players.allSatisfy({ original in
+                  world.players.first(where: { $0.id == original.id }).map { original.hasSameIdentity(as: $0) } == true
+              }),
               current.fixtures == world.fixtures, world.gameDate >= current.gameDate else { throw ManagerWorldError.conflict }
         try world.validate(for: career)
         try connect(current, for: career)
@@ -101,6 +109,7 @@ import Foundation
     }
 
     private func saveConnection(_ world: ManagerWorld, for career: ManagerCareer, phase: Connection.Phase) throws {
+        if checkWorkspace { try ManagerBackupStore.assertActiveProfile(profileURL) }
         let connection = Connection(version: 1, managerID: career.id, worldID: world.id, seed: world.seed, phase: phase)
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
         let data = try encoder.encode(connection)
@@ -109,6 +118,7 @@ import Foundation
     }
 
     private func persist(_ world: ManagerWorld, for career: ManagerCareer) throws {
+        if checkWorkspace { try ManagerBackupStore.assertActiveProfile(profileURL) }
         try world.validate(for: career)
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
         let data = try encoder.encode(world)

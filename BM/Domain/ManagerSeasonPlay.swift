@@ -106,7 +106,8 @@ struct ManagerSeasonPlay: Codable, Equatable {
             try game.validate()
             try require(world.fixtures.contains(game.fixture) && game.fixture.date >= adoptedAt && game.fixture.date <= world.gameDate)
             try require(game.rules.version == 1 && game.rules.maximumInnings == 9 && game.seed == Self.seed(world: world, fixture: game.fixture))
-            try require(game.home.players == world.roster(game.home.teamID) && game.away.players == world.roster(game.away.teamID))
+            try game.home.validateRoster(in: world, historical: match.completedRevision != nil)
+            try game.away.validateRoster(in: world, historical: match.completedRevision != nil)
             try require(match.startedRevision >= 1 && match.startedRevision <= world.revision)
             try require(match.rotationBefore == [game.home.teamID: game.home.starterID, game.away.teamID: game.away.starterID])
             if let completed = match.completedRevision {
@@ -131,7 +132,7 @@ struct ManagerSeasonPlay: Codable, Equatable {
                 try require(match.startCommand == nil && match.confirmation == nil && match.completedRevision == match.startedRevision)
             }
             for team in [game.home, game.away] where team.teamID != world.controlledClubID {
-                let proposed = ManagerLineupRules.suggest(roster: world.roster(team.teamID))
+                let proposed = ManagerLineupRules.suggest(roster: team.players)
                 let prior = matches.filter { other in
                     other.completedRevision.map { $0 < match.startedRevision } == true
                         && (other.game.home.teamID == team.teamID || other.game.away.teamID == team.teamID)

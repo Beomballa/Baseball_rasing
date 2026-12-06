@@ -38,6 +38,20 @@ struct ManagerMatchTeam: Codable, Equatable {
         }
     }
 
+    /// Completed games retain their original team and ability snapshot; active games still lock the current roster.
+    func validateRoster(in world: ManagerWorld, historical: Bool) throws {
+        guard historical else {
+            guard players == world.roster(teamID) else { throw ManagerWorldError.invalidFile }
+            return
+        }
+        guard Set(world.players.map(\.id)).count == world.players.count,
+              Set(players.map(\.number)).count == players.count else { throw ManagerWorldError.invalidFile }
+        let current = Dictionary(uniqueKeysWithValues: world.players.map { ($0.id, $0) })
+        guard players.allSatisfy({ saved in
+            current[saved.id].map { saved.hasSameIdentity(as: $0) } == true
+        }) else { throw ManagerWorldError.invalidFile }
+    }
+
     /// The pitching slot is the actual starter; the DH stays only in the separate batting order.
     @MainActor func fielders() throws -> [MatchNPCPlayer] {
         try DetailedFieldRules.names.map { position in

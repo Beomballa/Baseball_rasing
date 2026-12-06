@@ -46,7 +46,14 @@ struct ManagerPreparationState: Codable, Equatable {
             try require(command.expectedRevision >= 0 && command.expectedRevision < world.revision)
             let date = try GameDate(command.expectedGameDate)
             try require(date >= start && date <= current)
-            try require(ManagerLineupRules.issues(command.lineup, in: world).isEmpty)
+            let played = world.play?.matches.first { $0.confirmation == command && $0.game.fixture.id == command.fixtureID }
+            let roster: [ManagerWorldPlayer]
+            if let played {
+                roster = played.game.home.teamID == world.controlledClubID ? played.game.home.players : played.game.away.players
+            } else {
+                roster = world.roster(world.controlledClubID)
+            }
+            try require(ManagerLineupRules.issues(command.lineup, roster: roster).isEmpty)
             try require(command.lineup.rotation.contains(command.starterID))
             let completedAtCommand = world.play?.completedFixtureIDs(asOfRevision: command.expectedRevision) ?? []
             try require(world.controlledFixtures.first {
@@ -70,7 +77,10 @@ enum ManagerLineupError: LocalizedError {
 
 @MainActor enum ManagerLineupRules {
     static func issues(_ lineup: ManagerLineup, in world: ManagerWorld) -> [String] {
-        let roster = world.roster(world.controlledClubID)
+        issues(lineup, roster: world.roster(world.controlledClubID))
+    }
+
+    static func issues(_ lineup: ManagerLineup, roster: [ManagerWorldPlayer]) -> [String] {
         let batters = Set(roster.filter { $0.role == .batter }.map(\.id))
         let pitchers = Set(roster.filter { $0.role == .pitcher }.map(\.id))
         let battingIDs = Set(lineup.battingOrder)

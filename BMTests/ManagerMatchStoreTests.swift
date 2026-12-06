@@ -422,4 +422,136 @@ import XCTest
             expectedEventCount: try XCTUnwrap(advanced.play?.activeMatch?.game.events.count))
         XCTAssertThrowsError(try store.advanceMatch(collision, for: career))
     }
+
+    func testCompletedSnapshotsSurviveCurrentAbilityAndFatigueCommitReopenAndSeasonReads() throws {
+        let folder = try folder(); defer { try? FileManager.default.removeItem(at: folder) }
+        let career = ManagerCareer(id: UUID(uuidString: "A3419000-2026-4000-8000-000000000030")!, name: "한지훈",
+            teamID: "pro-stars", leagueID: "domestic-first", startDate: "2026-04-01", gameDate: "2026-04-01")
+        let profileURL = folder.appendingPathComponent("profiles.json"); var writes = 0
+        let store = ManagerWorldStore(profileURL: profileURL, write: { data, url in
+            writes += 1; try data.write(to: url, options: .atomic)
+        })
+        let ready = try prepared(store, career: career)
+        let done = try finish(store.startMatch(startCommand(ready), for: career), store: store, career: career)
+        let historical = try XCTUnwrap(done.play), before = try ManagerSeasonRecords.snapshot(in: done)
+        XCTAssertEqual(historical.matches.count, 5); XCTAssertNil(historical.activeMatch)
+        var changed = done; changed.revision += 1
+        for index in changed.players.indices {
+            changed.players[index].abilities.contact = 100 - done.players[index].abilities.contact
+            changed.players[index].abilities.defense = 100 - done.players[index].abilities.defense
+            changed.players[index].abilities.stamina = 100 - done.players[index].abilities.stamina
+            changed.players[index].abilities.control = 100 - done.players[index].abilities.control
+            changed.players[index].fatigue = (done.players[index].fatigue + 17) % 101
+        }
+        XCTAssertNotEqual(changed.players, done.players)
+        let beforeWrites = writes
+        try store.commit(changed, for: career, expectedRevision: done.revision)
+        XCTAssertEqual(writes, beforeWrites + 1)
+        let committedBytes = try Data(contentsOf: store.url(for: career.id))
+        let reopenedStore = ManagerWorldStore(profileURL: profileURL)
+        let reopened = try reopenedStore.open(for: career), after = try ManagerSeasonRecords.snapshot(in: reopened)
+        XCTAssertEqual(reopened, changed); XCTAssertEqual(after.players, changed.players)
+        XCTAssertEqual(reopened.play, historical)
+        XCTAssertEqual(reopened.play?.matches.map { $0.game.events }, historical.matches.map { $0.game.events })
+        XCTAssertEqual(reopened.play?.matches.map { $0.game.rngState }, historical.matches.map { $0.game.rngState })
+        XCTAssertEqual(after.standings, before.standings)
+        XCTAssertEqual(after.batters.map(\.counts), before.batters.map(\.counts))
+        XCTAssertEqual(after.pitchers.map(\.counts), before.pitchers.map(\.counts))
+        XCTAssertEqual(after.batters.map(\.games), before.batters.map(\.games))
+        XCTAssertEqual(after.pitchers.map(\.games), before.pitchers.map(\.games))
+        XCTAssertEqual(after.batters.map(\.contributingFixtureIDs), before.batters.map(\.contributingFixtureIDs))
+        XCTAssertEqual(after.pitchers.map(\.contributingFixtureIDs), before.pitchers.map(\.contributingFixtureIDs))
+        XCTAssertEqual(after.completedMatchCount, before.completedMatchCount)
+        XCTAssertEqual(reopened.gameDate, done.gameDate)
+        XCTAssertEqual(try Data(contentsOf: reopenedStore.url(for: career.id)), committedBytes)
+        XCTAssertEqual(writes, beforeWrites + 1)
+    }
+
+    func testActiveSnapshotRejectsCurrentAbilityOrFatigueChangesWithoutWriting() throws {
+        let folder = try folder(); defer { try? FileManager.default.removeItem(at: folder) }
+        let career = ManagerCareer(id: UUID(uuidString: "A3419000-2026-4000-8000-000000000031")!, name: "한지훈",
+            teamID: "pro-stars", leagueID: "domestic-first", startDate: "2026-04-01", gameDate: "2026-04-01")
+        var writes = 0
+        let store = ManagerWorldStore(profileURL: folder.appendingPathComponent("profiles.json"), write: { data, url in
+            writes += 1; try data.write(to: url, options: .atomic)
+        })
+        let ready = try prepared(store, career: career)
+        let active = try store.startMatch(startCommand(ready), for: career)
+        let participant = try XCTUnwrap(active.play?.activeMatch?.game.home.players.first)
+        let index = try XCTUnwrap(active.players.firstIndex { $0.id == participant.id })
+        let bytes = try Data(contentsOf: store.url(for: career.id)), beforeWrites = writes
+        for changeFatigue in [false, true] {
+            var changed = active; changed.revision += 1
+            if changeFatigue { changed.players[index].fatigue = (participant.fatigue + 17) % 101 }
+            else { changed.players[index].abilities.contact = participant.abilities.contact == 100 ? 99 : 100 }
+            XCTAssertThrowsError(try store.commit(changed, for: career, expectedRevision: active.revision))
+            XCTAssertEqual(writes, beforeWrites)
+            XCTAssertEqual(try Data(contentsOf: store.url(for: career.id)), bytes)
+            XCTAssertEqual(try store.load(for: career), active)
+        }
+    }
+
+    func testUnplayedPlayerPermanentIdentityCannotBeChangedThroughCommit() throws {
+        let folder = try folder(); defer { try? FileManager.default.removeItem(at: folder) }
+        let career = ManagerCareer(id: UUID(uuidString: "A3419000-2026-4000-8000-000000000032")!, name: "한지훈",
+            teamID: "pro-stars", leagueID: "domestic-first", startDate: "2026-04-01", gameDate: "2026-04-01")
+        var writes = 0
+        let store = ManagerWorldStore(profileURL: folder.appendingPathComponent("profiles.json"), write: { data, url in
+            writes += 1; try data.write(to: url, options: .atomic)
+        })
+        let original = try store.open(for: career), player = try XCTUnwrap(original.players.first)
+        XCTAssertNil(original.play)
+        let replacements = [
+            ManagerWorldPlayer(id: player.id, name: "다른이름", birthDate: player.birthDate, number: player.number,
+                teamID: player.teamID, role: player.role, position: player.position, abilities: player.abilities, fatigue: player.fatigue),
+            ManagerWorldPlayer(id: player.id, name: player.name, birthDate: "1988-01-01", number: player.number,
+                teamID: player.teamID, role: player.role, position: player.position, abilities: player.abilities, fatigue: player.fatigue)
+        ]
+        let bytes = try Data(contentsOf: store.url(for: career.id)), beforeWrites = writes
+        for replacement in replacements {
+            var changed = original; changed.revision += 1; changed.players[0] = replacement
+            try changed.validate(for: career)
+            XCTAssertThrowsError(try store.commit(changed, for: career, expectedRevision: original.revision))
+            XCTAssertEqual(writes, beforeWrites)
+            XCTAssertEqual(try Data(contentsOf: store.url(for: career.id)), bytes)
+            XCTAssertEqual(try store.open(for: career), original)
+        }
+    }
+
+    func testCompletedSnapshotForeignUUIDAndIdentityTamperingAreRejectedWithoutReplacingSavedBytes() throws {
+        let folder = try folder(); defer { try? FileManager.default.removeItem(at: folder) }
+        let career = ManagerCareer(id: UUID(uuidString: "A3419000-2026-4000-8000-000000000030")!, name: "한지훈",
+            teamID: "pro-stars", leagueID: "domestic-first", startDate: "2026-04-01", gameDate: "2026-04-01")
+        var writes = 0
+        let store = ManagerWorldStore(profileURL: folder.appendingPathComponent("profiles.json"), write: { data, url in
+            writes += 1; try data.write(to: url, options: .atomic)
+        })
+        let ready = try prepared(store, career: career)
+        let done = try finish(store.startMatch(startCommand(ready), for: career), store: store, career: career)
+        let url = store.url(for: career.id), original = try Data(contentsOf: url), beforeWrites = writes
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: original) as? [String: Any])
+        let runtime = try XCTUnwrap(object["play"] as? [String: Any])
+        let matches = try XCTUnwrap(runtime["matches"] as? [[String: Any]])
+        XCTAssertEqual(matches.count, 5)
+        for (key, value) in [("id", "A3419000-2026-4000-8000-FFFFFFFFFFFF"), ("name", "다른이름")] {
+            var game = try XCTUnwrap(matches[0]["game"] as? [String: Any])
+            var home = try XCTUnwrap(game["home"] as? [String: Any])
+            var players = try XCTUnwrap(home["players"] as? [[String: Any]])
+            players[0][key] = value; home["players"] = players; game["home"] = home
+            var alteredMatches = matches; alteredMatches[0]["game"] = game
+            var alteredRuntime = runtime; alteredRuntime["matches"] = alteredMatches
+            var altered = object; altered["play"] = alteredRuntime
+            let corrupted = try JSONSerialization.data(withJSONObject: altered, options: [.sortedKeys])
+            try corrupted.write(to: url, options: .atomic)
+            let decoded = try JSONDecoder().decode(ManagerWorld.self, from: corrupted)
+            XCTAssertThrowsError(try store.load(for: career))
+            XCTAssertThrowsError(try store.open(for: career))
+            XCTAssertThrowsError(try ManagerSeasonRecords.snapshot(in: decoded))
+            XCTAssertEqual(writes, beforeWrites)
+            XCTAssertEqual(try Data(contentsOf: url), corrupted)
+        }
+        try original.write(to: url, options: .atomic)
+        XCTAssertEqual(try store.load(for: career), done)
+        XCTAssertEqual(writes, beforeWrites)
+    }
 }

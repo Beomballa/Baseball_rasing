@@ -11,6 +11,10 @@ struct AppEntryView: View {
     var managerStoreURL: URL?
     var managerWrite: ManagerCareerStore.Write = { try $0.write(to: $1, options: .atomic) }
     var managerWorldWrite: ManagerWorldStore.Write = { try $0.write(to: $1, options: .atomic) }
+    var backupWrite: ManagerBackupStore.Write = { try $0.write(to: $1, options: .atomic) }
+    var backupPointerWrite: ManagerBackupStore.Write = { try $0.write(to: $1, options: .atomic) }
+    var backupImportData: (() throws -> Data)?
+    var backupExport: ((Data) throws -> Void)?
     @Environment(\.modelContext) private var context
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var showingPlayers = false
@@ -76,7 +80,9 @@ struct AppEntryView: View {
             }
         }
         .fullScreenCover(isPresented: $showingManager, onDismiss: { focused = "manager" }) {
-            ManagerEntryView(storeURL: managerStoreURL, write: managerWrite, worldWrite: managerWorldWrite) { showingManager = false }
+            ManagerEntryView(storeURL: managerStoreURL, write: managerWrite, worldWrite: managerWorldWrite,
+                             backupWrite: backupWrite, backupPointerWrite: backupPointerWrite,
+                             backupImportData: backupImportData, backupExport: backupExport) { showingManager = false }
         }
         .fullScreenCover(item: $opened, onDismiss: {
             reload(); focused = selectedID?.uuidString
@@ -555,6 +561,8 @@ struct AppEntryVerification: View {
     @State private var managerFailureRemaining = true
     @State private var detailFailureRemaining = true
     @State private var managerURL: URL?
+    @State private var backupArchiveURL: URL?
+    @State private var backupFailureRemaining = true
     @State private var schools: [School] = []
     @State private var error: String?
     private var scenario: String {
@@ -618,7 +626,26 @@ struct AppEntryVerification: View {
                         }
                     }
                     try data.write(to: url, options: .atomic)
-                }).modelContainer(protection?.container ?? container)
+                }, backupWrite: { data, url in
+                    if managerScenario == "backup-write-failure", backupFailureRemaining,
+                       url.path.contains(".manager-generations-v1/") {
+                        backupFailureRemaining = false
+                        throw CocoaError(.fileWriteOutOfSpace)
+                    }
+                    try data.write(to: url, options: .atomic)
+                }, backupPointerWrite: { data, url in
+                    if managerScenario == "backup-pointer-failure", backupFailureRemaining {
+                        backupFailureRemaining = false
+                        throw CocoaError(.fileWriteOutOfSpace)
+                    }
+                    try data.write(to: url, options: .atomic)
+                }, backupImportData: managerScenario.hasPrefix("backup-") ? {
+                    guard let backupArchiveURL else { throw CocoaError(.fileReadNoSuchFile) }
+                    return try Data(contentsOf: backupArchiveURL)
+                } : nil, backupExport: managerScenario.hasPrefix("backup-") ? { data in
+                    guard let managerURL else { throw CocoaError(.fileWriteNoPermission) }
+                    try data.write(to: managerURL.appendingPathExtension("qa-export.json"), options: .atomic)
+                } : nil).modelContainer(protection?.container ?? container)
                     .environment(\.saveProtection, protection).id(protection?.generation)
             } else if let error { Text(error).accessibilityIdentifier("entryQAError") }
             else { AppEntryLoadingView() }
@@ -720,6 +747,34 @@ struct AppEntryVerification: View {
                     world.gameDate = "2026-04-02"; world.revision = 1
                     try worlds.commit(world, for: career, expectedRevision: 0)
                 }
+            }
+            if managerScenario.hasPrefix("backup-") {
+                let archive = managerFile.appendingPathExtension("qa-import.json")
+                if !FileManager.default.fileExists(atPath: managerFile.path) {
+                    let managers = ManagerCareerStore(url: managerFile)
+                    var first = ManagerDraft(id: UUID(uuidString: "A0B00001-0000-4000-8000-000000000001")!)
+                    first.name = "백업감독"; first.teamID = "pro-stars"
+                    let career = try managers.create(first)
+                    try prepareSeasonWorld(career, profileURL: managerFile, sample: "season-records")
+                    let service = ManagerBackupStore(profileURL: managerFile)
+                    try service.exportData().write(to: archive, options: .atomic)
+                    let worlds = ManagerWorldStore(profileURL: managerFile)
+                    if let current = try worlds.load(for: career), let active = current.play?.activeMatch {
+                        _ = try worlds.advanceMatch(ManagerAdvanceMatchCommand(id: UUID(), expectedRevision: current.revision,
+                            expectedGameDate: current.gameDate, fixtureID: active.game.fixture.id,
+                            expectedEventCount: active.game.events.count), for: career)
+                    }
+                    var second = ManagerDraft(id: UUID(uuidString: "A0B00002-0000-4000-8000-000000000002")!)
+                    second.name = "보존감독"; second.teamID = "pro-gears"
+                    _ = try worlds.open(for: managers.create(second))
+                    if managerScenario == "backup-corrupt-current" {
+                        try Data("damaged QA world retained for restoration".utf8).write(to: worlds.url(for: career.id), options: .atomic)
+                    }
+                    if managerScenario == "backup-invalid-import" {
+                        try Data("invalid QA backup".utf8).write(to: archive, options: .atomic)
+                    }
+                }
+                backupArchiveURL = archive
             }
             managerURL = managerFile
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("entry-qa-" + session.uuidString + ".store")

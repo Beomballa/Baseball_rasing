@@ -5,6 +5,10 @@ struct ManagerEntryView: View {
     var storeURL: URL?
     var write: ManagerCareerStore.Write = { try $0.write(to: $1, options: .atomic) }
     var worldWrite: ManagerWorldStore.Write = { try $0.write(to: $1, options: .atomic) }
+    var backupWrite: ManagerBackupStore.Write = { try $0.write(to: $1, options: .atomic) }
+    var backupPointerWrite: ManagerBackupStore.Write = { try $0.write(to: $1, options: .atomic) }
+    var backupImportData: (() throws -> Data)?
+    var backupExport: ((Data) throws -> Void)?
     let onExit: () -> Void
     @State private var store: ManagerCareerStore?
     @State private var rows: [ManagerCareer] = []
@@ -12,6 +16,7 @@ struct ManagerEntryView: View {
     @State private var selectedID: UUID?
     @State private var creation: Creation?
     @State private var opened: ManagerCareer?
+    @State private var backup: Backup?
     @State private var worldDateErrors = Set<UUID>()
     @Environment(\.dynamicTypeSize) private var typeSize
     @AccessibilityFocusState private var focused: String?
@@ -19,6 +24,11 @@ struct ManagerEntryView: View {
     private struct Creation: Identifiable {
         let id = UUID()
         let store: ManagerCareerStore
+    }
+
+    private struct Backup: Identifiable {
+        let id = UUID()
+        let baseURL: URL
     }
 
     private var selected: ManagerCareer? { rows.first { $0.id == selectedID } }
@@ -61,6 +71,9 @@ struct ManagerEntryView: View {
                             .managementFont(.helper).multilineTextAlignment(.center).padding(.horizontal, 12)
                             .accessibilityIdentifier("managerCapacity")
                     }
+                    Button("감독 저장·백업", action: openBackup)
+                        .buttonStyle(ManagementButtonStyle(variant: .secondary))
+                        .accessibilityIdentifier("managerBackupOpen").padding(10)
                     Spacer(minLength: 20)
                     HStack(spacing: 8) {
                         Button("모드 선택", action: onExit)
@@ -78,6 +91,10 @@ struct ManagerEntryView: View {
         .task { reload(); focused = "roster" }
         .sheet(item: $creation, onDismiss: reload) { request in
             ManagerCreationView(store: request.store) { id in selectedID = id; creation = nil }
+        }
+        .sheet(item: $backup, onDismiss: { reload(); focused = selectedID?.uuidString ?? "roster" }) { request in
+            ManagerBackupView(baseURL: request.baseURL, backupWrite: backupWrite, backupPointerWrite: backupPointerWrite,
+                              backupImportData: backupImportData, backupExport: backupExport, onRestored: restoredBackup)
         }
         .fullScreenCover(item: $opened, onDismiss: { reload(); focused = selectedID?.uuidString }) { career in
             if let store {
@@ -122,9 +139,9 @@ struct ManagerEntryView: View {
 
     private func reload() {
         do {
-            let current: ManagerCareerStore
-            if let store { current = store }
-            else { current = try ManagerCareerStore(url: storeURL ?? ManagerCareerStore.defaultURL(), write: write) }
+            let base = try storeURL ?? ManagerCareerStore.defaultURL()
+            let active = try ManagerBackupStore.activeProfileURL(for: base)
+            let current = ManagerCareerStore(url: active, write: write)
             let worlds = ManagerWorldStore(profileURL: current.url)
             worldDateErrors = []
             rows = try current.load().map { raw in
@@ -136,7 +153,17 @@ struct ManagerEntryView: View {
             }
             store = current; failure = nil
             if !rows.contains(where: { $0.id == selectedID }) { selectedID = nil }
-        } catch { failure = error.localizedDescription; rows = []; selectedID = nil }
+        } catch { failure = error.localizedDescription; rows = []; selectedID = nil; store = nil }
+    }
+
+    private func openBackup() {
+        do { backup = Backup(baseURL: try storeURL ?? ManagerCareerStore.defaultURL()) }
+        catch { failure = "감독 백업을 열 수 없습니다." }
+    }
+
+    private func restoredBackup() {
+        selectedID = nil; creation = nil; opened = nil; store = nil
+        reload(); focused = "roster"
     }
 
     private func continueCareer() {

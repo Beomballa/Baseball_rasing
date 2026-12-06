@@ -38,6 +38,11 @@ struct ManagerWorldPlayer: Codable, Equatable, Identifiable {
     let position: String
     var abilities: ManagerWorldAbilities
     var fatigue: Int
+
+    func hasSameIdentity(as other: ManagerWorldPlayer) -> Bool {
+        id == other.id && name == other.name && birthDate == other.birthDate
+            && number == other.number && role == other.role && position == other.position
+    }
 }
 
 struct ManagerWorldClub: Codable, Equatable, Identifiable {
