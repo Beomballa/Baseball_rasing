@@ -468,4 +468,54 @@ import XCTest
         XCTAssertThrowsError(try invalid.validate())
     }
 
+    func testTrainingBattingFatiguePreservesLegacyAndOnlyChangesThreeBattingAbilities() throws {
+        let world = try world()
+        var batter = try XCTUnwrap(world.players.first { $0.role == .batter })
+        batter.fatigue = 60
+        XCTAssertEqual(ManagerMatchEngine.effectiveBatter(batter, plateAppearances: 5, policyVersion: nil), batter)
+        let effective = ManagerMatchEngine.effectiveBatter(batter, plateAppearances: 5, policyVersion: 1)
+        let factor = 0.875
+        XCTAssertEqual(effective.abilities.contact, batter.abilities.contact * factor, accuracy: 0.0000001)
+        XCTAssertEqual(effective.abilities.power, batter.abilities.power * factor, accuracy: 0.0000001)
+        XCTAssertEqual(effective.abilities.discipline, batter.abilities.discipline * factor, accuracy: 0.0000001)
+        var expected = batter
+        expected.abilities.contact *= factor; expected.abilities.power *= factor; expected.abilities.discipline *= factor
+        XCTAssertEqual(effective, expected)
+        XCTAssertEqual(batter.fatigue, 60)
+        XCTAssertEqual(ManagerMatchEngine.effectiveBatter(batter, plateAppearances: 200, policyVersion: 1).abilities.contact,
+                       batter.abilities.contact * 0.7, accuracy: 0.0000001)
+    }
+
+    func testVersionedBattingPolicyAndLegacyContinueWithIdenticalSavedRNGAfterReopen() throws {
+        let world = try world(), fixture = try XCTUnwrap(world.controlledFixtures.first)
+        func tiredTeam(_ id: String) throws -> ManagerMatchTeam {
+            let original = try team(id, in: world)
+            var players = original.players
+            for i in players.indices where players[i].role == .batter { players[i].fatigue = 70 }
+            return ManagerMatchTeam(teamID: id, players: players, lineup: original.lineup, starterID: original.starterID)
+        }
+        for rules in [ManagerMatchRules(maximumInnings: 9),
+                      ManagerMatchRules(version: 2, maximumInnings: 9, battingFatigueVersion: 1)] {
+            var current = try ManagerMatchEngine.make(fixture: fixture, home: tiredTeam(fixture.homeID),
+                away: tiredTeam(fixture.awayID), rules: rules, seed: 7)
+            try ManagerMatchEngine.advancePlateAppearance(&current)
+            let data = try JSONEncoder().encode(current)
+            var reopened = try JSONDecoder().decode(ManagerMatchGame.self, from: data)
+            try reopened.validate()
+            for _ in 0..<4 {
+                try ManagerMatchEngine.advancePlateAppearance(&current)
+                try ManagerMatchEngine.advancePlateAppearance(&reopened)
+            }
+            XCTAssertEqual(reopened, current)
+            XCTAssertEqual(current.home.players, try tiredTeam(fixture.homeID).players)
+            let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let encodedRules = try XCTUnwrap(object["rules"] as? [String: Any])
+            if rules.version == 1 { XCTAssertNil(encodedRules["battingFatigueVersion"]) }
+            else { XCTAssertEqual(encodedRules["battingFatigueVersion"] as? Int, 1) }
+        }
+        XCTAssertThrowsError(try ManagerMatchRules(version: 1, maximumInnings: 9, battingFatigueVersion: 1).validate())
+        XCTAssertThrowsError(try ManagerMatchRules(version: 2, maximumInnings: 9).validate())
+        XCTAssertThrowsError(try ManagerMatchRules(version: 2, maximumInnings: 9, battingFatigueVersion: 2).validate())
+    }
+
 }

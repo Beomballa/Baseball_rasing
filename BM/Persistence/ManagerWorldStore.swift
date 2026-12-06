@@ -46,10 +46,10 @@ import Foundation
             try world.validate(for: career)
             if let connection {
                 guard connection.worldID == world.id, connection.seed == world.seed,
-                      connection.phase == .connected || (world.revision == 0 && world.preparation == nil && world.play == nil) else {
+                      connection.phase == .connected || (world.revision == 0 && world.preparation == nil && world.play == nil && world.training == nil) else {
                     throw ManagerWorldError.invalidFile
                 }
-            } else if world.preparation != nil || world.play != nil {
+            } else if world.preparation != nil || world.play != nil || world.training != nil {
                 throw ManagerWorldError.invalidFile
             }
         } catch { throw ManagerWorldError.invalidFile }
@@ -87,6 +87,15 @@ import Foundation
                   world.players.first(where: { $0.id == original.id }).map { original.hasSameIdentity(as: $0) } == true
               }),
               current.fixtures == world.fixtures, world.gameDate >= current.gameDate else { throw ManagerWorldError.conflict }
+        if let training = current.training {
+            guard let updated = world.training,
+                  updated.version == training.version,
+                  updated.adoptedAt == training.adoptedAt,
+                  updated.adoptedRevision == training.adoptedRevision,
+                  updated.initialPlayers == training.initialPlayers,
+                  Array(updated.receipts.prefix(training.receipts.count)) == training.receipts,
+                  Array(updated.days.prefix(training.days.count)) == training.days else { throw ManagerWorldError.conflict }
+        }
         try world.validate(for: career)
         try connect(current, for: career)
         try persist(world, for: career)

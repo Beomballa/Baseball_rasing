@@ -81,6 +81,26 @@ final class ManagerInformationFlowTests: XCTestCase {
         XCTAssertFalse(app.buttons["managerAdvanceOneDay"].exists)
         XCTAssertFalse(app.buttons["managerAdvanceNextGameDate"].exists)
     }
+    @MainActor private func openTraining(_ app: XCUIApplication) {
+        tap(app.buttons["managerWorld-training"], in: app)
+        let title = app.staticTexts["managerTrainingHeading"]
+        let theme = values(title)
+        XCTAssertEqual(theme["page"], "training"); XCTAssertEqual(theme["canvas"], "102e42")
+        XCTAssertEqual(theme["backdrop"], "solid")
+        let front = app.scrollViews["managerTrainingScroll"]
+        XCTAssertTrue(front.exists)
+        var boundary: [[String: String]] = []
+        for id in ["managerAdvanceOneDay", "managerAdvanceNextGameDate"] {
+            let mainControl = app.buttons[id]
+            let exists = mainControl.exists
+            let hittable = exists && mainControl.isHittable
+            XCTAssertFalse(front.buttons[id].exists)
+            XCTAssertFalse(hittable, "훈련 모달 뒤 날짜 명령을 조작할 수 없어야 합니다.")
+            boundary.append(["identifier": id, "exists": String(exists), "hittable": String(hittable)])
+        }
+        evidence(String(data: try! JSONSerialization.data(withJSONObject: boundary, options: [.sortedKeys]), encoding: .utf8)!,
+                 "information-training-modal-boundary")
+    }
     @MainActor private func checkPlayer(_ app: XCUIApplication, role: String) -> [String: String] {
         tap(app.buttons["managerRosterKind-" + role], in: app)
         XCTAssertEqual(rowQuery(app).count, role == "batter" ? 14 : 12)
@@ -132,10 +152,10 @@ final class ManagerInformationFlowTests: XCTestCase {
         XCTAssertTrue(searchResults.contains { $0["playerID"] == pitcher["playerID"] })
         tap(app.buttons["managerWorldReturn"], in: app, content: false)
         XCTAssertEqual(app.staticTexts["managerWorldSummary"].value as? String, original)
-        openPage("training", in: app)
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '아직 연결되지 않았습니다'" )).firstMatch.exists)
+        openTraining(app)
+        XCTAssertTrue(app.staticTexts["managerTrainingPlanStatus"].exists)
         shot(app, "information-training-solid-background")
-        tap(app.buttons["managerWorldReturn"], in: app, content: false)
+        tap(app.buttons["managerTrainingClose"], in: app, content: false)
         tap(app.buttons["managerWorld-season"], in: app)
         let seasonBefore = values(app.staticTexts["managerSeasonIdentity"])
         let clubRow = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'managerSeasonStanding-'" )).firstMatch
@@ -161,10 +181,10 @@ final class ManagerInformationFlowTests: XCTestCase {
         shot(app, "information-largest-roster")
         let player = checkPlayer(app, role: "batter")
         tap(app.buttons["managerWorldReturn"], in: app, content: false)
-        openPage("training", in: app)
-        let title = app.staticTexts["managerWorldPageTitle"]
+        openTraining(app)
+        let title = app.staticTexts["managerTrainingHeading"]
         reveal(title, in: app); shot(app, "information-largest-training")
-        tap(app.buttons["managerWorldReturn"], in: app, content: false)
+        tap(app.buttons["managerTrainingClose"], in: app, content: false)
         tap(app.buttons["managerWorldPrepare"], in: app)
         let preparation = values(app.staticTexts["managerPreparationHeading"])
         XCTAssertEqual(preparation["canvas"], "102e42"); XCTAssertEqual(preparation["backdrop"], "solid")

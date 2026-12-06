@@ -17,7 +17,9 @@ import Foundation
         let home = try playTeam(fixture.homeID, in: current, play: play, confirmation: confirmation)
         let away = try playTeam(fixture.awayID, in: current, play: play, confirmation: confirmation)
         let game = try ManagerMatchEngine.make(fixture: fixture, home: home, away: away,
-            rules: ManagerMatchRules(maximumInnings: 9), seed: ManagerSeasonPlay.seed(world: current, fixture: fixture))
+            rules: ManagerMatchRules(version: current.training == nil ? 1 : 2, maximumInnings: 9,
+                                     battingFatigueVersion: current.training == nil ? nil : 1),
+            seed: ManagerSeasonPlay.seed(world: current, fixture: fixture))
         let resultRevision = current.revision + 1
         play.matches.append(ManagerPlayedMatch(game: game, startCommand: command, confirmation: confirmation,
             startedRevision: resultRevision, completedRevision: nil,
@@ -61,7 +63,9 @@ import Foundation
                 let home = try playTeam(fixture.homeID, in: current, play: play, confirmation: nil)
                 let away = try playTeam(fixture.awayID, in: current, play: play, confirmation: nil)
                 var simulated = try ManagerMatchEngine.make(fixture: fixture, home: home, away: away,
-                    rules: ManagerMatchRules(maximumInnings: 9), seed: ManagerSeasonPlay.seed(world: current, fixture: fixture))
+                    rules: ManagerMatchRules(version: current.training == nil ? 1 : 2, maximumInnings: 9,
+                                             battingFatigueVersion: current.training == nil ? nil : 1),
+                    seed: ManagerSeasonPlay.seed(world: current, fixture: fixture))
                 try ManagerMatchEngine.finish(&simulated)
                 var match = ManagerPlayedMatch(game: simulated, startCommand: nil, confirmation: nil,
                     startedRevision: resultRevision, completedRevision: resultRevision,
@@ -89,6 +93,7 @@ import Foundation
         play.receipts.append(ManagerPlayReceipt(command: payload, resultRevision: resultRevision,
             resultingGameDate: plan.target, resultEventCount: nil, closedDates: plan.dates, closedFixtureIDs: plan.fixtures))
         var next = current; next.play = play; next.gameDate = plan.target; next.revision = resultRevision
+        try ManagerTrainingRules.applyClosedDates(plan.dates, to: &next, resultRevision: resultRevision)
         try commit(next, for: career, expectedRevision: command.expectedRevision)
         return next
     }
@@ -104,7 +109,8 @@ import Foundation
             return true
         }
         guard world.preparation?.defaults?.id != command.id,
-              world.preparation?.confirmations.contains(where: { $0.id == command.id }) != true else { throw ManagerWorldError.conflict }
+              world.preparation?.confirmations.contains(where: { $0.id == command.id }) != true,
+              world.training?.receipts.contains(where: { $0.id == command.id }) != true else { throw ManagerWorldError.conflict }
         return false
     }
 

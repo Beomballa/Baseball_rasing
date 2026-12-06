@@ -62,7 +62,7 @@ struct ManagerWorldFixture: Codable, Equatable, Identifiable {
 
 /// One aggregate is the atomic boundary. Profile dates remain a legacy initialization input.
 struct ManagerWorld: Codable, Equatable, Identifiable {
-    let version: Int
+    var version: Int
     let id: UUID
     let managerID: UUID
     let managerName: String
@@ -80,6 +80,7 @@ struct ManagerWorld: Codable, Equatable, Identifiable {
     var fixtures: [ManagerWorldFixture]
     var preparation: ManagerPreparationState? = nil
     var play: ManagerSeasonPlay? = nil
+    var training: ManagerTrainingState? = nil
 
     func roster(_ teamID: String) -> [ManagerWorldPlayer] { players.filter { $0.teamID == teamID } }
     var controlledFixtures: [ManagerWorldFixture] { fixtures.filter { $0.includes(controlledClubID) } }
@@ -90,7 +91,8 @@ struct ManagerWorld: Codable, Equatable, Identifiable {
 
     @MainActor func validate(for career: ManagerCareer) throws {
         func require(_ condition: Bool) throws { if !condition { throw ManagerWorldError.invalidFile } }
-        try require(version == 1 && generationVersion == 1 && rules.version == 1 && revision >= 0)
+        try require((version == 1 || version == 2) && generationVersion == 1 && rules.version == 1 && revision >= 0)
+        try require(version == 1 ? training == nil : training != nil)
         try require(managerID == career.id && managerName == career.name && controlledClubID == career.teamID)
         try require(leagueID == career.leagueID && startDate == career.startDate && seasonYear == 2026)
         try require(leagueID == "domestic-first" && rules.teamIDs.contains(controlledClubID))
@@ -138,6 +140,7 @@ struct ManagerWorld: Codable, Equatable, Identifiable {
         }
         try preparation?.validate(in: self)
         try play?.validate(in: self)
+        try training?.validate(in: self)
     }
 }
 

@@ -13,6 +13,7 @@ struct ManagerHomeView: View {
     @State private var showingPreparation = false
     @State private var gameRoute: GameRoute?
     @State private var showingSeason = false
+    @State private var showingTraining = false
     @State private var seasonNavigation = ManagerSeasonNavigation()
     @State private var pendingSeasonFixtureID: UUID?
     @State private var gameFromSeason = false
@@ -101,13 +102,24 @@ struct ManagerHomeView: View {
                     onClose: { showingSeason = false })
             }
         }
+        .fullScreenCover(isPresented: $showingTraining, onDismiss: {
+            reloadWorld(); focused = "training"
+        }) {
+            if let world {
+                ManagerTrainingView(career: career, profileURL: profileURL, initialWorld: world, write: write,
+                    onChange: { accept($0) }, onClose: { showingTraining = false })
+            }
+        }
         .managementAlert("날짜를 진행할까요?", isPresented: $confirmingDate, kind: .confirmation,
                          identifier: "managerDateAdvanceDialog") {
             Button("날짜 진행 확정", action: advanceDate).accessibilityIdentifier("managerConfirmDateAdvance")
             Button("취소", role: .cancel) { }.accessibilityIdentifier("managerDateAdvanceCancel")
         } message: {
             if let world, let kind = requestedDateKind, let target = try? world.advanceDateTarget(kind: kind) {
-                Text("\(world.gameDate) → \(target)\n날짜만 진행합니다. 다음 경기는 자동으로 시작하지 않습니다.")
+                Text("\(world.gameDate) → \(target)\n" + (world.training == nil
+                    ? "훈련 운영은 아직 도입하지 않았습니다. 날짜만 진행합니다."
+                    : "출발일부터 도착 전날까지 훈련·경기 부담·휴식을 날짜별로 정산합니다.")
+                    + "\n다음 경기는 자동으로 시작하지 않습니다.")
             }
         }
     }
@@ -249,6 +261,17 @@ struct ManagerHomeView: View {
                     Text("예정된 다음 경기가 없습니다. 저장된 결과는 시즌에서 확인할 수 있습니다.").managementFont(.body)
                 }
             }.padding(16).background(panel)
+            VStack(alignment: .leading, spacing: 8) {
+                Text("훈련·휴식").managementFont(.sectionTitle)
+                if let training = world.training {
+                    Text("팀 기본 · \(training.plan.focus.label)").managementFont(.body)
+                    Text(training.days.last.map { "최근 정산 · \($0.date)" } ?? "아직 날짜 정산 전입니다.")
+                        .managementFont(.helper)
+                } else {
+                    Text("훈련에서 계획을 명시적으로 저장한 날부터 운영을 시작합니다.").managementFont(.helper)
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading).padding(16).background(panel)
+                .accessibilityIdentifier("managerTrainingHomeSummary")
             VStack(spacing: 10) {
                 if typeSize.isAccessibilitySize {
                     ForEach(["roster", "training", "market", "season"], id: \.self) { menu($0) }
@@ -300,9 +323,9 @@ struct ManagerHomeView: View {
                 ManagerInfoRosterView(world: world, teamID: career.teamID)
             } else {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text(key == "training" ? "훈련 계획·성장 명령 미연결" : "영입·계약 명령 미연결")
+                    Text("영입·계약 명령 미연결")
                         .managementFont(.sectionTitle).foregroundStyle(gold)
-                    Text(key == "training" ? "훈련 계획과 성장 처리는 아직 연결되지 않았습니다." : "영입 후보·계약·예산은 아직 연결되지 않았습니다.")
+                    Text("영입 후보·계약·예산은 아직 연결되지 않았습니다.")
                         .managementFont(.body).fixedSize(horizontal: false, vertical: true)
                     Text("이 화면을 열거나 닫아도 선수 능력·피로·진행일은 바뀌지 않습니다.")
                         .managementFont(.helper).fixedSize(horizontal: false, vertical: true)
@@ -405,6 +428,7 @@ struct ManagerHomeView: View {
     private func show(_ key: String) {
         opener = key
         if key == "prepare" { showingPreparation = true }
+        else if key == "training" { showingTraining = true }
         else if key == "season" { showingSeason = true }
         else { page = key }
     }

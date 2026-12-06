@@ -99,13 +99,16 @@ struct ManagerSeasonPlay: Codable, Equatable {
         try require(Set(matches.map { $0.game.fixture.id }).count == matches.count)
         let prepIDs = (world.preparation?.defaults.map { [$0.id] } ?? []) + (world.preparation?.confirmations.map(\.id) ?? [])
         try require(Set(receipts.map(\.id)).isDisjoint(with: Set(prepIDs)))
+        try require(Set(receipts.map(\.id)).isDisjoint(with: Set(world.training?.receipts.map(\.id) ?? [])))
         try require(matches.filter { !$0.game.complete }.count <= 1)
         var expectedCursors: [String: UUID] = [:]
         for match in matches.sorted(by: { ($0.completedRevision ?? Int.max) < ($1.completedRevision ?? Int.max) }) {
             let game = match.game
             try game.validate()
             try require(world.fixtures.contains(game.fixture) && game.fixture.date >= adoptedAt && game.fixture.date <= world.gameDate)
-            try require(game.rules.version == 1 && game.rules.maximumInnings == 9 && game.seed == Self.seed(world: world, fixture: game.fixture))
+            try require(game.rules.maximumInnings == 9 && game.seed == Self.seed(world: world, fixture: game.fixture))
+            let fatigueVersion = world.training.flatMap { match.startedRevision > $0.adoptedRevision ? 1 : nil }
+            try require(game.rules.battingFatigueVersion == fatigueVersion)
             try game.home.validateRoster(in: world, historical: match.completedRevision != nil)
             try game.away.validateRoster(in: world, historical: match.completedRevision != nil)
             try require(match.startedRevision >= 1 && match.startedRevision <= world.revision)

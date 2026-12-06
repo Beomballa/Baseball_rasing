@@ -3,9 +3,13 @@ import Foundation
 struct ManagerMatchRules: Codable, Equatable {
     var version = 1
     let maximumInnings: Int
+    var battingFatigueVersion: Int? = nil
 
     func validate() throws {
-        guard version == 1, [9, 10, 12].contains(maximumInnings) else { throw ManagerMatchError.invalidRecord }
+        guard [9, 10, 12].contains(maximumInnings),
+              (version == 1 && battingFatigueVersion == nil) || (version == 2 && battingFatigueVersion == 1) else {
+            throw ManagerMatchError.invalidRecord
+        }
     }
 }
 

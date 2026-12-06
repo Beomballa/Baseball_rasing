@@ -610,6 +610,11 @@ struct AppEntryVerification: View {
                         managerFailureRemaining = false
                         throw CocoaError(.fileWriteOutOfSpace)
                     }
+                    if managerScenario == "training-write-failure", managerFailureRemaining,
+                       let object = try JSONSerialization.jsonObject(with: data) as? [String: Any], object["training"] != nil {
+                        managerFailureRemaining = false
+                        throw CocoaError(.fileWriteOutOfSpace)
+                    }
                     if managerScenario == "match-write-failure", managerFailureRemaining,
                        let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                        let play = object["play"] as? [String: Any], let matches = play["matches"] as? [[String: Any]],
@@ -721,7 +726,7 @@ struct AppEntryVerification: View {
             if managerScenario == "failure", !FileManager.default.fileExists(atPath: managerFile.path) {
                 try Data("invalid QA manager profile".utf8).write(to: managerFile, options: .atomic)
             }
-            if ["list", "world-write-failure", "world-corrupt", "world-rest-day", "lineup-write-failure", "match-ready", "match-write-failure", "season-records", "season-empty", "season-partial", "season-legacy"].contains(managerScenario), !FileManager.default.fileExists(atPath: managerFile.path) {
+            if ["list", "world-write-failure", "world-corrupt", "world-rest-day", "lineup-write-failure", "match-ready", "match-write-failure", "season-records", "season-empty", "season-partial", "season-legacy", "training-ready", "training-write-failure", "training-active"].contains(managerScenario), !FileManager.default.fileExists(atPath: managerFile.path) {
                 let managers = ManagerCareerStore(url: managerFile)
                 for teamID in ["pro-stars", "pro-gears"] {
                     var draft = ManagerDraft(); draft.name = "한지훈"; draft.teamID = teamID
@@ -742,6 +747,12 @@ struct AppEntryVerification: View {
                 if ["season-records", "season-empty", "season-partial", "season-legacy"].contains(managerScenario) {
                     for (index, career) in try managers.load().enumerated() {
                         try prepareSeasonWorld(career, profileURL: managerFile, sample: index == 0 ? managerScenario : "season-empty")
+                    }
+                }
+                if managerScenario.hasPrefix("training-") {
+                    for (index, career) in try managers.load().enumerated() {
+                        let sample = index == 0 ? (managerScenario == "training-active" ? "season-records" : "training-ready") : "season-empty"
+                        try prepareSeasonWorld(career, profileURL: managerFile, sample: sample)
                     }
                 }
                 if managerScenario == "world-corrupt", let career = try managers.load().first {

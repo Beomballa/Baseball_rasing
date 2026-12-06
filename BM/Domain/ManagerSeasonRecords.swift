@@ -53,7 +53,8 @@ struct ManagerSeasonSnapshot: Equatable {
     private static func collect(in world: ManagerWorld) throws -> ManagerSeasonSnapshot {
         let current = try GameDate(world.gameDate), start = try GameDate(world.startDate)
         let teams = world.rules.teamIDs
-        guard world.version == 1, world.generationVersion == 1, world.rules.version == 1,
+        guard ((world.version == 1 && world.training == nil) || (world.version == 2 && world.training != nil)),
+              world.generationVersion == 1, world.rules.version == 1,
               world.revision >= 0, current >= start, current.year == world.seasonYear,
               teams.count == 10, Set(teams).count == 10, world.clubs.count == 10,
               Set(world.clubs.map(\.id)) == Set(teams), world.players.count == 260,
@@ -75,6 +76,7 @@ struct ManagerSeasonSnapshot: Equatable {
             guard occupied.insert(fixture.date + "/" + fixture.homeID).inserted,
                   occupied.insert(fixture.date + "/" + fixture.awayID).inserted else { throw ManagerWorldError.invalidFile }
         }
+        try world.training?.validate(in: world)
         let collected = try completedMatches(in: world)
         let teamOrder = Dictionary(uniqueKeysWithValues: teams.enumerated().map { ($0.element, $0.offset) })
         let players = world.players.sorted {
@@ -140,10 +142,12 @@ struct ManagerSeasonSnapshot: Equatable {
             try game.validate()
             guard world.fixtures.contains(game.fixture), game.fixture.date >= play.adoptedAt,
                   game.fixture.date <= world.gameDate, try GameDate(game.fixture.date).year == world.seasonYear,
-                  game.rules.version == 1, game.rules.maximumInnings == 9,
+                  game.rules.maximumInnings == 9,
                   game.seed == ManagerSeasonPlay.seed(world: world, fixture: game.fixture),
                   match.startedRevision >= 1, match.startedRevision <= world.revision,
                   game.complete == (match.completedRevision != nil) else { throw ManagerWorldError.invalidFile }
+            let fatigueVersion = world.training.flatMap { match.startedRevision > $0.adoptedRevision ? 1 : nil }
+            guard game.rules.battingFatigueVersion == fatigueVersion else { throw ManagerWorldError.invalidFile }
             try game.home.validateRoster(in: world, historical: match.completedRevision != nil)
             try game.away.validateRoster(in: world, historical: match.completedRevision != nil)
             if let revision = match.completedRevision {

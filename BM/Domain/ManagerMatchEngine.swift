@@ -26,8 +26,10 @@ struct ManagerMatchProjection: Equatable {
         try game.validate()
         if game.complete { return }
         guard (1...128).contains(maximumPitches),
-              let batter = game.battingTeam.player(game.battingTeam.lineup.battingOrder[game.nextOrder]),
+              let storedBatter = game.battingTeam.player(game.battingTeam.lineup.battingOrder[game.nextOrder]),
               let pitcher = game.defendingTeam.player(game.defendingTeam.starterID) else { throw ManagerMatchError.pitchLimit }
+        let batter = effectiveBatter(storedBatter, plateAppearances: game.battingStats(for: storedBatter.id).plateAppearances,
+                                     policyVersion: game.rules.battingFatigueVersion)
         let workload = game.pitchingStats(for: pitcher.id).pitches
         let pressure = game.bases.contains { $0 != nil } || game.half >= 16
         var rng = game.rngState, balls = 0, strikes = 0
@@ -104,6 +106,17 @@ struct ManagerMatchProjection: Equatable {
             takeChance: clamp(0.24 + (bat.discipline - 50) * 0.001, 0.12, 0.4), contactChance: contact,
             foulChance: clamp(0.24 + (pitchQuality - 0.45) * 0.08, 0.14, 0.35), pitchQuality: pitchQuality,
             battedQuality: quality, homeRunChance: hr)
+    }
+
+    /// Only newly adopted games use the batting rule; the immutable roster retains raw abilities.
+    static func effectiveBatter(_ player: ManagerWorldPlayer, plateAppearances: Int, policyVersion: Int?) -> ManagerWorldPlayer {
+        guard policyVersion == 1 else { return player }
+        var effective = player
+        let factor = ManagerTrainingRules.fatigueFactor(Double(player.fatigue) + Double(plateAppearances))
+        effective.abilities.contact *= factor
+        effective.abilities.power *= factor
+        effective.abilities.discipline *= factor
+        return effective
     }
 
     private static func fairBall(in game: ManagerMatchGame, batter: ManagerWorldPlayer, pitcher: ManagerWorldPlayer,

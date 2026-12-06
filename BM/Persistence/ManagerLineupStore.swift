@@ -11,7 +11,8 @@ import Foundation
         }
         guard !preparation.confirmations.contains(where: { $0.id == command.id }) else { throw ManagerWorldError.conflict }
         guard current.play?.activeMatch == nil else { throw ManagerPlayError.invalidTransition }
-        guard current.play?.receipts.contains(where: { $0.id == command.id }) != true else { throw ManagerWorldError.conflict }
+        guard current.play?.receipts.contains(where: { $0.id == command.id }) != true,
+              current.training?.receipts.contains(where: { $0.id == command.id }) != true else { throw ManagerWorldError.conflict }
         try requireCurrent(command.expectedRevision, date: command.expectedGameDate, in: current)
         let issues = ManagerLineupRules.issues(command.lineup, in: current)
         guard issues.isEmpty else { throw ManagerLineupError.invalidLineup(issues) }
@@ -34,7 +35,8 @@ import Foundation
         }
         guard preparation.defaults?.id != command.id else { throw ManagerWorldError.conflict }
         guard current.play?.activeMatch == nil else { throw ManagerPlayError.invalidTransition }
-        guard current.play?.receipts.contains(where: { $0.id == command.id }) != true else { throw ManagerWorldError.conflict }
+        guard current.play?.receipts.contains(where: { $0.id == command.id }) != true,
+              current.training?.receipts.contains(where: { $0.id == command.id }) != true else { throw ManagerWorldError.conflict }
         try requireCurrent(command.expectedRevision, date: command.expectedGameDate, in: current)
         let issues = ManagerLineupRules.issues(command.lineup, in: current)
         guard issues.isEmpty else { throw ManagerLineupError.invalidLineup(issues) }

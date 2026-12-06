@@ -1,0 +1,289 @@
+import XCTest
+
+final class ManagerTrainingFlowTests: XCTestCase {
+    @MainActor private func launch(_ scenario: String, session: UUID, large: Bool = false) -> XCUIApplication {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-app-entry-verification", "-entry-session", session.uuidString,
+            "-entry-scenario", "empty", "-entry-manager-scenario", scenario,
+            "-bm-music-enabled", "NO", "-bm-sound-enabled", "NO", "-bm-haptics-enabled", "NO", "-bm-umpire-voice-enabled", "NO"]
+        if large { app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] }
+        app.launch(); return app
+    }
+
+    @MainActor private func reveal(_ target: XCUIElement, in app: XCUIApplication) {
+        XCTAssertTrue(target.waitForExistence(timeout: 10))
+        func visible(_ rect: CGRect, in area: CGRect) -> Bool {
+            if rect.height <= area.height { return rect.minY >= area.minY && rect.maxY <= area.maxY }
+            return rect.intersection(area).height >= 44 && area.contains(CGPoint(x: rect.midX, y: rect.midY))
+        }
+        if target.isHittable && visible(target.frame, in: app.frame.insetBy(dx: 4, dy: 4)) { return }
+        let candidates = app.scrollViews.allElementsBoundByIndex.filter {
+            $0.frame.intersection(app.frame).height > 44
+                && $0.descendants(matching: .any).matching(identifier: target.identifier).firstMatch.exists
+        }
+        guard let scroll = candidates.min(by: { $0.frame.intersection(app.frame).width * $0.frame.intersection(app.frame).height
+            < $1.frame.intersection(app.frame).width * $1.frame.intersection(app.frame).height }) else {
+            evidence(app.debugDescription, "training-no-ancestor-scroll"); XCTFail("훈련 조작의 실제 상위 스크롤 없음: " + target.identifier); return
+        }
+        var unchanged = 0, trace: [String] = []
+        for index in 0..<60 {
+            let viewport = scroll.frame.intersection(app.frame).insetBy(dx: 5, dy: 5), before = target.frame
+            if target.isHittable && visible(before, in: viewport) { return }
+            let distance = max(-220, min(220, viewport.midY - before.midY))
+            let origin = app.coordinate(withNormalizedOffset: .zero)
+            let start = origin.withOffset(CGVector(dx: viewport.midX - app.frame.minX, dy: viewport.midY - app.frame.minY))
+            start.press(forDuration: 0, thenDragTo: start.withOffset(CGVector(dx: 0, dy: distance)), withVelocity: .fast, thenHoldForDuration: 0)
+            trace.append("\(index) \(before) area=\(viewport) dy=\(distance) after=\(target.frame)")
+            unchanged = abs(target.frame.minY - before.minY) < 0.5 ? unchanged + 1 : 0
+            if unchanged >= 3 { break }
+        }
+        evidence("target=\(target.identifier) frame=\(target.frame)\n\(trace.joined(separator: "\n"))\n\(app.debugDescription)", "training-reveal-failure")
+        shot(app, "training-reveal-failure")
+        XCTAssertTrue(target.isHittable)
+        XCTAssertTrue(visible(target.frame, in: scroll.frame.intersection(app.frame).insetBy(dx: 5, dy: 5)))
+    }
+
+    @MainActor private func tap(_ target: XCUIElement, in app: XCUIApplication, content: Bool = true) {
+        XCTAssertTrue(target.waitForExistence(timeout: 10))
+        if content { reveal(target, in: app) }
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true AND hittable == true"), object: target)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 5), .completed)
+        target.tap()
+    }
+
+    @MainActor private func values(_ element: XCUIElement) -> [String: String] {
+        XCTAssertTrue(element.waitForExistence(timeout: 10))
+        guard let raw = element.value as? String, let data = raw.data(using: .utf8),
+              let result = try? JSONSerialization.jsonObject(with: data) as? [String: String] else {
+            XCTFail("훈련 QA 값 없음: " + element.identifier); return [:]
+        }
+        return result
+    }
+
+    private func number(_ key: String, in value: [String: String]) -> Int { Int(value[key] ?? "") ?? -1 }
+    private func decimal(_ key: String, in value: [String: String]) -> Double { Double(value[key] ?? "") ?? .nan }
+    @MainActor private func state(_ app: XCUIApplication) -> [String: String] { values(app.staticTexts["managerTrainingHeading"]) }
+    @MainActor private func row(_ id: String, in app: XCUIApplication) -> XCUIElement { app.buttons["managerTrainingPlayer-" + id] }
+    @MainActor private func rows(_ app: XCUIApplication) -> XCUIElementQuery {
+        app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'managerTrainingPlayer-'"))
+    }
+
+    @MainActor @discardableResult private func openHome(_ app: XCUIApplication, id: String? = nil) -> String {
+        tap(app.buttons["entryManagerMode"], in: app, content: false)
+        let target = id.map { app.buttons[$0] } ?? app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'managerCareer-'" )).firstMatch
+        XCTAssertTrue(target.waitForExistence(timeout: 10)); let selected = target.identifier
+        tap(target, in: app); tap(app.buttons["managerContinue"], in: app)
+        XCTAssertTrue(app.staticTexts["managerWorldSummary"].waitForExistence(timeout: 10)); return selected
+    }
+
+    @MainActor private func openTraining(_ app: XCUIApplication) -> [String: String] {
+        tap(app.buttons["managerWorld-training"], in: app)
+        let result = state(app)
+        XCTAssertEqual(result["page"], "training"); XCTAssertEqual(result["canvas"], "102e42"); XCTAssertEqual(result["backdrop"], "solid")
+        return result
+    }
+
+    @MainActor private func closeTraining(_ app: XCUIApplication) {
+        tap(app.buttons["managerTrainingClose"], in: app, content: false)
+        waitForTrainingDismissal(app)
+    }
+
+    @MainActor private func waitForTrainingDismissal(_ app: XCUIApplication) {
+        let closed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: app.scrollViews["managerTrainingScroll"])
+        XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 10), .completed)
+        XCTAssertTrue(app.staticTexts["managerWorldSummary"].waitForExistence(timeout: 10))
+    }
+
+    @MainActor private func chooseTeam(_ focus: String, in app: XCUIApplication) {
+        tap(app.buttons["managerTrainingTeamPlan"], in: app)
+        tap(app.buttons["managerTrainingTeamFocus-" + focus], in: app)
+        XCTAssertFalse(app.scrollViews["managerTrainingEditorScroll"].exists)
+    }
+
+    @MainActor private func choose(_ playerID: String, ability: String?, in app: XCUIApplication) {
+        tap(row(playerID, in: app), in: app)
+        XCTAssertEqual(values(app.staticTexts["managerTrainingPlayerDetail"])["playerID"], playerID)
+        tap(app.buttons[ability.map { "managerTrainingFocus-" + $0 } ?? "managerTrainingRest"], in: app)
+        XCTAssertFalse(app.scrollViews["managerTrainingEditorScroll"].exists)
+    }
+
+    @MainActor private func changeRole(_ role: String, in app: XCUIApplication) {
+        tap(app.buttons["managerTrainingRole-" + role], in: app)
+        XCTAssertEqual(rows(app).count, role == "batter" ? 14 : 12)
+    }
+
+    @MainActor private func actualParticipant(_ role: String, in app: XCUIApplication) -> [String: String] {
+        changeRole(role, in: app)
+        let metric = role == "batter" ? "todayPA" : "todayPitches"
+        guard let participant = rows(app).allElementsBoundByIndex.map(values).first(where: { number(metric, in: $0) > 0 }) else {
+            XCTFail("현재 완료 경기의 실제 참가 선수 없음"); return [:]
+        }
+        XCTAssertNotNil(UUID(uuidString: participant["playerID"] ?? "")); return participant
+    }
+
+    private func samePlayer(_ before: [String: String], _ after: [String: String]) {
+        for key in ["playerID", "teamID", "name", "number", "position", "role"] { XCTAssertEqual(before[key], after[key], key) }
+    }
+
+    @MainActor private func shot(_ app: XCUIApplication, _ name: String) {
+        let attachment = XCTAttachment(screenshot: app.screenshot()); attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
+    }
+    private func evidence(_ text: String, _ name: String) {
+        let attachment = XCTAttachment(string: text); attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
+    }
+    private func attach(_ value: [String: Any], _ name: String) {
+        guard let data = try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]), let text = String(data: data, encoding: .utf8) else {
+            XCTFail("훈련 증거 직렬화 실패"); return
+        }
+        evidence(text, name)
+    }
+
+    @MainActor func testExplicitPlanSixClosingDatesActualPlayersAndReadOnlyReopen() {
+        let session = UUID(), app = launch("training-ready", session: session)
+        defer { app.terminate() }
+        let manager = openHome(app), original = openTraining(app)
+        XCTAssertEqual(original["adopted"], "false"); XCTAssertEqual(number("dayCount", in: original), 0)
+        let batter = actualParticipant("batter", in: app), pitcher = actualParticipant("pitcher", in: app)
+        let batterID = batter["playerID"] ?? "", pitcherID = pitcher["playerID"] ?? ""
+        chooseTeam("skills", in: app)
+        changeRole("batter", in: app); choose(batterID, ability: "contact", in: app)
+        changeRole("pitcher", in: app); choose(pitcherID, ability: nil, in: app)
+        XCTAssertEqual(state(app)["worldFingerprint"], original["worldFingerprint"])
+        tap(app.buttons["managerTrainingSave"], in: app)
+        let saved = state(app)
+        XCTAssertEqual(saved["adopted"], "true"); XCTAssertEqual(saved["adoptedAt"], original["gameDate"])
+        XCTAssertEqual(number("revision", in: saved), number("revision", in: original) + 1)
+        XCTAssertEqual(number("dayCount", in: saved), 0); XCTAssertEqual(saved["recordsFingerprint"], original["recordsFingerprint"])
+        XCTAssertFalse(app.buttons["managerTrainingSave"].isEnabled)
+        let savedPitcher = values(row(pitcherID, in: app)); samePlayer(pitcher, savedPitcher)
+        XCTAssertEqual(savedPitcher["fatigue"], pitcher["fatigue"])
+        let pitches = decimal("todayPitches", in: pitcher), stamina = decimal("ability-stamina", in: pitcher)
+        XCTAssertEqual(number("pendingGameCost", in: savedPitcher), Int((pitches * (0.3 + 0.002 * (100 - stamina))).rounded()))
+        changeRole("batter", in: app)
+        let savedBatter = values(row(batterID, in: app)); samePlayer(batter, savedBatter)
+        XCTAssertEqual(savedBatter["ability-contact"], batter["ability-contact"])
+        XCTAssertEqual(number("pendingGameCost", in: savedBatter), number("todayPA", in: batter))
+        shot(app, "training-saved-plan-no-player-change")
+        attach(["session": session.uuidString, "original": original, "saved": saved, "batter": savedBatter, "pitcher": savedPitcher], "training-before-date-source-values")
+        closeTraining(app)
+        let next = app.buttons["managerAdvanceNextGameDate"].value as? String ?? ""
+        XCTAssertFalse(next.isEmpty)
+        tap(app.buttons["managerAdvanceNextGameDate"], in: app)
+        tap(app.buttons["managerConfirmDateAdvance"], in: app)
+        let after = openTraining(app)
+        XCTAssertEqual(after["gameDate"], next); XCTAssertEqual(number("dayCount", in: after), 6)
+        XCTAssertEqual(after["recordsFingerprint"], saved["recordsFingerprint"])
+        XCTAssertEqual(number("revision", in: after), number("revision", in: saved) + 1)
+        let finalBatter = values(row(batterID, in: app)); samePlayer(batter, finalBatter)
+        XCTAssertGreaterThan(decimal("ability-contact", in: finalBatter), decimal("ability-contact", in: batter))
+        XCTAssertLessThanOrEqual(decimal("ability-contact", in: finalBatter) - decimal("ability-contact", in: batter), 0.180000001)
+        for ability in ["power", "discipline", "speed", "defense", "arm"] { XCTAssertEqual(finalBatter["ability-" + ability], batter["ability-" + ability]) }
+        var expectedFatigue = number("fatigue", in: batter)
+        for index in 0..<6 {
+            let actualDayCost = index == 0 ? number("todayPA", in: batter) : 0
+            expectedFatigue = max(0, min(100, expectedFatigue + actualDayCost + 4) - 4)
+        }
+        XCTAssertEqual(number("fatigue", in: finalBatter), expectedFatigue)
+        changeRole("pitcher", in: app)
+        let finalPitcher = values(row(pitcherID, in: app)); samePlayer(pitcher, finalPitcher)
+        XCTAssertEqual(number("fatigue", in: finalPitcher), 0)
+        for ability in ["velocity", "control", "stuff", "stamina"] { XCTAssertEqual(finalPitcher["ability-" + ability], pitcher["ability-" + ability]) }
+        XCTAssertTrue(app.staticTexts["managerTrainingLastDay"].exists)
+        shot(app, "training-six-dates-settled-pitcher-rest")
+        attach(["session": session.uuidString, "after": after, "batter": finalBatter, "pitcher": finalPitcher], "training-six-dates-source-results")
+        closeTraining(app)
+        tap(app.buttons["managerWorld-season"], in: app)
+        let season = values(app.staticTexts["managerSeasonIdentity"])
+        XCTAssertEqual(season["worldID"], after["worldID"]); XCTAssertEqual(season["gameDate"], after["gameDate"])
+        XCTAssertEqual(season["worldFingerprint"], after["worldFingerprint"])
+        XCTAssertEqual(season["completed"], "5"); XCTAssertEqual(season["missing"], "0")
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'managerSeasonStanding-'" )).count, 10)
+        shot(app, "training-grown-world-season-records")
+        attach(["session": session.uuidString, "training": after, "season": season], "training-version2-season-read-only")
+        tap(app.buttons["managerSeasonReturn"], in: app, content: false)
+        app.terminate(); app.launch(); XCTAssertEqual(openHome(app, id: manager), manager)
+        let reopened = openTraining(app)
+        XCTAssertEqual(reopened["worldFingerprint"], after["worldFingerprint"])
+        XCTAssertEqual(reopened["dayCount"], after["dayCount"]); XCTAssertEqual(reopened["recordsFingerprint"], after["recordsFingerprint"])
+        tap(app.buttons["managerTrainingReload"], in: app)
+        XCTAssertEqual(state(app)["worldFingerprint"], after["worldFingerprint"])
+    }
+
+    @MainActor func testFailedPlanSameIntentRetryDraftDiscardAndActiveMatchLock() {
+        let session = UUID(), app = launch("training-write-failure", session: session)
+        defer { app.terminate() }
+        _ = openHome(app); let original = openTraining(app)
+        chooseTeam("skills", in: app)
+        let draft = state(app)
+        tap(app.buttons["managerTrainingSave"], in: app)
+        XCTAssertTrue(app.staticTexts["managerTrainingError"].waitForExistence(timeout: 10))
+        let failed = state(app), command = failed["lastCommandID"] ?? ""
+        XCTAssertNotNil(UUID(uuidString: command)); XCTAssertEqual(failed["worldFingerprint"], original["worldFingerprint"])
+        XCTAssertEqual(failed["draftFingerprint"], draft["draftFingerprint"]); XCTAssertEqual(failed["adopted"], "false")
+        shot(app, "training-plan-write-failure-draft")
+        tap(app.buttons["managerTrainingClose"], in: app, content: false)
+        tap(app.buttons["managerTrainingKeepEditing"], in: app)
+        XCTAssertEqual(state(app)["lastCommandID"], command)
+        tap(app.buttons["managerTrainingSave"], in: app)
+        let saved = state(app)
+        XCTAssertEqual(saved["lastCommandID"], command); XCTAssertEqual(number("planReceiptCount", in: saved), 1)
+        XCTAssertEqual(number("revision", in: saved), number("revision", in: original) + 1)
+        XCTAssertEqual(saved["dayCount"], "0"); XCTAssertEqual(saved["recordsFingerprint"], original["recordsFingerprint"])
+        XCTAssertFalse(app.buttons["managerTrainingSave"].isEnabled)
+        chooseTeam("conditioning", in: app)
+        tap(app.buttons["managerTrainingClose"], in: app, content: false)
+        tap(app.buttons["managerTrainingDiscard"], in: app)
+        waitForTrainingDismissal(app)
+        shot(app, "training-discard-stable-home")
+        let reopened = openTraining(app)
+        XCTAssertEqual(reopened["focus"], "skills"); XCTAssertEqual(reopened["worldFingerprint"], saved["worldFingerprint"])
+        attach(["session": session.uuidString, "failed": failed, "saved": saved, "reopened": reopened], "training-failure-same-intent-and-discard")
+        app.terminate()
+        let activeSession = UUID(), active = launch("training-active", session: activeSession)
+        defer { active.terminate() }
+        _ = openHome(active); let activeBefore = openTraining(active)
+        XCTAssertFalse((activeBefore["activeFixtureID"] ?? "").isEmpty)
+        XCTAssertTrue(active.staticTexts["managerTrainingLocked"].exists)
+        XCTAssertFalse(active.buttons["managerTrainingSave"].isEnabled)
+        XCTAssertFalse(active.buttons["managerTrainingTeamPlan"].isEnabled)
+        tap(active.buttons["managerTrainingReload"], in: active)
+        XCTAssertEqual(state(active)["worldFingerprint"], activeBefore["worldFingerprint"])
+        shot(active, "training-active-match-lock")
+        attach(["session": activeSession.uuidString, "before": activeBefore, "after": state(active)], "training-active-snapshot-readonly")
+    }
+
+    @MainActor func testLargestTrainingPlayerChoicesTouchBoundsAndUnsavedCancel() {
+        let session = UUID(), app = launch("training-ready", session: session, large: true)
+        defer { app.terminate() }
+        _ = openHome(app); let original = openTraining(app)
+        let close = app.buttons["managerTrainingClose"]
+        XCTAssertGreaterThanOrEqual(close.frame.height, 43.5); XCTAssertGreaterThanOrEqual(close.frame.width, 43.5)
+        XCTAssertGreaterThanOrEqual(close.frame.minX, app.frame.minX - 0.5); XCTAssertLessThanOrEqual(close.frame.maxX, app.frame.maxX + 0.5)
+        shot(app, "training-largest-plan-heading")
+        chooseTeam("conditioning", in: app)
+        changeRole("pitcher", in: app)
+        let player = values(rows(app).firstMatch), id = player["playerID"] ?? ""
+        tap(row(id, in: app), in: app)
+        XCTAssertEqual(values(app.staticTexts["managerTrainingPlayerDetail"])["playerID"], id)
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'managerTrainingFocus-'" )).count, 4)
+        let stamina = app.buttons["managerTrainingFocus-stamina"]
+        reveal(stamina, in: app)
+        XCTAssertGreaterThanOrEqual(stamina.frame.height, 43.5)
+        XCTAssertGreaterThanOrEqual(stamina.frame.minX, app.frame.minX - 0.5); XCTAssertLessThanOrEqual(stamina.frame.maxX, app.frame.maxX + 0.5)
+        shot(app, "training-largest-pitcher-focus-and-value")
+        tap(stamina, in: app)
+        XCTAssertEqual(state(app)["worldFingerprint"], original["worldFingerprint"])
+        tap(app.buttons["managerTrainingClose"], in: app, content: false)
+        tap(app.buttons["managerTrainingKeepEditing"], in: app)
+        XCTAssertEqual(state(app)["dirty"], "true")
+        tap(app.buttons["managerTrainingClose"], in: app, content: false)
+        tap(app.buttons["managerTrainingDiscard"], in: app)
+        waitForTrainingDismissal(app)
+        shot(app, "training-discard-stable-home")
+        let reopened = openTraining(app)
+        XCTAssertEqual(reopened["worldFingerprint"], original["worldFingerprint"]); XCTAssertEqual(reopened["adopted"], "false")
+        attach(["session": session.uuidString, "original": original, "reopened": reopened, "player": player,
+                "closeFrame": String(describing: close.frame), "appFrame": String(describing: app.frame)], "training-largest-touch-and-draft-only")
+    }
+}

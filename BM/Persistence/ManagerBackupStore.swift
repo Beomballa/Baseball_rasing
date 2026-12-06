@@ -818,6 +818,17 @@ fileprivate struct ManagerRecoveryJournal: Codable, Equatable {
                               !match.game.complete || updatedMatch.game == match.game else { throw ManagerBackupError.invalidArchive }
                     }
                 }
+                if let training = old.training {
+                    guard let updated = next.training,
+                          updated.version == training.version,
+                          updated.adoptedAt == training.adoptedAt,
+                          updated.adoptedRevision == training.adoptedRevision,
+                          updated.initialPlayers == training.initialPlayers,
+                          Array(updated.receipts.prefix(training.receipts.count)) == training.receipts,
+                          Array(updated.days.prefix(training.days.count)) == training.days else {
+                        throw ManagerBackupError.invalidArchive
+                    }
+                }
             }
         }
     }
