@@ -627,6 +627,14 @@ struct AppEntryVerification: View {
                     }
                     try data.write(to: url, options: .atomic)
                 }, backupWrite: { data, url in
+                    if managerScenario == "recovery-retry", let managerURL,
+                       url.path.contains(".manager-generations-v1/"), url.lastPathComponent == "profiles-v1.json" {
+                        let marker = managerURL.appendingPathExtension("qa-recovery-write-used")
+                        if !FileManager.default.fileExists(atPath: marker.path) {
+                            try Data("injected-once".utf8).write(to: marker, options: .atomic)
+                            throw CocoaError(.fileWriteOutOfSpace)
+                        }
+                    }
                     if managerScenario == "backup-write-failure", backupFailureRemaining,
                        url.path.contains(".manager-generations-v1/") {
                         backupFailureRemaining = false
@@ -748,7 +756,7 @@ struct AppEntryVerification: View {
                     try worlds.commit(world, for: career, expectedRevision: 0)
                 }
             }
-            if managerScenario.hasPrefix("backup-") {
+            if managerScenario.hasPrefix("backup-") || managerScenario.hasPrefix("recovery-") {
                 let archive = managerFile.appendingPathExtension("qa-import.json")
                 if !FileManager.default.fileExists(atPath: managerFile.path) {
                     let managers = ManagerCareerStore(url: managerFile)
@@ -772,6 +780,33 @@ struct AppEntryVerification: View {
                     }
                     if managerScenario == "backup-invalid-import" {
                         try Data("invalid QA backup".utf8).write(to: archive, options: .atomic)
+                    }
+                    if ["recovery-pointer", "recovery-retry"].contains(managerScenario) {
+                        _ = try service.commit(service.prepareImport(Data(contentsOf: archive)))
+                        try Data("damaged QA active pointer; retain original bytes".utf8)
+                            .write(to: managerFile.appendingPathExtension("active-v1.json"), options: .atomic)
+                    }
+                    if managerScenario == "recovery-prepared" {
+                        let stopped = ManagerBackupStore(profileURL: managerFile, pointerWrite: { _, _ in
+                            throw CocoaError(.fileWriteOutOfSpace)
+                        })
+                        let candidate = try stopped.prepareImport(Data(contentsOf: archive))
+                        do {
+                            _ = try stopped.commit(candidate)
+                            throw CocoaError(.fileWriteUnknown)
+                        } catch ManagerBackupError.operationFailed { }
+                        let seal: [String: Any] = ["version": 1, "operationID": candidate.operationID.uuidString,
+                            "sourceFingerprint": candidate.currentFingerprint, "phase": "prepared"]
+                        try JSONSerialization.data(withJSONObject: seal, options: [.sortedKeys])
+                            .write(to: managerFile.appendingPathExtension("activation-v1.json"), options: .atomic)
+                    }
+                }
+                if managerScenario == "recovery-files-pointer" {
+                    let marker = managerFile.appendingPathExtension("qa-recovery-file-pointer-used")
+                    if !FileManager.default.fileExists(atPath: marker.path) {
+                        try Data("damaged QA pointer after real file export; retain original bytes".utf8)
+                            .write(to: managerFile.appendingPathExtension("active-v1.json"), options: .atomic)
+                        try Data("injected-once".utf8).write(to: marker, options: .atomic)
                     }
                 }
                 backupArchiveURL = archive

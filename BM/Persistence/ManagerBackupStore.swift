@@ -3,6 +3,12 @@ import CryptoKit
 
 enum ManagerBackupConnectionState: String, Equatable { case unconnected, initializing, connected, legacyWorld }
 
+struct ManagerBackupActiveMatchSummary: Equatable {
+    let half: Int
+    let awayScore: Int
+    let homeScore: Int
+}
+
 struct ManagerBackupCareerSummary: Equatable {
     let id: UUID
     let name: String
@@ -10,6 +16,7 @@ struct ManagerBackupCareerSummary: Equatable {
     let gameDate: String
     let connectionState: ManagerBackupConnectionState
     let activeMatchFixtureID: UUID?
+    let activeMatchSummary: ManagerBackupActiveMatchSummary?
     let completedMatchCount: Int
     let worldRevision: Int?
 }
@@ -32,6 +39,28 @@ struct ManagerBackupCandidate {
     fileprivate let archiveData: Data
     fileprivate let source: ManagerBackupRawWorkspace
     fileprivate let sourceWasValid: Bool
+}
+
+enum ManagerRecoverySourceKind: String, Equatable { case generation, preserved, legacy, interruptedRecovery }
+struct ManagerRecoverySource: Equatable {
+    let id: String
+    let kind: ManagerRecoverySourceKind
+    let label: String
+    let summary: ManagerBackupSummary
+    let fingerprint: String
+}
+struct ManagerRecoveryInventory: Equatable {
+    let reason: String
+    let blocked: Bool
+    let sources: [ManagerRecoverySource]
+}
+struct ManagerRecoveryCandidate {
+    let operationID: UUID
+    let summary: ManagerBackupSummary
+    let currentFingerprint: String
+    let archiveDigest: String
+    let sourceID: String
+    fileprivate let journal: ManagerRecoveryJournal
 }
 
 enum ManagerBackupError: LocalizedError {
@@ -75,6 +104,28 @@ fileprivate struct ManagerBackupRawWorkspace: Codable, Equatable {
     let pointer: ManagerBackupBlob?
     let seal: ManagerBackupBlob?
     let activeProfilePath: String
+}
+fileprivate struct ManagerRecoveryCatalogFile: Codable, Equatable {
+    let path: String
+    let size: Int
+    let sha256: String
+}
+fileprivate struct ManagerRecoveryCatalog: Codable, Equatable {
+    let directories: [String]
+    let files: [ManagerRecoveryCatalogFile]
+}
+fileprivate struct ManagerRecoveryJournal: Codable, Equatable {
+    let version: Int
+    let operationID: UUID
+    let basePath: String
+    let sourceID: String
+    let sourceFingerprint: String
+    let archiveData: Data
+    let archiveDigest: String
+    let catalog: ManagerRecoveryCatalog
+    let catalogFingerprint: String
+    let originalPointer: ManagerBackupBlob?
+    let originalSeal: ManagerBackupBlob?
 }
 
 /// Manager JSON files only. Every path is derived from a trusted base and typed UUIDs.
@@ -144,7 +195,10 @@ fileprivate struct ManagerBackupRawWorkspace: Codable, Equatable {
                 guard try seal(for: base) == nil else { throw ManagerBackupError.invalidWorkspace }
                 return base
             }
-            guard try seal(for: base) != nil else { throw ManagerBackupError.invalidWorkspace }
+            guard let seal = try seal(for: base), seal.phase == .activated
+                || (seal.operationID == pointer.operationID && seal.sourceFingerprint == pointer.sourceFingerprint) else {
+                throw ManagerBackupError.invalidWorkspace
+            }
             let selected = generationProfile(base: base, id: pointer.generationID)
             try rejectSymlinks(selected)
             if requireProfile {
@@ -303,6 +357,219 @@ fileprivate struct ManagerBackupRawWorkspace: Codable, Equatable {
         catch { throw ManagerBackupError.operationFailed }
     }
 
+    func recoveryInventory() throws -> ManagerRecoveryInventory {
+        do {
+            let catalog = try recoveryCatalog(), sources = try recoveryChoices(catalog: catalog).map(\.source)
+            guard try recoveryFingerprint(recoveryCatalog()) == recoveryFingerprint(catalog) else { throw ManagerBackupError.staleCandidate }
+            let blocked = (try? capture()) == nil
+            return ManagerRecoveryInventory(reason: blocked
+                ? "활성 저장 위치를 확인할 수 없습니다. 검증된 사본을 직접 선택해 새 저장으로 복구할 수 있습니다."
+                : "현재 저장 경로를 확인했습니다. 사본은 활성 여부를 추정하지 않고 직접 선택할 수 있습니다.",
+                blocked: blocked, sources: sources.sorted { $0.id < $1.id })
+        } catch let error as ManagerBackupError { throw error }
+        catch { throw ManagerBackupError.invalidWorkspace }
+    }
+
+    func prepareRecovery(sourceID: String) throws -> ManagerRecoveryCandidate {
+        do {
+            let catalog = try recoveryCatalog()
+            guard let choice = try recoveryChoices(catalog: catalog).first(where: { $0.source.id == sourceID }) else {
+                throw ManagerBackupError.invalidArchive
+            }
+            if let journal = choice.journal {
+                _ = try checkRecoveryCatalog(journal)
+                return try recoveryCandidate(journal, presentedSourceID: sourceID)
+            }
+            return try prepareRecovery(data: choice.data, sourceID: sourceID, sourceFingerprint: choice.source.fingerprint, catalog: catalog)
+        } catch let error as ManagerBackupError { throw error }
+        catch { throw ManagerBackupError.operationFailed }
+    }
+
+    func prepareRecoveryImport(_ data: Data) throws -> ManagerRecoveryCandidate {
+        do {
+            guard data.count <= Self.maximumArchiveBytes else { throw ManagerBackupError.invalidArchive }
+            try strictArchiveShape(data)
+            _ = try validate(JSONDecoder().decode(ManagerBackupArchive.self, from: data))
+            return try prepareRecovery(data: data, sourceID: "external:" + Self.hash(data),
+                sourceFingerprint: Self.hash(data), catalog: recoveryCatalog())
+        } catch let error as ManagerBackupError { throw error }
+        catch { throw ManagerBackupError.invalidArchive }
+    }
+
+    func commitRecovery(_ candidate: ManagerRecoveryCandidate) throws -> ManagerBackupSummary {
+        do {
+            let journal = try checkRecoveryCandidate(candidate)
+            var phase = try checkRecoveryCatalog(journal)
+            if phase == 3 { return try currentSummary() }
+            let archive = try JSONDecoder().decode(ManagerBackupArchive.self, from: journal.archiveData)
+            _ = try validate(archive)
+            if phase < 2 {
+                let folder = generationFolder(journal.operationID)
+                try createOwnedDirectory(folder)
+                try writeOnce(Self.encode(Intent(version: 1, operationID: journal.operationID,
+                    archiveDigest: journal.archiveDigest, sourceFingerprint: journal.catalogFingerprint)), to: folder.appendingPathComponent("intent.json"))
+                try stage(archive, at: Self.generationProfile(base: base, id: journal.operationID), injected: true)
+                let staged = try self.archive(from: capture(profile: Self.generationProfile(base: base, id: journal.operationID), pointer: nil))
+                guard staged.profiles == archive.profiles,
+                      staged.entries == archive.entries.sorted(by: { $0.id.uuidString < $1.id.uuidString }) else { throw ManagerBackupError.invalidWorkspace }
+            }
+            phase = try checkRecoveryCatalog(journal)
+            if phase == 0 {
+                let bytes = try Self.encode(Seal(version: 1, operationID: journal.operationID,
+                    sourceFingerprint: journal.catalogFingerprint, phase: .prepared))
+                try writeRecoveryMarker(bytes, to: Self.sealURL(base), pointer: false)
+            }
+            phase = try checkRecoveryCatalog(journal)
+            if phase == 1 { try writeRecoveryMarker(Self.encode(recoveryPointer(journal)), to: Self.pointerURL(base), pointer: true) }
+            phase = try checkRecoveryCatalog(journal)
+            if phase == 2 { try finishActivation(operationID: journal.operationID, sourceFingerprint: journal.catalogFingerprint) }
+            guard try checkRecoveryCatalog(journal) == 3 else { throw ManagerBackupError.operationFailed }
+            return try currentSummary()
+        } catch let error as ManagerBackupError { throw error }
+        catch { throw ManagerBackupError.operationFailed }
+    }
+
+    func discardRecovery(_ candidate: ManagerRecoveryCandidate) throws {
+        do {
+            let journal = try checkRecoveryCandidate(candidate), phase = try checkRecoveryCatalog(journal)
+            guard phase == 0, !FileManager.default.fileExists(atPath: generationFolder(journal.operationID).path) else {
+                throw ManagerBackupError.staleCandidate
+            }
+            try Self.rejectSymlinks(recoveryFolder(journal.operationID))
+            try FileManager.default.removeItem(at: recoveryFolder(journal.operationID))
+        } catch let error as ManagerBackupError { throw error }
+        catch { throw ManagerBackupError.operationFailed }
+    }
+
+    private struct RecoveryChoice {
+        let source: ManagerRecoverySource
+        let data: Data
+        var journal: ManagerRecoveryJournal? = nil
+    }
+
+    private func recoveryChoices(catalog: ManagerRecoveryCatalog) throws -> [RecoveryChoice] {
+        let parent = base.deletingLastPathComponent().path + "/"
+        func relative(_ url: URL) -> String { String(url.path.dropFirst(parent.count)) }
+        func ids(in root: URL, directories: Bool) -> [UUID] {
+            let prefix = relative(root) + "/"
+            let paths = directories ? catalog.directories : catalog.files.map(\.path)
+            return paths.compactMap { path in
+                guard path.hasPrefix(prefix) else { return nil }
+                let name = String(path.dropFirst(prefix.count))
+                guard !name.contains("/") else { return nil }
+                return UUID(uuidString: directories ? name : String(name.dropLast(5)))
+            }.sorted { $0.uuidString < $1.uuidString }
+        }
+        func choice(id: String, kind: ManagerRecoverySourceKind, label: String, archive: ManagerBackupArchive,
+                    location: URL, proof: [String]) throws -> RecoveryChoice {
+            let rows = try validate(archive), data = try Self.encode(archive)
+            let fingerprint = Self.hash(Data(([Self.hash(data)] + proof).joined(separator: "/").utf8))
+            return RecoveryChoice(source: ManagerRecoverySource(id: id, kind: kind, label: label,
+                summary: ManagerBackupSummary(careers: rows, canUndo: false, activeProfileURL: location), fingerprint: fingerprint), data: data)
+        }
+        var result: [RecoveryChoice] = []
+        if let legacy = try? archive(from: capture(profile: base, pointer: nil)),
+           let value = try? choice(id: "legacy", kind: .legacy, label: "이전 저장 위치 · 활성 여부를 뜻하지 않음",
+                archive: legacy, location: base, proof: []) { result.append(value) }
+        let genRoot = URL(fileURLWithPath: base.path + Self.generationSuffix, isDirectory: true)
+        for id in ids(in: genRoot, directories: true) {
+            do {
+                let manifest = generationFolder(id).appendingPathComponent("intent.json")
+                guard let blob = try Self.readBlob(manifest, limit: 4_096) else { continue }
+                let intent = try JSONDecoder().decode(Intent.self, from: blob.data)
+                guard intent.version == 1, intent.operationID == id, Self.validHash(intent.archiveDigest), Self.validHash(intent.sourceFingerprint) else { continue }
+                let profile = Self.generationProfile(base: base, id: id), archive = try self.archive(from: capture(profile: profile, pointer: nil))
+                var proof = [blob.sha256]
+                if let preserved = try? readPreserved(id), preserved.fingerprint == intent.sourceFingerprint,
+                   let raw = try Self.readBlob(preservedURL(id), limit: Self.maximumArchiveBytes * 2) {
+                    // Legacy intents did not record required target files. An unconnected row here
+                    // could also be a connected profile whose two link files were lost.
+                    guard archive.entries.allSatisfy({ $0.world != nil || $0.connection != nil }) else { continue }
+                    proof.append(raw.sha256)
+                } else {
+                    let journal = try readRecoveryJournal(id)
+                    guard intent == Intent(version: 1, operationID: id, archiveDigest: journal.archiveDigest, sourceFingerprint: journal.catalogFingerprint) else { continue }
+                    try validateRecoveryGeneration(archive, against: journal)
+                    guard let raw = try Self.readBlob(recoveryURL(id), limit: Self.maximumArchiveBytes * 2) else { continue }
+                    proof.append(raw.sha256)
+                }
+                result.append(try choice(id: "generation:" + id.uuidString, kind: .generation,
+                    label: "검증된 저장 세대 · 전환 전 준비 자료일 수 있음", archive: archive, location: profile, proof: proof))
+            } catch { continue }
+        }
+        for id in ids(in: preservedRoot, directories: false) {
+            do {
+                let preserved = try readPreserved(id)
+                guard preserved.wasValid, ownsRecoveryProfilePath(preserved.raw.activeProfilePath),
+                      let blob = try Self.readBlob(preservedURL(id), limit: Self.maximumArchiveBytes * 2) else { continue }
+                result.append(try choice(id: "preserved:" + id.uuidString, kind: .preserved, label: "검증된 복원 전 보존 사본",
+                    archive: archive(from: preserved.raw), location: URL(fileURLWithPath: preserved.raw.activeProfilePath), proof: [blob.sha256]))
+            } catch { continue }
+        }
+        for id in ids(in: recoveryRoot, directories: true) {
+            do {
+                let journal = try readRecoveryJournal(id), phase = try checkRecoveryCatalog(journal)
+                guard phase < 3, let blob = try Self.readBlob(recoveryURL(id), limit: Self.maximumArchiveBytes * 2) else { continue }
+                let archive = try JSONDecoder().decode(ManagerBackupArchive.self, from: journal.archiveData)
+                var value = try choice(id: "recovery:" + id.uuidString, kind: .interruptedRecovery,
+                    label: "이전에 준비한 복구 · 같은 작업 이어서 확인", archive: archive,
+                    location: Self.generationProfile(base: base, id: id), proof: [blob.sha256])
+                value.journal = journal; result.append(value)
+            } catch { continue }
+        }
+        return result
+    }
+
+    private func prepareRecovery(data: Data, sourceID: String, sourceFingerprint: String,
+                                 catalog: ManagerRecoveryCatalog) throws -> ManagerRecoveryCandidate {
+        let archive = try JSONDecoder().decode(ManagerBackupArchive.self, from: data)
+        _ = try validate(archive)
+        let id = UUID(), fingerprint = try recoveryFingerprint(catalog)
+        guard !FileManager.default.fileExists(atPath: generationFolder(id).path), !FileManager.default.fileExists(atPath: recoveryFolder(id).path),
+              try recoveryFingerprint(recoveryCatalog()) == fingerprint else { throw ManagerBackupError.staleCandidate }
+        let journal = ManagerRecoveryJournal(version: 1, operationID: id, basePath: base.path, sourceID: sourceID,
+            sourceFingerprint: sourceFingerprint, archiveData: data, archiveDigest: Self.hash(data), catalog: catalog,
+            catalogFingerprint: fingerprint, originalPointer: try Self.readBlob(Self.pointerURL(base), limit: 1_024 * 1_024),
+            originalSeal: try Self.readBlob(Self.sealURL(base), limit: 1_024 * 1_024))
+        let bytes = try Self.encode(journal)
+        guard bytes.count <= Self.maximumArchiveBytes * 2 else { throw ManagerBackupError.invalidArchive }
+        try createOwnedDirectory(recoveryFolder(id))
+        do { try writeOnce(bytes, to: recoveryURL(id)) }
+        catch {
+            guard let observed = try? Self.readBlob(recoveryURL(id), limit: Self.maximumArchiveBytes * 2), observed.data == bytes else {
+                throw ManagerBackupError.operationFailed
+            }
+        }
+        _ = try checkRecoveryCatalog(journal)
+        return try recoveryCandidate(journal, presentedSourceID: sourceID)
+    }
+
+    private func recoveryCandidate(_ journal: ManagerRecoveryJournal, presentedSourceID: String) throws -> ManagerRecoveryCandidate {
+        let archive = try JSONDecoder().decode(ManagerBackupArchive.self, from: journal.archiveData), rows = try validate(archive)
+        return ManagerRecoveryCandidate(operationID: journal.operationID,
+            summary: ManagerBackupSummary(careers: rows, canUndo: false, activeProfileURL: Self.generationProfile(base: base, id: journal.operationID)),
+            currentFingerprint: journal.catalogFingerprint, archiveDigest: journal.archiveDigest,
+            sourceID: presentedSourceID, journal: journal)
+    }
+
+    private func checkRecoveryCandidate(_ candidate: ManagerRecoveryCandidate) throws -> ManagerRecoveryJournal {
+        let journal = try readRecoveryJournal(candidate.operationID)
+        guard journal == candidate.journal, candidate.currentFingerprint == journal.catalogFingerprint,
+              candidate.archiveDigest == journal.archiveDigest,
+              candidate.sourceID == journal.sourceID || candidate.sourceID == "recovery:" + journal.operationID.uuidString else {
+            throw ManagerBackupError.staleCandidate
+        }
+        return journal
+    }
+
+    private func writeRecoveryMarker(_ bytes: Data, to url: URL, pointer: Bool) throws {
+        try Self.rejectSymlinks(url)
+        do { if pointer { try pointerWrite(bytes, url) } else { try write(bytes, url) } }
+        catch {
+            guard let observed = try? Self.readBlob(url, limit: 1_024 * 1_024), observed.data == bytes else { throw ManagerBackupError.operationFailed }
+        }
+    }
+
     private func prepare(_ archive: ManagerBackupArchive, data: Data, isUndo: Bool) throws -> ManagerBackupCandidate {
         let rows = try validate(archive), source = try capture(), id = UUID()
         let fingerprint = try fingerprint(source)
@@ -339,9 +606,237 @@ fileprivate struct ManagerBackupRawWorkspace: Codable, Equatable {
 
     private var previewRoot: URL { base.appendingPathExtension("manager-previews-v1") }
     private var preservedRoot: URL { base.appendingPathExtension("manager-preserved-v1") }
+    private var recoveryRoot: URL { base.appendingPathExtension("manager-recovery-v1") }
     private func previewFolder(_ id: UUID) -> URL { previewRoot.appendingPathComponent(id.uuidString, isDirectory: true) }
     private func generationFolder(_ id: UUID) -> URL { Self.generationProfile(base: base, id: id).deletingLastPathComponent() }
     private func preservedURL(_ id: UUID) -> URL { preservedRoot.appendingPathComponent(id.uuidString + ".json") }
+    private func recoveryFolder(_ id: UUID) -> URL { recoveryRoot.appendingPathComponent(id.uuidString, isDirectory: true) }
+    private func recoveryURL(_ id: UUID) -> URL { recoveryFolder(id).appendingPathComponent("journal.json") }
+
+    private func recoveryCatalog() throws -> ManagerRecoveryCatalog {
+        _ = try Self.checkedBase(base)
+        let parent = base.deletingLastPathComponent().path + "/"
+        var directories: [String] = [], files: [ManagerRecoveryCatalogFile] = [], total = 0
+        func relative(_ url: URL) throws -> String {
+            guard url.path.hasPrefix(parent) else { throw ManagerBackupError.invalidWorkspace }
+            return String(url.path.dropFirst(parent.count))
+        }
+        func children(_ directory: URL, record: Bool = true) throws -> [URL] {
+            try Self.rejectSymlinks(directory)
+            guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
+            let attributes = try FileManager.default.attributesOfItem(atPath: directory.path)
+            guard attributes[.type] as? FileAttributeType == .typeDirectory else { throw ManagerBackupError.invalidWorkspace }
+            if record { directories.append(try relative(directory)) }
+            let list = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+                .filter { $0.lastPathComponent != ".DS_Store" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+            guard list.count <= 64, directories.count <= 512 else { throw ManagerBackupError.invalidWorkspace }
+            return list
+        }
+        func file(_ url: URL, limit: Int = ManagerBackupStore.maximumItemBytes) throws {
+            guard let blob = try Self.readBlob(url, limit: limit) else { return }
+            total += blob.data.count
+            guard total <= 512 * 1_024 * 1_024, files.count < 1_024 else { throw ManagerBackupError.invalidWorkspace }
+            files.append(ManagerRecoveryCatalogFile(path: try relative(url), size: blob.data.count, sha256: blob.sha256))
+        }
+        func uuidFile(_ url: URL) throws -> UUID {
+            guard url.pathExtension == "json", let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent),
+                  url.lastPathComponent == id.uuidString + ".json" else { throw ManagerBackupError.invalidWorkspace }
+            return id
+        }
+        func uuidFolder(_ url: URL) throws -> UUID {
+            guard let id = UUID(uuidString: url.lastPathComponent), url.lastPathComponent == id.uuidString else {
+                throw ManagerBackupError.invalidWorkspace
+            }
+            return id
+        }
+        func workspace(_ profile: URL) throws {
+            try file(profile)
+            for suffix in ["worlds-v1", "connections-v1"] {
+                for entry in try children(profile.appendingPathExtension(suffix)) { _ = try uuidFile(entry); try file(entry) }
+            }
+        }
+        try workspace(base)
+        try file(Self.pointerURL(base), limit: 1_024 * 1_024)
+        try file(Self.sealURL(base), limit: 1_024 * 1_024)
+        let generations = URL(fileURLWithPath: base.path + Self.generationSuffix, isDirectory: true)
+        for directory in try children(generations, record: false) {
+            _ = try uuidFolder(directory)
+            let list = try children(directory)
+            let allowed: Set<String> = ["intent.json", "profiles-v1.json", "profiles-v1.json.worlds-v1", "profiles-v1.json.connections-v1"]
+            guard list.allSatisfy({ allowed.contains($0.lastPathComponent) }) else { throw ManagerBackupError.invalidWorkspace }
+            try file(directory.appendingPathComponent("intent.json"), limit: 4_096)
+            try workspace(directory.appendingPathComponent("profiles-v1.json"))
+        }
+        for entry in try children(preservedRoot, record: false) { _ = try uuidFile(entry); try file(entry, limit: Self.maximumArchiveBytes * 2) }
+        for (root, name, limit) in [(previewRoot, "intent.json", 4_096), (recoveryRoot, "journal.json", Self.maximumArchiveBytes * 2)] {
+            for directory in try children(root, record: false) {
+                _ = try uuidFolder(directory)
+                let list = try children(directory)
+                guard list.allSatisfy({ $0.lastPathComponent == name }) else { throw ManagerBackupError.invalidWorkspace }
+                try file(directory.appendingPathComponent(name), limit: limit)
+            }
+        }
+        guard Set(files.map(\.path)).count == files.count, Set(directories).count == directories.count else {
+            throw ManagerBackupError.invalidWorkspace
+        }
+        return ManagerRecoveryCatalog(directories: directories.sorted(), files: files.sorted { $0.path < $1.path })
+    }
+
+    private func recoveryFingerprint(_ catalog: ManagerRecoveryCatalog) throws -> String { Self.hash(try Self.encode(catalog)) }
+
+    private func readRecoveryJournal(_ id: UUID) throws -> ManagerRecoveryJournal {
+        guard let blob = try Self.readBlob(recoveryURL(id), limit: Self.maximumArchiveBytes * 2) else { throw ManagerBackupError.invalidWorkspace }
+        let value = try JSONDecoder().decode(ManagerRecoveryJournal.self, from: blob.data)
+        guard value.version == 1, value.operationID == id, value.basePath == base.path,
+              value.archiveData.count <= Self.maximumArchiveBytes, value.archiveDigest == Self.hash(value.archiveData),
+              Self.validHash(value.sourceFingerprint), try recoveryFingerprint(value.catalog) == value.catalogFingerprint,
+              value.catalog.files.count <= 1_024, value.catalog.directories.count <= 512,
+              value.catalog.directories == value.catalog.directories.sorted(), Set(value.catalog.directories).count == value.catalog.directories.count,
+              value.catalog.files.map(\.path) == value.catalog.files.map(\.path).sorted(),
+              Set(value.catalog.files.map(\.path)).count == value.catalog.files.count else { throw ManagerBackupError.invalidWorkspace }
+        let source = value.sourceID
+        let sourceValid = source == "legacy" || ["generation:", "preserved:"].contains { prefix in
+            guard source.hasPrefix(prefix), let uuid = UUID(uuidString: String(source.dropFirst(prefix.count))) else { return false }
+            return source == prefix + uuid.uuidString
+        } || (source.hasPrefix("external:") && String(source.dropFirst("external:".count)) == value.archiveDigest && value.sourceFingerprint == value.archiveDigest)
+        func safePath(_ path: String) -> Bool {
+            !path.hasPrefix("/") && !path.contains("\0") && !path.split(separator: "/", omittingEmptySubsequences: false).contains(where: { $0.isEmpty || $0 == "." || $0 == ".." })
+        }
+        guard sourceValid, value.catalog.directories.allSatisfy(safePath),
+              value.catalog.files.allSatisfy({ safePath($0.path) && $0.size >= 0 && $0.size <= Self.maximumArchiveBytes * 2 && Self.validHash($0.sha256) }),
+              value.catalog.files.reduce(0, { $0 + $1.size }) <= 512 * 1_024 * 1_024 else { throw ManagerBackupError.invalidWorkspace }
+        for marker in [value.originalPointer, value.originalSeal].compactMap({ $0 }) {
+            guard marker.data.count <= 1_024 * 1_024, marker.sha256 == Self.hash(marker.data) else { throw ManagerBackupError.invalidWorkspace }
+        }
+        for (name, blob) in [(base.lastPathComponent + ".active-v1.json", value.originalPointer),
+                             (base.lastPathComponent + ".activation-v1.json", value.originalSeal)] {
+            let file = value.catalog.files.first { $0.path == name }
+            guard file?.sha256 == blob?.sha256, file?.size == blob?.data.count else { throw ManagerBackupError.invalidWorkspace }
+        }
+        try strictArchiveShape(value.archiveData)
+        _ = try validate(JSONDecoder().decode(ManagerBackupArchive.self, from: value.archiveData))
+        return value
+    }
+
+    private func recoveryExpectedFiles(_ journal: ManagerRecoveryJournal, currentArchive: ManagerBackupArchive? = nil) throws -> [String: Data] {
+        let parent = base.deletingLastPathComponent().path + "/"
+        func path(_ url: URL) -> String { String(url.path.dropFirst(parent.count)) }
+        let archive = try currentArchive ?? JSONDecoder().decode(ManagerBackupArchive.self, from: journal.archiveData)
+        let profile = Self.generationProfile(base: base, id: journal.operationID)
+        let intent = Intent(version: 1, operationID: journal.operationID, archiveDigest: journal.archiveDigest, sourceFingerprint: journal.catalogFingerprint)
+        var result = [path(recoveryURL(journal.operationID)): try Self.encode(journal),
+                      path(profile.deletingLastPathComponent().appendingPathComponent("intent.json")): try Self.encode(intent),
+                      path(profile): archive.profiles.data]
+        for entry in archive.entries {
+            if let world = entry.world { result[path(profile.appendingPathExtension("worlds-v1").appendingPathComponent(entry.id.uuidString + ".json"))] = world.data }
+            if let connection = entry.connection { result[path(profile.appendingPathExtension("connections-v1").appendingPathComponent(entry.id.uuidString + ".json"))] = connection.data }
+        }
+        return result
+    }
+
+    /// Only this journal's exact new artifacts and ordered marker states may differ from the preview.
+    private func checkRecoveryCatalog(_ journal: ManagerRecoveryJournal) throws -> Int {
+        let current = try recoveryCatalog()
+        let prefix = base.deletingLastPathComponent().path + "/"
+        func relative(_ url: URL) -> String { String(url.path.dropFirst(prefix.count)) }
+        let gen = relative(generationFolder(journal.operationID)), ownJournal = relative(recoveryFolder(journal.operationID))
+        let owned: (String) -> Bool = { $0 == gen || $0.hasPrefix(gen + "/") || $0 == ownJournal || $0.hasPrefix(ownJournal + "/") }
+        guard !journal.catalog.files.contains(where: { owned($0.path) }), !journal.catalog.directories.contains(where: owned) else {
+            throw ManagerBackupError.invalidWorkspace
+        }
+        let pointerPath = relative(Self.pointerURL(base)), sealPath = relative(Self.sealURL(base))
+        func marker(_ blob: ManagerBackupBlob?, path: String) -> ManagerRecoveryCatalogFile? {
+            blob.map { ManagerRecoveryCatalogFile(path: path, size: $0.data.count, sha256: $0.sha256) }
+        }
+        let original = [marker(journal.originalPointer, path: pointerPath), marker(journal.originalSeal, path: sealPath)].compactMap { $0 }.sorted { $0.path < $1.path }
+        guard journal.catalog.files.filter({ $0.path == pointerPath || $0.path == sealPath }) == original else { throw ManagerBackupError.invalidWorkspace }
+        let pointer = recoveryPointer(journal)
+        let prepared = Seal(version: 1, operationID: journal.operationID, sourceFingerprint: journal.catalogFingerprint, phase: .prepared)
+        let activated = Seal(version: 1, operationID: journal.operationID, sourceFingerprint: journal.catalogFingerprint, phase: .activated)
+        func encoded<T: Encodable>(_ value: T, path: String) throws -> ManagerRecoveryCatalogFile {
+            let bytes = try Self.encode(value); return ManagerRecoveryCatalogFile(path: path, size: bytes.count, sha256: Self.hash(bytes))
+        }
+        let newPointer = try encoded(pointer, path: pointerPath), newPrepared = try encoded(prepared, path: sealPath), newActivated = try encoded(activated, path: sealPath)
+        let states = [original,
+            [marker(journal.originalPointer, path: pointerPath), newPrepared].compactMap { $0 }.sorted { $0.path < $1.path },
+            [newPointer, newPrepared].sorted { $0.path < $1.path }, [newPointer, newActivated].sorted { $0.path < $1.path }]
+        let markers = current.files.filter { $0.path == pointerPath || $0.path == sealPath }
+        guard let phase = states.firstIndex(of: markers) else { throw ManagerBackupError.staleCandidate }
+        var expected = try recoveryExpectedFiles(journal)
+        if phase >= 2 {
+            let active = try archive(from: capture(profile: Self.generationProfile(base: base, id: journal.operationID), pointer: nil))
+            try validateRecoveryGeneration(active, against: journal)
+            expected = try recoveryExpectedFiles(journal, currentArchive: active)
+        }
+        let allowedDirectories: Set<String> = [gen, ownJournal, gen + "/profiles-v1.json.worlds-v1", gen + "/profiles-v1.json.connections-v1"]
+        for file in current.files where owned(file.path) {
+            guard let data = expected[file.path], file.size == data.count, file.sha256 == Self.hash(data) else { throw ManagerBackupError.staleCandidate }
+        }
+        guard current.directories.filter(owned).allSatisfy({ allowedDirectories.contains($0) }) else { throw ManagerBackupError.staleCandidate }
+        let nonMarkers: (ManagerRecoveryCatalogFile) -> Bool = { !owned($0.path) && $0.path != pointerPath && $0.path != sealPath }
+        guard current.files.filter(nonMarkers) == journal.catalog.files.filter(nonMarkers),
+              current.directories.filter({ !owned($0) }) == journal.catalog.directories else { throw ManagerBackupError.staleCandidate }
+        return phase
+    }
+
+    private func validateRecoveryGeneration(_ current: ManagerBackupArchive, against journal: ManagerRecoveryJournal) throws {
+        _ = try validate(current)
+        let original = try JSONDecoder().decode(ManagerBackupArchive.self, from: journal.archiveData)
+        struct Profiles: Decodable { let version: Int; let careers: [ManagerCareer] }
+        let before = try JSONDecoder().decode(Profiles.self, from: original.profiles.data).careers
+        let after = try JSONDecoder().decode(Profiles.self, from: current.profiles.data).careers
+        for profile in before {
+            guard let now = after.first(where: { $0.id == profile.id }), now.name == profile.name,
+                  now.teamID == profile.teamID, now.leagueID == profile.leagueID, now.startDate == profile.startDate,
+                  now.gameDate >= profile.gameDate else { throw ManagerBackupError.invalidArchive }
+        }
+        for entry in original.entries {
+            guard let now = current.entries.first(where: { $0.id == entry.id }) else { throw ManagerBackupError.invalidArchive }
+            if let blob = entry.connection {
+                guard let actual = now.connection else { throw ManagerBackupError.invalidArchive }
+                let old = try JSONDecoder().decode(Connection.self, from: blob.data), next = try JSONDecoder().decode(Connection.self, from: actual.data)
+                guard old.managerID == next.managerID, old.worldID == next.worldID, old.seed == next.seed,
+                      old.phase != .connected || next.phase == .connected else { throw ManagerBackupError.invalidArchive }
+            }
+            if let blob = entry.world {
+                guard let actual = now.world else { throw ManagerBackupError.invalidArchive }
+                let old = try JSONDecoder().decode(ManagerWorld.self, from: blob.data), next = try JSONDecoder().decode(ManagerWorld.self, from: actual.data)
+                guard old.id == next.id, old.managerID == next.managerID, old.seed == next.seed, old.rules == next.rules,
+                      old.generationVersion == next.generationVersion, old.fixtures == next.fixtures,
+                      next.revision >= old.revision, next.gameDate >= old.gameDate,
+                      old.players.count == next.players.count,
+                      old.players.allSatisfy({ player in next.players.first(where: { $0.id == player.id }).map { player.hasSameIdentity(as: $0) } == true }) else {
+                    throw ManagerBackupError.invalidArchive
+                }
+                if let play = old.play {
+                    guard let updated = next.play, Array(updated.receipts.prefix(play.receipts.count)) == play.receipts else { throw ManagerBackupError.invalidArchive }
+                    for match in play.matches {
+                        guard let updatedMatch = updated.match(fixtureID: match.game.fixture.id),
+                              updatedMatch.game.home == match.game.home, updatedMatch.game.away == match.game.away,
+                              updatedMatch.game.seed == match.game.seed, updatedMatch.game.rules == match.game.rules,
+                              Array(updatedMatch.game.events.prefix(match.game.events.count)) == match.game.events,
+                              !match.game.complete || updatedMatch.game == match.game else { throw ManagerBackupError.invalidArchive }
+                    }
+                }
+            }
+        }
+    }
+
+    private func recoveryPointer(_ journal: ManagerRecoveryJournal) -> Pointer {
+        Pointer(version: 1, generationID: journal.operationID, operationID: journal.operationID,
+            archiveDigest: journal.archiveDigest, sourceFingerprint: journal.catalogFingerprint,
+            previousBackupID: journal.operationID, previousWasValid: false)
+    }
+
+    private func ownsRecoveryProfilePath(_ path: String) -> Bool {
+        guard URL(fileURLWithPath: path).standardizedFileURL.path == path else { return false }
+        if path == base.path { return true }
+        let prefix = base.path + Self.generationSuffix + "/"
+        guard path.hasPrefix(prefix) else { return false }
+        let parts = path.dropFirst(prefix.count).split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 2, parts[1] == "profiles-v1.json", let id = UUID(uuidString: String(parts[0])) else { return false }
+        return String(parts[0]) == id.uuidString
+    }
 
     private func readPreserved(_ id: UUID) throws -> Preserved {
         guard let blob = try Self.readBlob(preservedURL(id), limit: Self.maximumArchiveBytes * 2) else { throw ManagerBackupError.noUndo }
@@ -349,7 +844,6 @@ fileprivate struct ManagerBackupRawWorkspace: Codable, Equatable {
         guard value.version == 1, value.operationID == id, try fingerprint(value.raw) == value.fingerprint else {
             throw ManagerBackupError.invalidWorkspace
         }
-        guard try Self.baseURL(for: URL(fileURLWithPath: value.raw.activeProfilePath)) == base else { throw ManagerBackupError.invalidWorkspace }
         try verifyRaw(value.raw)
         return value
     }
@@ -456,9 +950,11 @@ fileprivate struct ManagerBackupRawWorkspace: Codable, Equatable {
                 guard career.gameDate == career.startDate else { throw ManagerBackupError.invalidArchive }
                 state = .unconnected
             }
+            let active = world?.play?.activeMatch?.game
             return ManagerBackupCareerSummary(id: career.id, name: career.name, teamID: career.teamID,
                 gameDate: world?.gameDate ?? career.gameDate, connectionState: state,
-                activeMatchFixtureID: world?.play?.activeMatch?.game.fixture.id,
+                activeMatchFixtureID: active?.fixture.id,
+                activeMatchSummary: active.map { ManagerBackupActiveMatchSummary(half: $0.half, awayScore: $0.awayScore, homeScore: $0.homeScore) },
                 completedMatchCount: world?.play?.completedFixtureIDs().count ?? 0, worldRevision: world?.revision)
         }
     }
