@@ -13,10 +13,11 @@ struct ManagerMatchProjection: Equatable {
 
 @MainActor enum ManagerMatchEngine {
     static func make(fixture: ManagerWorldFixture, home: ManagerMatchTeam, away: ManagerMatchTeam,
-                     rules: ManagerMatchRules, seed: UInt64) throws -> ManagerMatchGame {
+                     rules: ManagerMatchRules, seed: UInt64, managedTeamID: String? = nil) throws -> ManagerMatchGame {
         try rules.validate()
-        let game = ManagerMatchGame(fixture: fixture, seed: seed, rngState: seed, rules: rules,
+        var game = ManagerMatchGame(fixture: fixture, seed: seed, rngState: seed, rules: rules,
                                    home: home, away: away, inningRuns: ManagerMatchGame.emptyInnings(rules))
+        if rules.pitchingVersion == 1 { game.pitching = ManagerMatchPitching(managedTeamID: managedTeamID) }
         try game.validate()
         return game
     }
@@ -25,9 +26,50 @@ struct ManagerMatchProjection: Equatable {
     static func advancePlateAppearance(_ game: inout ManagerMatchGame, maximumPitches: Int = 128) throws {
         try game.validate()
         if game.complete { return }
+        var next = game
+        try advanceCheckedPlateAppearance(&next, maximumPitches: maximumPitches)
+        game = next
+    }
+
+    /// Detached checked transitions avoid replaying the entire ledger before every PA in the same command.
+    static func advanceHalfInning(_ game: inout ManagerMatchGame, maxPA: Int = 2_000) throws {
+        try game.validate()
+        if game.complete { return }
+        guard maxPA > 0 else { throw ManagerMatchError.plateAppearanceLimit }
+        var next = game
+        let half = next.half
+        for _ in 0..<maxPA {
+            try advanceCheckedPlateAppearance(&next)
+            if next.complete || next.half != half {
+                try next.validate(); game = next; return
+            }
+        }
+        throw ManagerMatchError.plateAppearanceLimit
+    }
+
+    static func applyPitcherChange(_ game: inout ManagerMatchGame, to incomingID: UUID,
+                                   source: ManagerPitcherChangeSource) throws {
+        try game.validate()
+        var next = game
+        try appendPitcherChange(&next, to: incomingID, source: source)
+        try next.validate()
+        game = next
+    }
+
+    private static func appendPitcherChange(_ game: inout ManagerMatchGame, to incomingID: UUID,
+                                            source: ManagerPitcherChangeSource) throws {
+        try game.recordPitcherChange(ManagerPitcherChange(eventCount: game.events.count, half: game.half,
+            teamID: game.defendingTeam.teamID, outgoingID: game.currentPitcherID(for: game.defendingTeam),
+            incomingID: incomingID, source: source, reason: source == .manual ? .manual : .workload))
+    }
+
+    private static func advanceCheckedPlateAppearance(_ game: inout ManagerMatchGame, maximumPitches: Int = 128) throws {
+        if let replacement = ManagerPitchingRules.automaticCandidate(in: game) {
+            try appendPitcherChange(&game, to: replacement.id, source: .ai)
+        }
         guard (1...128).contains(maximumPitches),
               let storedBatter = game.battingTeam.player(game.battingTeam.lineup.battingOrder[game.nextOrder]),
-              let pitcher = game.defendingTeam.player(game.defendingTeam.starterID) else { throw ManagerMatchError.pitchLimit }
+              let pitcher = game.defendingTeam.player(game.currentPitcherID(for: game.defendingTeam)) else { throw ManagerMatchError.pitchLimit }
         let batter = effectiveBatter(storedBatter, plateAppearances: game.battingStats(for: storedBatter.id).plateAppearances,
                                      policyVersion: game.rules.battingFatigueVersion)
         let workload = game.pitchingStats(for: pitcher.id).pitches
@@ -79,8 +121,8 @@ struct ManagerMatchProjection: Equatable {
         guard maxPA > 0 else { throw ManagerMatchError.plateAppearanceLimit }
         var next = game
         for _ in 0..<maxPA {
-            try advancePlateAppearance(&next)
-            if next.complete { game = next; return }
+            try advanceCheckedPlateAppearance(&next)
+            if next.complete { try next.validate(); game = next; return }
         }
         throw ManagerMatchError.plateAppearanceLimit
     }
@@ -137,7 +179,7 @@ struct ManagerMatchProjection: Equatable {
         let speed = draw(&rng), angle = draw(&rng), direction = draw(&rng)
         let ball = MatchBattedBall.make(quality: projection.battedQuality, contact: batter.abilities.contact,
             power: batter.abilities.power, bunt: false, speedDraw: speed, angleDraw: angle, directionDraw: direction)
-        let defenders = try game.defendingTeam.fielders(), hitter = try runner(batter.id)
+        let defenders = try game.defendingTeam.fielders(pitcherID: pitcher.id), hitter = try runner(batter.id)
         let play = ball.kind.airborne
             ? DetailedFieldRules.resolveFly(half: game.half, order: game.nextOrder, landing: ball.landing, flight: ball.flight,
                 runners: before, batter: hitter, outs: game.outs, stats: nil, defending: false, ownBatter: false,

@@ -4,10 +4,13 @@ struct ManagerMatchRules: Codable, Equatable {
     var version = 1
     let maximumInnings: Int
     var battingFatigueVersion: Int? = nil
+    var pitchingVersion: Int? = nil
 
     func validate() throws {
-        guard [9, 10, 12].contains(maximumInnings),
-              (version == 1 && battingFatigueVersion == nil) || (version == 2 && battingFatigueVersion == 1) else {
+        let legacy = pitchingVersion == nil && ((version == 1 && battingFatigueVersion == nil)
+            || (version == 2 && battingFatigueVersion == 1))
+        let pitching = version == 3 && pitchingVersion == 1 && (battingFatigueVersion == nil || battingFatigueVersion == 1)
+        guard [9, 10, 12].contains(maximumInnings), legacy || pitching else {
             throw ManagerMatchError.invalidRecord
         }
     }
@@ -56,11 +59,12 @@ struct ManagerMatchTeam: Codable, Equatable {
         }) else { throw ManagerWorldError.invalidFile }
     }
 
-    /// The pitching slot is the actual starter; the DH stays only in the separate batting order.
-    @MainActor func fielders() throws -> [MatchNPCPlayer] {
+    /// The DH stays only in the separate batting order; P can be the saved current reliever.
+    @MainActor func fielders(pitcherID: UUID? = nil) throws -> [MatchNPCPlayer] {
         try DetailedFieldRules.names.map { position in
-            let id = position == "P" ? starterID : lineup.defense[position]
+            let id = position == "P" ? (pitcherID ?? starterID) : lineup.defense[position]
             guard let id, let player = player(id) else { throw ManagerMatchError.invalidRecord }
+            if position == "P", player.role != .pitcher { throw ManagerMatchError.invalidRecord }
             return MatchNPCPlayer(id: id.uuidString, position: position, speed: player.abilities.speed,
                                   defense: player.abilities.defense, arm: player.abilities.arm)
         }
@@ -160,6 +164,7 @@ struct ManagerMatchGame: Codable, Equatable {
     var inningRuns: [Int?]
     var events: [ManagerMatchEvent] = []
     var complete = false
+    var pitching: ManagerMatchPitching? = nil
 
     var battingTeam: ManagerMatchTeam { half.isMultiple(of: 2) ? away : home }
     var defendingTeam: ManagerMatchTeam { half.isMultiple(of: 2) ? home : away }
@@ -172,9 +177,28 @@ struct ManagerMatchGame: Codable, Equatable {
               Set(home.players.map(\.id)).isDisjoint(with: Set(away.players.map(\.id))),
               events.count <= 100_000 else { throw ManagerMatchError.invalidRecord }
         _ = try GameDate(fixture.date)
+        if rules.pitchingVersion == 1 {
+            guard let pitching, pitching.version == 1,
+                  pitching.managedTeamID.map({ $0 == home.teamID || $0 == away.teamID }) ?? true,
+                  pitching.changes.count <= 14 else { throw ManagerMatchError.invalidRecord }
+        } else if pitching != nil { throw ManagerMatchError.invalidRecord }
         var replay = ManagerMatchGame(fixture: fixture, seed: seed, rngState: seed, rules: rules,
                                      home: home, away: away, inningRuns: Self.emptyInnings(rules))
-        for event in events { try replay.record(event) }
+        replay.pitching = pitching.map { ManagerMatchPitching(managedTeamID: $0.managedTeamID) }
+        let changes = pitching?.changes ?? []
+        var changeIndex = 0
+        for event in events {
+            while changes.indices.contains(changeIndex), changes[changeIndex].eventCount == replay.events.count {
+                try replay.recordPitcherChange(changes[changeIndex]); changeIndex += 1
+            }
+            // A recorded first PA cannot silently omit the deterministic opponent decision.
+            guard ManagerPitchingRules.automaticCandidate(in: replay) == nil else { throw ManagerMatchError.invalidRecord }
+            try replay.record(event)
+        }
+        while changes.indices.contains(changeIndex), changes[changeIndex].eventCount == replay.events.count {
+            try replay.recordPitcherChange(changes[changeIndex]); changeIndex += 1
+        }
+        guard changeIndex == changes.count else { throw ManagerMatchError.invalidRecord }
         guard self == replay else { throw ManagerMatchError.invalidRecord }
     }
 
@@ -206,7 +230,7 @@ struct ManagerMatchGame: Codable, Equatable {
               event.rngBefore == rngState,
               event.rngAfter == ManagerMatchEvent.expectedRNGAfter(before: rngState, pitches: event.pitches, outcome: event.outcome),
               battingTeam.lineup.battingOrder.indices.contains(nextOrder),
-              event.batterID == battingTeam.lineup.battingOrder[nextOrder], event.pitcherID == defendingTeam.starterID,
+              event.batterID == battingTeam.lineup.battingOrder[nextOrder], event.pitcherID == currentPitcherID(for: defendingTeam),
               !bases.compactMap({ $0 }).contains(event.batterID),
               (0...min(2, 3 - outs)).contains(event.outsAdded), event.retired.count == event.outsAdded,
               Set(event.retired).count == event.retired.count, Set(event.scored).count == event.scored.count,
@@ -222,7 +246,9 @@ struct ManagerMatchGame: Codable, Equatable {
             throw ManagerMatchError.invalidRecord
         }
         if let fielder = event.fielderID {
-            guard try defendingTeam.fielders().contains(where: { $0.id == fielder.uuidString }) else { throw ManagerMatchError.invalidRecord }
+            guard try defendingTeam.fielders(pitcherID: currentPitcherID(for: defendingTeam)).contains(where: { $0.id == fielder.uuidString }) else {
+                throw ManagerMatchError.invalidRecord
+            }
         }
         let third = outs + event.outsAdded == 3
         guard third ? event.thirdOut != .none : event.thirdOut == .none else { throw ManagerMatchError.invalidRecord }

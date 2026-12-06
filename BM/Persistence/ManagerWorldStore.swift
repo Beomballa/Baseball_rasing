@@ -90,15 +90,28 @@ import Foundation
         if let training = current.training {
             guard let updated = world.training, updated.preservesPrefix(of: training) else { throw ManagerWorldError.conflict }
         }
-        for match in current.play?.matches ?? [] {
-            guard let updated = world.play?.match(fixtureID: match.game.fixture.id),
-                  updated.clubAIDecisions == match.clubAIDecisions else {
+        if let play = current.play {
+            guard let updated = world.play, updated.version == play.version, updated.adoptedAt == play.adoptedAt,
+                  Array(updated.receipts.prefix(play.receipts.count)) == play.receipts else {
                 throw ManagerWorldError.conflict
             }
         }
+        for match in current.play?.matches ?? [] {
+            guard let updated = world.play?.match(fixtureID: match.game.fixture.id),
+                  updated.clubAIDecisions == match.clubAIDecisions,
+                  updated.game.home == match.game.home, updated.game.away == match.game.away,
+                  updated.game.seed == match.game.seed, updated.game.rules == match.game.rules,
+                  Array(updated.game.events.prefix(match.game.events.count)) == match.game.events,
+                  !match.game.complete || updated.game == match.game else {
+                throw ManagerWorldError.conflict
+            }
+            if let pitching = match.game.pitching {
+                guard updated.game.pitching?.preservesPrefix(of: pitching) == true else { throw ManagerWorldError.conflict }
+            } else if updated.game.pitching != nil { throw ManagerWorldError.conflict }
+        }
         try world.validate(for: career)
         try connect(current, for: career)
-        try persist(world, for: career)
+        try persist(world, for: career, validated: true)
     }
 
     private func readConnection(for career: ManagerCareer) throws -> Connection? {
@@ -126,9 +139,10 @@ import Foundation
         try connectionWrite(data, connectionURL(for: career.id))
     }
 
-    private func persist(_ world: ManagerWorld, for career: ManagerCareer) throws {
+    private func persist(_ world: ManagerWorld, for career: ManagerCareer, validated: Bool = false) throws {
         if checkWorkspace { try ManagerBackupStore.assertActiveProfile(profileURL) }
-        try world.validate(for: career)
+        // Only commit can pass true, after validating this unchanged value before connection writes.
+        if !validated { try world.validate(for: career) }
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
         let data = try encoder.encode(world)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

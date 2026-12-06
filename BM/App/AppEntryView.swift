@@ -615,6 +615,25 @@ struct AppEntryVerification: View {
                         managerFailureRemaining = false
                         throw CocoaError(.fileWriteOutOfSpace)
                     }
+                    if managerScenario == "pitching-failure", managerFailureRemaining,
+                       let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                       let old = try? Data(contentsOf: url),
+                       let previous = try? JSONSerialization.jsonObject(with: old) as? [String: Any] {
+                        func manualChanges(_ value: [String: Any]) -> Int {
+                            let play = value["play"] as? [String: Any]
+                            let matches = play?["matches"] as? [[String: Any]] ?? []
+                            return matches.reduce(0) { count, match in
+                                let game = match["game"] as? [String: Any]
+                                let pitching = game?["pitching"] as? [String: Any]
+                                let changes = pitching?["changes"] as? [[String: Any]] ?? []
+                                return count + changes.filter { $0["source"] as? String == "manual" }.count
+                            }
+                        }
+                        if manualChanges(object) > manualChanges(previous) {
+                            managerFailureRemaining = false
+                            throw CocoaError(.fileWriteOutOfSpace)
+                        }
+                    }
                     if managerScenario == "match-write-failure", managerFailureRemaining,
                        let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                        let play = object["play"] as? [String: Any], let matches = play["matches"] as? [[String: Any]],
@@ -715,6 +734,36 @@ struct AppEntryVerification: View {
         }
     }
 
+    /// The forced opponent burden belongs only to this fresh QA fixture, before any game snapshot exists.
+    @MainActor private func preparePitchingWorld(_ career: ManagerCareer, profileURL: URL) throws {
+        let store = ManagerWorldStore(profileURL: profileURL)
+        var world = try store.open(for: career)
+        guard let fixture = world.nextFixture else { throw ManagerWorldError.invalidFile }
+        let opponentID = fixture.homeID == career.teamID ? fixture.awayID : fixture.homeID
+        let opponentRotation = Set(ManagerLineupRules.suggest(roster: world.roster(opponentID)).rotation)
+        var seeded = world
+        for index in seeded.players.indices where opponentRotation.contains(seeded.players[index].id) {
+            seeded.players[index].fatigue = 50
+        }
+        seeded.revision += 1
+        try store.commit(seeded, for: career, expectedRevision: world.revision)
+        world = seeded
+        let lineup = ManagerLineupRules.suggest(in: world)
+        guard let starter = lineup.rotation.first else { throw ManagerWorldError.invalidFile }
+        let confirmation = ManagerConfirmLineupCommand(id: UUID(), expectedRevision: world.revision,
+            expectedGameDate: world.gameDate, fixtureID: fixture.id, lineup: lineup, starterID: starter)
+        world = try store.confirmFixture(confirmation, for: career)
+        world = try store.startMatch(ManagerStartMatchCommand(id: UUID(), expectedRevision: world.revision,
+            expectedGameDate: world.gameDate, fixtureID: fixture.id, confirmationID: confirmation.id), for: career)
+        for _ in 0..<4 {
+            guard let game = world.play?.activeMatch?.game else { throw ManagerPlayError.invalidTransition }
+            if game.canChangePitcher(teamID: career.teamID) { return }
+            world = try store.advanceMatch(ManagerAdvanceMatchCommand(id: UUID(), expectedRevision: world.revision,
+                expectedGameDate: world.gameDate, fixtureID: fixture.id, expectedEventCount: game.events.count), for: career)
+        }
+        throw ManagerPlayError.invalidTransition
+    }
+
     @MainActor private func prepare() {
         do {
             let args = ProcessInfo.processInfo.arguments
@@ -726,7 +775,7 @@ struct AppEntryVerification: View {
             if managerScenario == "failure", !FileManager.default.fileExists(atPath: managerFile.path) {
                 try Data("invalid QA manager profile".utf8).write(to: managerFile, options: .atomic)
             }
-            if ["list", "world-write-failure", "world-corrupt", "world-rest-day", "lineup-write-failure", "match-ready", "match-write-failure", "season-records", "season-empty", "season-partial", "season-legacy", "training-ready", "training-write-failure", "training-active", "club-ai-ready", "club-ai-active"].contains(managerScenario), !FileManager.default.fileExists(atPath: managerFile.path) {
+            if ["list", "world-write-failure", "world-corrupt", "world-rest-day", "lineup-write-failure", "match-ready", "match-write-failure", "season-records", "season-empty", "season-partial", "season-legacy", "training-ready", "training-write-failure", "training-active", "club-ai-ready", "club-ai-active", "pitching", "pitching-failure"].contains(managerScenario), !FileManager.default.fileExists(atPath: managerFile.path) {
                 let managers = ManagerCareerStore(url: managerFile)
                 for teamID in ["pro-stars", "pro-gears"] {
                     var draft = ManagerDraft(); draft.name = "한지훈"; draft.teamID = teamID
@@ -753,6 +802,11 @@ struct AppEntryVerification: View {
                     for (index, career) in try managers.load().enumerated() {
                         let sample = index == 0 ? (["training-active", "club-ai-active"].contains(managerScenario) ? "season-records" : "training-ready") : "season-empty"
                         try prepareSeasonWorld(career, profileURL: managerFile, sample: sample)
+                    }
+                }
+                if managerScenario == "pitching" || managerScenario == "pitching-failure" {
+                    for career in try managers.load() {
+                        try preparePitchingWorld(career, profileURL: managerFile)
                     }
                 }
                 if managerScenario == "world-corrupt", let career = try managers.load().first {
