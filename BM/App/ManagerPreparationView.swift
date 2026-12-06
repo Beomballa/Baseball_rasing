@@ -23,9 +23,9 @@ import SwiftUI
     @AccessibilityFocusState private var focused: String?
     @Environment(\.dynamicTypeSize) private var typeSize
 
-    private let ink = Color(hex: 0xfff4dc)
-    private let gold = Color(hex: 0xffda89)
-    private let panel = Color(hex: 0x17334e)
+    private let ink = ManagerInfoPalette.ink
+    private let gold = ManagerInfoPalette.gold
+    private let panel = ManagerInfoPalette.panel
 
     init(career: ManagerCareer, profileURL: URL, initialWorld: ManagerWorld,
          write: @escaping ManagerWorldStore.Write = { try $0.write(to: $1, options: .atomic) },
@@ -148,13 +148,7 @@ import SwiftUI
             .frame(width: viewport.size.width, height: viewport.size.height)
         }
         .foregroundStyle(ink).tint(gold).preferredColorScheme(.dark)
-        .background {
-            GeometryReader { viewport in
-                Image("EntryLocker").resizable().interpolation(.none).scaledToFill()
-                    .frame(width: viewport.size.width, height: viewport.size.height).clipped()
-            }.ignoresSafeArea()
-        }
-        .background(Color(hex: 0x251b16))
+        .background(ManagerInfoPalette.canvas.ignoresSafeArea())
         .onChange(of: draft) { _, _ in invalidateChangedIntents(); failure = nil; notice = nil }
         .sheet(item: $picker) { request in candidateSheet(request) }
         .managementAlert("현재 초안을 제안으로 바꿀까요?", isPresented: $replacing, kind: .confirmation,
@@ -186,7 +180,7 @@ import SwiftUI
             } else {
                 HStack(spacing: 12) { EntryBrand(width: min(150, width * 0.42), proportion: 1); Spacer(minLength: 0); closeButton }
             }
-        }.padding(12).frame(width: width).background(Color(hex: 0x2d2018))
+        }.padding(12).frame(width: width).background(ManagerInfoPalette.canvas)
     }
 
     private var closeButton: some View {
@@ -198,6 +192,8 @@ import SwiftUI
     private var fixtureSummary: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("경기 준비").managementFont(.screenTitle).accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("managerPreparationHeading")
+                .accessibilityValue(qaValue("{\"page\":\"prepare\",\"canvas\":\"102e42\",\"backdrop\":\"solid\"}"))
             Text("진행일 \(world.gameDate)").managementFont(.label)
                 .accessibilityIdentifier("managerPreparationIdentity")
                 .accessibilityValue(qaValue(world.id.uuidString + "/" + String(world.revision)))
@@ -350,7 +346,7 @@ import SwiftUI
             if typeSize.isAccessibilitySize || width < 360 {
                 VStack(spacing: 8) { saveButton; confirmButton }
             } else { HStack(alignment: .top, spacing: 8) { saveButton; confirmButton } }
-        }.padding(12).frame(width: width).background(Color(hex: 0x2d2018))
+        }.padding(12).frame(width: width).background(ManagerInfoPalette.canvas)
     }
 
     private var saveButton: some View {
@@ -373,8 +369,12 @@ import SwiftUI
         Button { picker = request } label: {
             VStack(alignment: .leading, spacing: 6) {
                 Text(request.title.replacingOccurrences(of: " 선택", with: "")).managementFont(.label).foregroundStyle(gold)
-                Text(selected.map(playerName) ?? "미지정 · 선택하기").managementFont(.sectionTitle)
-                Text(selected.flatMap(player).map(playerDetail) ?? subtitle).managementFont(.helper)
+                if let selected, let selectedPlayer = player(selected) {
+                    ManagerInfoPlayerIdentity(player: selectedPlayer, gameDate: world.gameDate)
+                } else {
+                    Text("미지정 · 선택하기").managementFont(.sectionTitle)
+                    Text(subtitle).managementFont(.helper)
+                }
             }.fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).padding(12).contentShape(Rectangle())
         }.buttonStyle(.plain).background(panel)
@@ -393,8 +393,7 @@ import SwiftUI
                     ForEach(candidates(request)) { candidate in
                         Button { assign(candidate.id, to: request); picker = nil; focused = request.id } label: {
                             VStack(alignment: .leading, spacing: 6) {
-                                Text("#\(candidate.number) \(candidate.name)").managementFont(.sectionTitle)
-                                Text(playerDetail(candidate)).managementFont(.label)
+                                ManagerInfoPlayerIdentity(player: candidate, gameDate: world.gameDate)
                                 Text(rawAbilities(candidate)).managementFont(.helper)
                                 Text(currentAssignment(candidate)).managementFont(.helper)
                             }.fixedSize(horizontal: false, vertical: true)
@@ -404,11 +403,14 @@ import SwiftUI
                     }
                     if candidates(request).isEmpty { Text("선택할 수 있는 선수가 없습니다.").managementFont(.body) }
                 }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
-            }.accessibilityIdentifier("managerLineupCandidateScroll").background(Color(hex: 0x0c2933))
+            }.accessibilityIdentifier("managerLineupCandidateScroll").background(ManagerInfoPalette.canvas)
                 .toolbar { ToolbarItem(placement: .cancellationAction) {
                     Button("닫기") { picker = nil; focused = request.id }.accessibilityIdentifier("managerLineupCloseCandidates")
                 } }
+                .toolbarBackground(ManagerInfoPalette.canvas, for: .navigationBar)
+                .toolbarBackground(.visible, for: .navigationBar)
         }.foregroundStyle(ink).tint(gold).preferredColorScheme(.dark)
+            .background(ManagerInfoPalette.canvas.ignoresSafeArea())
     }
 
     private func candidates(_ request: CandidateRequest) -> [ManagerWorldPlayer] {
@@ -510,14 +512,11 @@ import SwiftUI
 
     private func player(_ id: UUID) -> ManagerWorldPlayer? { roster.first { $0.id == id } }
     private func playerName(_ id: UUID) -> String { player(id).map { "#\($0.number) \($0.name)" } ?? "명단에서 확인할 수 없는 선수" }
-    private func playerDetail(_ player: ManagerWorldPlayer) -> String {
-        player.role == .pitcher ? "투수" : "타자 · " + (FieldPosition(rawValue: player.position)?.label ?? player.position)
-    }
     private func rawAbilities(_ player: ManagerWorldPlayer) -> String {
         if player.role == .pitcher {
             return "지구력 \(number(player.abilities.stamina)) · 제구 \(number(player.abilities.control)) · 구위 \(number(player.abilities.stuff))"
         }
-        return "수비 \(number(player.abilities.defense)) · 정확도 \(number(player.abilities.contact)) · 장타 \(number(player.abilities.power))"
+        return "수비 \(number(player.abilities.defense)) · 컨택 \(number(player.abilities.contact)) · 파워 \(number(player.abilities.power))"
     }
     private func currentAssignment(_ player: ManagerWorldPlayer) -> String {
         let slots = player.role == .batter ? draft.batting : draft.rotation

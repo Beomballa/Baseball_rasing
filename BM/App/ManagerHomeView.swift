@@ -60,17 +60,21 @@ struct ManagerHomeView: View {
                         focused = new == nil ? opener : "destination"
                     }
             }
-            if let world, failure == nil { dateFooter(world, width: viewport.size.width) }
+            if let world, failure == nil, page == nil { dateFooter(world, width: viewport.size.width) }
           }.frame(width: viewport.size.width, height: viewport.size.height)
         }
         .foregroundStyle(ink).tint(gold)
         .background {
-            GeometryReader { viewport in
-                Image("EntryLocker").resizable().interpolation(.none).scaledToFill()
-                    .frame(width: viewport.size.width, height: viewport.size.height).clipped()
-            }.ignoresSafeArea()
+            if page == nil {
+                GeometryReader { viewport in
+                    Image("EntryLocker").resizable().interpolation(.none).scaledToFill()
+                        .frame(width: viewport.size.width, height: viewport.size.height).clipped()
+                }.ignoresSafeArea()
+            } else {
+                ManagerInfoPalette.canvas.ignoresSafeArea()
+            }
         }
-        .background(Color(hex: 0x251b16)).preferredColorScheme(.dark)
+        .background(page == nil ? Color(hex: 0x251b16) : ManagerInfoPalette.canvas).preferredColorScheme(.dark)
         .task { load() }
         .fullScreenCover(isPresented: $showingPreparation, onDismiss: reloadWorld) {
             if let world {
@@ -122,7 +126,7 @@ struct ManagerHomeView: View {
                     navigationButton
                 }
             }
-        }.padding(12).frame(width: width).background(Color(hex: 0x2d2018))
+        }.padding(12).frame(width: width).background(page == nil ? Color(hex: 0x2d2018) : ManagerInfoPalette.canvas)
     }
 
     @ViewBuilder private var navigationButton: some View {
@@ -140,7 +144,7 @@ struct ManagerHomeView: View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 12) { clubIdentity; Spacer(minLength: 0); dateLabel }
             VStack(alignment: .leading, spacing: 8) { clubIdentity; dateLabel }
-        }.padding(16).background(panel)
+        }.padding(16).background(page == nil ? panel : ManagerInfoPalette.panel)
             .id("worldTitle")
     }
 
@@ -287,28 +291,26 @@ struct ManagerHomeView: View {
             HStack {
                 Text(title(key)).managementFont(.screenTitle).accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("managerWorldPageTitle").accessibilityFocused($focused, equals: "destination")
+                    .accessibilityValue(qaValue("{\"page\":\"\(key)\",\"canvas\":\"102e42\",\"backdrop\":\"solid\"}"))
                 Spacer(minLength: 0)
             }
             if key == "roster" {
                 Text("\(world.roster(career.teamID).count)명 · 투수 12명 · 야수 14명")
                     .managementFont(.label).accessibilityIdentifier("managerRosterCount")
-                ForEach(world.roster(career.teamID)) { player in
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("#\(player.number) \(player.name)").managementFont(.sectionTitle)
-                        Text(player.role == .pitcher ? "투수" : "타자 · " + (FieldPosition(rawValue: player.position)?.label ?? player.position))
-                            .managementFont(.label)
-                        Text(player.role == .pitcher
-                            ? "구속 능력 \(Int(player.abilities.velocity)) · 제구 \(Int(player.abilities.control))"
-                            : "정확도 \(Int(player.abilities.contact)) · 장타 \(Int(player.abilities.power))")
-                            .managementFont(.label)
-                    }.frame(maxWidth: .infinity, alignment: .leading).padding(12).background(panel)
-                        .accessibilityElement(children: .combine).accessibilityIdentifier("managerWorldPlayer-" + player.id.uuidString)
-                }
+                ManagerInfoRosterView(world: world, teamID: career.teamID)
             } else {
-                Text(key == "training" ? "훈련 계획과 성장 처리는 아직 연결되지 않았습니다." : "영입 후보·계약·예산은 아직 연결되지 않았습니다.")
-                    .managementFont(.body)
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(key == "training" ? "훈련 계획·성장 명령 미연결" : "영입·계약 명령 미연결")
+                        .managementFont(.sectionTitle).foregroundStyle(gold)
+                    Text(key == "training" ? "훈련 계획과 성장 처리는 아직 연결되지 않았습니다." : "영입 후보·계약·예산은 아직 연결되지 않았습니다.")
+                        .managementFont(.body).fixedSize(horizontal: false, vertical: true)
+                    Text("이 화면을 열거나 닫아도 선수 능력·피로·진행일은 바뀌지 않습니다.")
+                        .managementFont(.helper).fixedSize(horizontal: false, vertical: true)
+                }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(ManagerInfoPalette.panel)
             }
         }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
+            .background(ManagerInfoPalette.canvas)
     }
 
     @ViewBuilder private func matchAction(_ fixture: ManagerWorldFixture, world: ManagerWorld) -> some View {
@@ -334,7 +336,7 @@ struct ManagerHomeView: View {
             } else { HStack(alignment: .top, spacing: 8) { dateButton(.oneDay, target: day); dateButton(.nextGameDate, target: next) } }
             Text(day == nil && next == nil ? dateLockReason(world) : "경기는 자동으로 시작하지 않습니다.")
                 .managementFont(.helper).fixedSize(horizontal: false, vertical: true)
-        }.padding(12).frame(width: width).background(Color(hex: 0x2d2018))
+        }.padding(12).frame(width: width).background(page == nil ? Color(hex: 0x2d2018) : ManagerInfoPalette.canvas)
     }
 
     private func dateButton(_ kind: ManagerAdvanceDateKind, target: String?) -> some View {
