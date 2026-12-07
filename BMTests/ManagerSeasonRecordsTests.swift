@@ -314,4 +314,106 @@ import XCTest
         XCTAssertEqual(value.gameDate, "2026-09-23"); XCTAssertEqual(value.revision, 50)
         XCTAssertEqual(value.play?.matches.first?.game.rngState, initialRNG)
     }
+    private func leaderRecord(_ player: ManagerWorldPlayer, pa: Int, hits: Int, rbi: Int = 0) -> ManagerSeasonBatterRecord {
+        var counts = MatchBattingCounts()
+        counts.plateAppearances = pa; counts.atBats = pa; counts.singles = hits; counts.rbi = rbi
+        return ManagerSeasonBatterRecord(player: player, games: 4, counts: counts)
+    }
+
+    private func leaderSnapshot(_ world: ManagerWorld, records: [ManagerSeasonBatterRecord], games: Int = 4,
+                                missing: Int = 0, completed: Int? = nil, unplayedTeam: String? = nil) -> ManagerSeasonSnapshot {
+        let standings = world.rules.teamIDs.map { id in
+            ManagerSeasonStanding(teamID: id, games: id == unplayedTeam ? 0 : games)
+        }
+        return ManagerSeasonSnapshot(worldID: world.id, seasonYear: world.seasonYear, gameDate: world.gameDate,
+            standings: standings, players: world.players, batters: records, pitchers: [],
+            completedMatchCount: completed ?? games * 5, totalFixtureCount: 150, missingPastFixtureCount: missing)
+    }
+
+    func testManagerLeadersWaitForEveryTeamAndCompletePastCoverage() throws {
+        let world = try world(), player = try XCTUnwrap(world.players.first { $0.role == .batter })
+        let record = leaderRecord(player, pa: 20, hits: 10, rbi: 4)
+        let missing = leaderSnapshot(world, records: [record], missing: 1)
+        XCTAssertTrue(missing.leaders.isEmpty)
+        XCTAssertNotNil(ManagerSeasonLeaderRules.pendingReason(in: missing))
+        let unplayed = leaderSnapshot(world, records: [record], unplayedTeam: world.rules.teamIDs.last)
+        XCTAssertTrue(unplayed.leaders.isEmpty)
+        XCTAssertNotNil(ManagerSeasonLeaderRules.pendingReason(in: unplayed))
+        let collected = leaderSnapshot(world, records: [record])
+        XCTAssertEqual(Set(collected.leaders.map(\.kind)), Set([.average, .rbi]))
+        XCTAssertNil(ManagerSeasonLeaderRules.pendingReason(in: collected))
+    }
+
+    func testManagerBattingLeaderUsesExistingMinimumAndProportionalQualification() throws {
+        let world = try world(), players = world.players.filter { $0.role == .batter }
+        XCTAssertEqual(ManagerSeasonLeaderRules.requiredPlateAppearances(teamGames: 1), 15)
+        XCTAssertEqual(ManagerSeasonLeaderRules.requiredPlateAppearances(teamGames: 5), 16)
+        XCTAssertEqual(ManagerSeasonLeaderRules.requiredPlateAppearances(teamGames: 30), 93)
+        let minimum = leaderSnapshot(world, records: [leaderRecord(players[0], pa: 14, hits: 14),
+                                                      leaderRecord(players[1], pa: 15, hits: 7)])
+        XCTAssertEqual(minimum.leaders.filter { $0.kind == .average }.map(\.record.player.id), [players[1].id])
+        let fullSeason = leaderSnapshot(world, records: [leaderRecord(players[0], pa: 92, hits: 80),
+                                                         leaderRecord(players[1], pa: 93, hits: 31)], games: 30)
+        XCTAssertEqual(fullSeason.leaders.filter { $0.kind == .average }.map(\.record.player.id), [players[1].id])
+        XCTAssertTrue(leaderSnapshot(world, records: [leaderRecord(players[0], pa: 0, hits: 0),
+                                                       leaderRecord(players[1], pa: 15, hits: 0)]).leaders.isEmpty)
+    }
+
+    func testManagerRBILeaderHasNoPlateAppearanceMinimumAndKeepsAllTies() throws {
+        let world = try world(), players = world.players.filter { $0.role == .batter }
+        let records = [leaderRecord(players[0], pa: 1, hits: 1, rbi: 4),
+                       leaderRecord(players[1], pa: 50, hits: 20, rbi: 4),
+                       leaderRecord(players[2], pa: 100, hits: 40, rbi: 3)]
+        let snapshot = leaderSnapshot(world, records: records)
+        let leaders = snapshot.leaders.filter { $0.kind == .rbi }
+        XCTAssertEqual(Set(leaders.map(\.record.player.id)), Set([players[0].id, players[1].id]))
+        XCTAssertTrue(leaders.allSatisfy { $0.tied && !$0.isFinal && $0.value == 4 })
+        XCTAssertEqual(leaders.map(\.record.player.id.uuidString), leaders.map(\.record.player.id.uuidString).sorted())
+        XCTAssertFalse(snapshot.leaders.contains { $0.kind == .average && $0.record.player.id == players[0].id })
+        XCTAssertTrue(leaderSnapshot(world, records: [leaderRecord(players[0], pa: 1, hits: 1)]).leaders.isEmpty)
+    }
+
+    func testManagerBattingLeaderComparesUnroundedRatesAndKeepsEquivalentFractionsTogether() throws {
+        let world = try world(), players = world.players.filter { $0.role == .batter }
+        let rates = leaderSnapshot(world, records: [leaderRecord(players[0], pa: 1000, hits: 333),
+                                                    leaderRecord(players[1], pa: 300, hits: 100)])
+        let best = try XCTUnwrap(rates.leaders.first { $0.kind == .average })
+        XCTAssertEqual(best.record.player.id, players[1].id); XCTAssertFalse(best.tied)
+        XCTAssertEqual(String(format: "%.3f", Double(333) / 1000), best.number)
+        let same = leaderSnapshot(world, records: [leaderRecord(players[0], pa: 15, hits: 5),
+                                                   leaderRecord(players[1], pa: 30, hits: 10)])
+        XCTAssertEqual(same.leaders.filter { $0.kind == .average }.count, 2)
+        XCTAssertTrue(same.leaders.filter { $0.kind == .average }.allSatisfy(\.tied))
+    }
+
+    func testManagerLeaderTitlesBecomeFinalOnlyAfterAll150GamesAndEveryTeam30() throws {
+        let world = try world(), player = try XCTUnwrap(world.players.first { $0.role == .batter })
+        let records = [leaderRecord(player, pa: 100, hits: 40, rbi: 20)]
+        let inProgress = leaderSnapshot(world, records: records, games: 29, completed: 145)
+        XCTAssertTrue(inProgress.leaders.allSatisfy { !$0.isFinal })
+        let notEveryTeam = leaderSnapshot(world, records: records, games: 29, completed: 150)
+        XCTAssertTrue(notEveryTeam.leaders.allSatisfy { !$0.isFinal })
+        let final = leaderSnapshot(world, records: records, games: 30, completed: 150)
+        XCTAssertEqual(final.leaders.count, 2); XCTAssertTrue(final.leaders.allSatisfy(\.isFinal))
+        XCTAssertEqual(ManagerSeasonLeaderKind.average.title(final: true), "타격왕")
+        XCTAssertEqual(ManagerSeasonLeaderKind.rbi.title(final: false), "타점 선두")
+    }
+
+    func testManagerLeadersUseActualCollectedUUIDsAndDoNotMutateWorldOrSnapshot() throws {
+        let world = try world(), fixtures = world.fixtures.filter { $0.date == world.startDate }
+        let games = try fixtures.map { try record(finish($0, in: world, home: 1, away: 0)) }
+        let saved = input(world, matches: games, date: world.startDate)
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+        let before = try encoder.encode(saved), snapshot = try ManagerSeasonRecords.snapshot(in: saved), original = snapshot
+        let leaders = snapshot.leaders
+        XCTAssertEqual(leaders.filter { $0.kind == .rbi }.count, 5)
+        XCTAssertTrue(leaders.filter { $0.kind == .average }.isEmpty)
+        for leader in leaders {
+            XCTAssertTrue(saved.players.contains { $0.id == leader.record.player.id && $0.name == leader.record.player.name })
+            XCTAssertEqual(leader.value, Double(leader.record.counts.rbi))
+        }
+        XCTAssertEqual(snapshot.leaders, leaders); XCTAssertEqual(snapshot, original)
+        XCTAssertEqual(try encoder.encode(saved), before)
+    }
+
 }

@@ -38,7 +38,9 @@ final class ManagerSpectatorFlowTests: XCTestCase {
     @MainActor private func reveal(_ target: XCUIElement, _ app: XCUIApplication) {
         XCTAssertTrue(target.waitForExistence(timeout: 10))
         // The edge-to-edge field is a display group, not a control with a tappable inset.
-        let displayOnly = target.identifier == "managerSpectatorField"
+        let fieldDisplay = target.identifier == "managerSpectatorField"
+        // The board is a read-only group; its separate toggle retains 44pt/hit checks.
+        let displayOnly = fieldDisplay || target.identifier == "managerSpectatorStadiumScoreboard"
         let names = ["managerPitchingScroll", "managerGameInformationScroll", "managerGameScroll", "managerWorldScroll"]
         let preferred = names.map { app.scrollViews[$0] }.first {
             $0.exists && $0.frame.intersection(app.frame).height > 44
@@ -62,7 +64,7 @@ final class ManagerSpectatorFlowTests: XCTestCase {
         }
         func visible() -> Bool {
             let viewport = scroll.frame.intersection(app.frame)
-            let area = displayOnly ? viewport : viewport.insetBy(dx: 3, dy: 3), frame = target.frame
+            let area = fieldDisplay ? viewport : viewport.insetBy(dx: 3, dy: 3), frame = target.frame
             let exposedHeight = displayOnly ? min(150, area.height) : 44
             let horizontal = !displayOnly || (frame.minX >= area.minX - 0.5 && frame.maxX <= area.maxX + 0.5)
             return horizontal && frame.height > 0 && (displayOnly || target.isHittable) && (frame.height <= area.height
@@ -171,6 +173,13 @@ final class ManagerSpectatorFlowTests: XCTestCase {
     }
 
     @MainActor private func stadiumLayout(_ app: XCUIApplication, portrait: Bool) {
+        // The display-only preparation callback may finish after selecting a saved event.
+        // Capture the comparison baseline only after that event's pitch art is ready.
+        wait("선택한 투구 원화 준비 완료") {
+            let value = self.spectator(app)
+            guard value["pitchPhase"] == "ready", (Double(value["pitchSequenceOffset"] ?? "") ?? 0) > 0 else { return true }
+            return value["pitchPreparedEvent"] == value["displayedEvent"]
+        }
         let before = official(app), viewer = spectator(app)
         XCTAssertEqual(viewer["playing"], "false")
         XCTAssertEqual(viewer["scoreboardExpanded"], "false")
@@ -199,6 +208,8 @@ final class ManagerSpectatorFlowTests: XCTestCase {
         let compactFrame = board.frame, canvasFrame = canvas.frame
         reveal(board, app)
         shot(app, "manager-spectator-compact-stadium-scoreboard")
+        XCTAssertEqual(app.buttons.matching(identifier: "managerSpectatorScoreboardToggle").count, 1,
+                       "초구 준비 구장에는 전광판 조작을 한 번만 노출합니다.")
         let toggle = app.buttons["managerSpectatorScoreboardToggle"]
         bounds(toggle, app)
         tap(toggle, app)
@@ -274,13 +285,14 @@ final class ManagerSpectatorFlowTests: XCTestCase {
         for _ in 0..<32 {
             if let start = Double(ready["scoreboardAlertStart"] ?? ""),
                let end = Double(ready["scoreboardAlertEnd"] ?? ""), end - start >= 2.5,
-               ready["finished"] == "false", ready["sceneAvailable"] == "true" { break }
+               ready["finished"] == "false", ready["sceneAvailable"] == "true", ready["sceneKind"] == "homeRun" { break }
             guard app.buttons["managerSpectatorPrevious"].isEnabled else { break }
             tap(app.buttons["managerSpectatorPrevious"], app)
             ready = spectator(app)
         }
         guard let start = Double(ready["scoreboardAlertStart"] ?? ""),
-              let end = Double(ready["scoreboardAlertEnd"] ?? ""), end - start >= 2.5 else {
+              let end = Double(ready["scoreboardAlertEnd"] ?? ""), end - start >= 2.5,
+              ready["sceneKind"] == "homeRun" else {
             attach(["session": session.uuidString, "official": before, "viewer": ready], "scoreboard-no-home-approach-in-saved-events")
             XCTFail("실제 저장한 주자 동선의 홈 접근 장면이 필요합니다.")
             return
@@ -291,6 +303,9 @@ final class ManagerSpectatorFlowTests: XCTestCase {
         XCTAssertEqual(ready["scoreboardAutomatic"], "false")
         XCTAssertEqual(ready["scoreboardExpanded"], "false")
         XCTAssertLessThan(Double(ready["elapsed"] ?? "") ?? .infinity, start)
+        XCTAssertEqual(ready["homeRunPhase"], "flight")
+        XCTAssertEqual(ready["homeRunEventVisible"], "false")
+        XCTAssertFalse(element("managerHomeRunEvent", app).exists, "타구 비행 중에 홈런 결과를 미리 표시하지 않습니다.")
         let board = element("managerSpectatorStadiumScoreboard", app)
         let canvas = element("managerSpectatorCanvas", app)
         reveal(board, app)
@@ -309,6 +324,10 @@ final class ManagerSpectatorFlowTests: XCTestCase {
         XCTAssertEqual(enlarged["scoreboardExpanded"], "true")
         XCTAssertEqual(enlarged["scoreboardManual"], "false")
         XCTAssertEqual(enlarged["displayedEvent"], ready["displayedEvent"])
+        XCTAssertEqual(enlarged["homeRunEventVisible"], "true")
+        XCTAssertTrue(["fence", "rounding", "confirmed"].contains(enlarged["homeRunPhase"] ?? ""))
+        XCTAssertGreaterThanOrEqual(Double(enlarged["elapsed"] ?? "") ?? -1,
+                                    Double(enlarged["homeRunFlightAt"] ?? "") ?? .infinity)
         XCTAssertGreaterThanOrEqual(Double(enlarged["elapsed"] ?? "") ?? -1, start)
         XCTAssertLessThan(Double(enlarged["elapsed"] ?? "") ?? .infinity, end)
         let enlargedFrame = board.frame
@@ -316,6 +335,15 @@ final class ManagerSpectatorFlowTests: XCTestCase {
         XCTAssertGreaterThan(enlargedFrame.height, compactFrame.height)
         XCTAssertEqual(canvas.frame, canvasFrame)
         shot(app, "manager-spectator-home-approach-expanded-scoreboard")
+        let homeRun = element("managerHomeRunEvent", app)
+        XCTAssertTrue(homeRun.exists)
+        XCTAssertTrue(homeRun.label.contains("HOME RUN"))
+        XCTAssertFalse(homeRun.label.contains("비거리"))
+        let homeRunValues = read("managerHomeRunEvent", app)
+        XCTAssertEqual(homeRunValues["event"], ready["displayedEvent"])
+        XCTAssertEqual(homeRunValues["fixtureID"], before["fixtureID"])
+        XCTAssertNotNil(UUID(uuidString: homeRunValues["batterID"] ?? ""))
+        XCTAssertNil(homeRunValues["distance"])
         wait("마지막 홈 승부 뒤 자동 축소", seconds: 45) {
             let value = self.spectator(app)
             return value["scoreboardExpanded"] == "false" && value["finished"] == "true"
@@ -331,7 +359,7 @@ final class ManagerSpectatorFlowTests: XCTestCase {
         XCTAssertEqual(official(app), before, "저장된 장면의 전광판 재생은 경기 명령을 실행하지 않습니다.")
         shot(app, "manager-spectator-after-home-approach-compact-scoreboard")
         attach(["session": session.uuidString, "official": before, "ready": ready,
-            "enlarged": enlarged, "collapsed": collapsed, "compactFrame": "\(compactFrame)",
+            "enlarged": enlarged, "homeRunEvent": homeRunValues, "collapsed": collapsed, "compactFrame": "\(compactFrame)",
             "expandedFrame": "\(enlargedFrame)", "canvasFrame": "\(canvasFrame)"], "scoreboard-home-approach-timing-and-read-only")
     }
     private func orderedPitches(_ value: [String: String]) -> [String] {
@@ -530,6 +558,12 @@ final class ManagerSpectatorFlowTests: XCTestCase {
         XCTAssertGreaterThan(app.scrollViews["managerGameScroll"].frame.height, 44)
         stadiumLayout(app, portrait: false)
         dockBounds(app)
+        let nextHalf = app.buttons["managerSpectatorNextHalf"]
+        XCTAssertEqual(nextHalf.label, "이번 공격 넘기기")
+        bounds(nextHalf, app)
+        // SwiftUI exposes this control as one accessibility button; inspect glyphs in the full dock PNG.
+        evidence("nextHalf=\(nextHalf.frame) label=\(nextHalf.label)\n" + app.debugDescription,
+                 "largest-next-half-full-button-and-accessibility-label")
         bounds(app.buttons["managerSpectatorPlayPause"], app)
         bounds(app.buttons["managerGameInformationOpen"], app)
         shot(app, "manager-spectator-largest-before-final-play")
@@ -554,6 +588,9 @@ final class ManagerSpectatorFlowTests: XCTestCase {
         XCTAssertTrue(element("managerGameInfoInning-9", app).exists)
         reveal(element("managerGameInfoInning-9", app), app); shot(app, "manager-spectator-largest-inning-result")
         reveal(element("managerPitchingHeading", app), app); shot(app, "manager-spectator-largest-pitching-information")
+        XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'managerGamePitcher-'" )).firstMatch.exists)
+        tap(element("managerGamePlayerRecordsToggle", app), app)
+        XCTAssertEqual(official(app), saved)
         let pitchers = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'managerGamePitcher-'"))
         XCTAssertGreaterThan(pitchers.count, 1)
         reveal(pitchers.firstMatch, app); shot(app, "manager-spectator-largest-actual-pitcher-records")

@@ -711,7 +711,7 @@ struct AppEntryVerification: View {
             world = try store.advanceDate(ManagerAdvanceDateCommand(id: UUID(), expectedRevision: legacy.revision,
                 expectedGameDate: legacy.gameDate, kind: .nextGameDate), for: career)
         }
-        let rounds = sample == "season-records" ? 2 : 1
+        let rounds = sample == "season-leaders" ? 4 : sample == "season-records" ? 2 : 1
         for round in 0..<rounds {
             let lineup = ManagerLineupRules.suggest(in: world)
             if world.preparation?.defaults == nil {
@@ -832,7 +832,7 @@ struct AppEntryVerification: View {
             if managerScenario == "failure", !FileManager.default.fileExists(atPath: managerFile.path) {
                 try Data("invalid QA manager profile".utf8).write(to: managerFile, options: .atomic)
             }
-            if ["list", "world-write-failure", "world-corrupt", "world-rest-day", "lineup-write-failure", "match-ready", "match-write-failure", "season-records", "season-empty", "season-partial", "season-legacy", "training-ready", "training-write-failure", "training-active", "club-ai-ready", "club-ai-active", "pitching", "pitching-failure", "inplay", "inplay-failure", "inplay-half-failure", "inplay-ending"].contains(managerScenario), !FileManager.default.fileExists(atPath: managerFile.path) {
+            if ["list", "world-write-failure", "world-corrupt", "world-rest-day", "lineup-write-failure", "match-ready", "match-write-failure", "season-records", "season-leaders", "season-empty", "season-partial", "season-legacy", "training-ready", "training-write-failure", "training-active", "club-ai-ready", "club-ai-active", "pitching", "pitching-failure", "inplay", "inplay-failure", "inplay-half-failure", "inplay-ending"].contains(managerScenario), !FileManager.default.fileExists(atPath: managerFile.path) {
                 let managers = ManagerCareerStore(url: managerFile)
                 for teamID in ["pro-stars", "pro-gears"] {
                     var draft = managerScenario.hasPrefix("inplay")
@@ -852,7 +852,7 @@ struct AppEntryVerification: View {
                             expectedGameDate: world.gameDate, fixtureID: fixture.id, lineup: lineup, starterID: starter), for: career)
                     }
                 }
-                if ["season-records", "season-empty", "season-partial", "season-legacy"].contains(managerScenario) {
+                if ["season-records", "season-leaders", "season-empty", "season-partial", "season-legacy"].contains(managerScenario) {
                     for (index, career) in try managers.load().enumerated() {
                         try prepareSeasonWorld(career, profileURL: managerFile, sample: index == 0 ? managerScenario : "season-empty")
                     }

@@ -15,6 +15,7 @@ import QuartzCore
     @State private var pendingChange: ManagerChangePitcherCommand?
     @State private var selectedPitcherID: UUID?
     @State private var pitchingOpen = false
+    @AccessibilityFocusState private var pitchingTitleFocused: Bool
     @State private var changeFailure: String?
     @State private var failure: String?
     @State private var saving = false
@@ -122,13 +123,18 @@ import QuartzCore
                     ScrollView { errorPanel(failure ?? "이 경기의 저장된 진행을 확인할 수 없습니다.").padding(12) }
                 }
             }.frame(width: viewport.size.width, height: viewport.size.height)
+                .disabled(pitchingOpen).accessibilityHidden(pitchingOpen)
+                .overlay { if pitchingOpen { pitchingAlert(in: viewport.size) } }
         }
         .foregroundStyle(ink).tint(gold).preferredColorScheme(.dark)
         .background(ManagerInfoPalette.canvas.ignoresSafeArea())
         .gameMusic(nil, priority: 100)
-        .sheet(isPresented: $pitchingOpen, onDismiss: {
-            if pendingChange == nil { selectedPitcherID = nil }
-        }) { pitchingEditor }
+        .onChange(of: pitchingOpen) { _, open in
+            if !open {
+                pitchingTitleFocused = false
+                if pendingChange == nil { selectedPitcherID = nil }
+            }
+        }
         .fullScreenCover(isPresented: $informationOpen) { informationView }
         .onAppear { initializePlayback(); GameSound.shared.prepare() }
         .onPreferenceChange(ManagerSpectatorFooterHeight.self) { sceneFooterHeight = $0 }
@@ -491,13 +497,15 @@ import QuartzCore
                            : game.complete && sceneFinished && !replaying ? "경기 종료" : "재생", primary: true, action: togglePlayback)
                     .disabled(saving || pendingHalf != nil || pendingChange != nil || (game.complete && (selectedEvent == nil || (sceneFinished && !replaying))))
                     .accessibilityLabel(playLabel(game)).accessibilityIdentifier("managerSpectatorPlayPause")
-                dockButton(replaying ? "최신으로" : pendingHalf != nil ? "넘기기 재시도" : "이번 공격 넘기기") {
+                dockButton(replaying ? "최신으로" : pendingHalf != nil ? "재시도" : typeSize.isAccessibilitySize ? "공격 넘김" : "이번 공격 넘기기") {
                     advanceToNextHalf(expectedHalf: visibleHalf, latestOnly: latestOnly)
                 }
                     .disabled(saving || pending != nil || pendingChange != nil || (game.complete && atCurrentPosition))
+                    .accessibilityLabel(replaying ? "최신으로" : pendingHalf != nil ? "이번 공격 넘기기 저장 재시도" : "이번 공격 넘기기")
                     .accessibilityIdentifier("managerSpectatorNextHalf")
             }
-        }.padding(.horizontal, 8).padding(.vertical, 6).background(ManagerInfoPalette.canvas)
+        }.fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 8).padding(.vertical, 6).background(ManagerInfoPalette.canvas)
             .accessibilityElement(children: .contain).accessibilityIdentifier("managerSpectatorDock")
     }
 
@@ -522,17 +530,27 @@ import QuartzCore
                                 Text("현재 표시한 플레이까지의 기록입니다. 최신 위치로 돌아가면 이후 기록을 볼 수 있습니다.")
                                     .managementFont(.helper).fixedSize(horizontal: false, vertical: true)
                             }
-                            Text("저장된 공 순서대로 B·S와 판정 콜을 표시하며 O·점수는 현재 표시 시점을 따릅니다. 투구 시간과 경로는 표시용이며 구종·코스의 실측값이 아닙니다.")
-                                .font(.caption).foregroundStyle(ManagerInfoPalette.muted).fixedSize(horizontal: false, vertical: true)
+                            gameScoreSummary(shownGame)
                             Button("최신 저장 불러오기", action: reload)
                                 .buttonStyle(ManagementButtonStyle(variant: .secondary)).disabled(saving)
                                 .accessibilityIdentifier("managerGameReload")
                             innings(shownGame)
                             pitchingSummary(shownGame)
-                            runners(shownGame)
-                            recentEvents(shownGame)
-                            teamStats(shownGame.away, in: shownGame)
-                            teamStats(shownGame.home, in: shownGame)
+                            gameDetails("주자·플레이 내역", identifier: "managerGamePlayDetailsToggle") {
+                                runners(shownGame)
+                                recentEvents(shownGame)
+                            }.managementFont(.label).padding(12).background(panel)
+
+                            gameDetails("출전 선수·타자/투수 기록", identifier: "managerGamePlayerRecordsToggle") {
+                                teamStats(shownGame.away, in: shownGame)
+                                teamStats(shownGame.home, in: shownGame)
+                            }.managementFont(.label).padding(12).background(panel)
+
+                            gameDetails("기록 표시 안내", identifier: "managerGameRecordRulesToggle") {
+                                Text("저장된 공 순서대로 B·S와 판정 콜을 표시하며 O·점수는 현재 표시 시점을 따릅니다. 투구 시간과 경로는 표시용이며 구종·코스의 실측값이 아닙니다.")
+                                    .managementFont(.helper).fixedSize(horizontal: false, vertical: true)
+                            }.managementFont(.label).padding(12).background(panel)
+
                         }
                     }.padding(12).frame(width: viewport.size.width, alignment: .leading)
                 }.accessibilityIdentifier("managerGameInformationScroll")
@@ -553,6 +571,38 @@ import QuartzCore
         #else
         return ""
         #endif
+    }
+
+    private func gameDetails<Content: View>(_ title: String, identifier: String,
+                                             @ViewBuilder content: @escaping () -> Content) -> some View {
+        DisclosureGroup { content() } label: {
+            Text(title).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle()).accessibilityIdentifier(identifier)
+        }
+    }
+
+    private func gameScoreSummary(_ shown: ManagerMatchGame) -> some View {
+        VStack(spacing: 10) {
+            Text(shown.complete ? "최종 결과" : "관전 시점 점수").managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
+            HStack(alignment: .top, spacing: 12) {
+                scoreTeam(shown.away.teamID, runs: shown.awayScore, role: "원정")
+                Text(":").managementFont(.screenTitle).foregroundStyle(gold).padding(.top, 24)
+                scoreTeam(shown.home.teamID, runs: shown.homeScore, role: "홈")
+            }
+        }.padding(12).frame(maxWidth: .infinity).background(panel)
+            .accessibilityElement(children: .combine).accessibilityIdentifier("managerGameResultSummary")
+    }
+
+    private func scoreTeam(_ id: String, runs: Int, role: String) -> some View {
+        VStack(spacing: 6) {
+            if let club = ClubIdentity.resolve(teamID: id) {
+                Image(club.asset).resizable().interpolation(.none).scaledToFit()
+                    .frame(width: 36, height: 36).accessibilityHidden(true)
+            }
+            Text(clubName(id)).managementFont(.label).multilineTextAlignment(.center)
+            Text(String(runs)).managementFont(.screenTitle).monospacedDigit().foregroundStyle(gold)
+            Text(role).managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
+        }.frame(maxWidth: .infinity)
     }
 
     private func innings(_ game: ManagerMatchGame) -> some View {
@@ -613,12 +663,14 @@ import QuartzCore
                 .accessibilityIdentifier("managerPitchingAvailability")
             let changes = game.pitching?.changes ?? []
             if !changes.isEmpty {
-                ForEach(Array(changes.enumerated()), id: \.offset) { index, change in
-                    Text(halfLabel(change.half) + " 수비 전 · " + (change.source == .ai ? "상대 AI" : "감독 지시")
-                        + "\n" + playerName(change.outgoingID, game: game) + " → " + playerName(change.incomingID, game: game))
-                        .managementFont(.helper).fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("managerPitchingChange-\(index)")
-                }
+                gameDetails("교체 내역 \(changes.count)건", identifier: "managerPitchingChangesToggle") {
+                    ForEach(Array(changes.enumerated()), id: \.offset) { index, change in
+                        Text(halfLabel(change.half) + " · " + (change.source == .ai ? "상대 AI" : "감독")
+                            + "\n" + playerName(change.outgoingID, game: game) + " → " + playerName(change.incomingID, game: game))
+                            .managementFont(.helper).fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("managerPitchingChange-\(index)")
+                    }
+                }.managementFont(.label)
             }
         }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(panel)
     }
@@ -641,51 +693,108 @@ import QuartzCore
         return "등판 투수는 최소 한 타석을 마쳐야 합니다. 다음 수비 반이닝 시작 전에 교체할 수 있습니다."
     }
 
-    private var pitchingEditor: some View {
-        GeometryReader { viewport in
+    /// A modal card over the paused stadium; selection itself never commits a match command.
+    private func pitchingAlert(in size: CGSize) -> some View {
+        let width = max(1, min(520, size.width - 24))
+        let height = max(260, min(typeSize.isAccessibilitySize ? 800 : 620,
+                                  size.height * (typeSize.isAccessibilitySize ? 0.94 : 0.82)))
+        let headerLayout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
+        return ZStack {
+            Color.black.opacity(0.58).ignoresSafeArea().accessibilityHidden(true)
             VStack(spacing: 0) {
-                HStack(alignment: .top, spacing: 12) {
-                    Text("불펜·투수 교체").managementFont(.screenTitle).foregroundStyle(ManagerInfoPalette.gold)
+                headerLayout {
+                    Text("불펜·투수 교체")
+                        .managementFont(typeSize.isAccessibilitySize ? .label : .sectionTitle).foregroundStyle(gold)
                         .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .accessibilityIdentifier("managerPitchingState")
                         .accessibilityValue(qaValue(game.map(pitchingMetadata) ?? ""))
-                    Spacer(minLength: 0)
-                }.padding(16).frame(width: viewport.size.width, alignment: .leading).background(ManagerInfoPalette.panel)
+                        .accessibilityFocused($pitchingTitleFocused)
+                    Text("관전 정지").managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
+                }.padding(12).frame(width: width, alignment: .leading).background(panel)
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 12) {
                         if let game {
                             let team = controlledTeam(game)
-                            Text(clubName(team.teamID)).managementFont(.sectionTitle).foregroundStyle(ManagerInfoPalette.gold)
                             if let current = team.player(game.currentPitcherID(for: team)) {
-                                Text("현재 등판 · " + playerName(current.id, game: game) + "\n" + pitchingDetail(current, in: game))
-                                    .managementFont(.body).fixedSize(horizontal: false, vertical: true)
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Text("현재 등판").managementFont(.helper).foregroundStyle(gold)
+                                    ManagerInfoPlayerIdentity(player: current, gameDate: world.gameDate)
+                                    pitcherMetrics(current, in: game)
+                                }.padding(12).background(panel)
                             }
-                            Text(pitchingAvailability(game)).managementFont(.body).fixedSize(horizontal: false, vertical: true)
-                            Text("확정 선발진 5명은 불펜에서 제외합니다. 내려간 투수는 재출전할 수 없으며, 투수 교체로 타순·DH·다음 선발 순번은 바뀌지 않습니다.")
-                                .managementFont(.helper).fixedSize(horizontal: false, vertical: true)
+                            Text(pitchingAvailability(game)).managementFont(.helper)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("managerPitchingAvailability")
                             if let changeFailure {
                                 Text(changeFailure).managementFont(.body).fixedSize(horizontal: false, vertical: true)
-                                    .padding(12).frame(maxWidth: .infinity, alignment: .leading).background(ManagerInfoPalette.panel)
+                                    .foregroundStyle(gold).padding(12).frame(maxWidth: .infinity, alignment: .leading).background(panel)
                                     .accessibilityIdentifier("managerPitchingError")
                                     .accessibilityValue(qaValue(pendingChange?.id.uuidString ?? ""))
                             }
+                            Text("불펜 · 미사용 \(game.availableRelievers(teamID: team.teamID).count)명")
+                                .managementFont(.label).foregroundStyle(gold)
                             ForEach(team.players.filter { $0.role == .pitcher && !team.lineup.rotation.contains($0.id) }) { player in
                                 bullpenOption(player, team: team, game: game)
                             }
+                            gameDetails("교체 규칙·등판 내역", identifier: "managerPitchingDetailsToggle") {
+                                Text("확정 선발진 5명은 제외하며, 내려간 투수는 재출전할 수 없습니다. 투수 교체로 타순·DH·선발 순번은 바뀌지 않습니다.")
+                                    .managementFont(.helper).fixedSize(horizontal: false, vertical: true)
+                                pitchingSummary(game)
+                            }.managementFont(.label)
                         }
-                    }.padding(16).frame(width: viewport.size.width, alignment: .leading)
-                }.frame(width: viewport.size.width).accessibilityIdentifier("managerPitchingScroll")
+                    }.padding(12).frame(width: width, alignment: .leading)
+                }.frame(width: width).accessibilityIdentifier("managerPitchingScroll")
                 VStack(spacing: 8) {
-                    Button(pendingChange == nil ? "선택한 투수로 교체 확정" : "같은 교체 저장 다시 시도", action: confirmPitcher)
-                        .buttonStyle(ManagementButtonStyle()).disabled(!canConfirmPitcher)
+                    if let game, let incoming = selectedPitcherID {
+                        Text(playerName(game.currentPitcherID(for: controlledTeam(game)), game: game)
+                             + " → " + playerName(incoming, game: game))
+                            .managementFont(.helper).fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("managerPitchingSelection")
+                    }
+                    Button(pendingChange == nil ? "교체 확정" : "저장 재시도", action: confirmPitcher)
+                        .buttonStyle(ManagementButtonStyle(compact: typeSize.isAccessibilitySize))
+                        .fixedSize(horizontal: false, vertical: true).disabled(!canConfirmPitcher)
                         .accessibilityIdentifier("managerPitchingConfirm")
-                    Button(pendingChange == nil ? "교체하지 않고 돌아가기" : "경기 화면으로 돌아가기", action: cancelPitching)
-                        .buttonStyle(ManagementButtonStyle(variant: .secondary)).disabled(saving)
+                    Button(pendingChange == nil ? "교체 취소" : "인플레이로 돌아가기", action: cancelPitching)
+                        .buttonStyle(ManagementButtonStyle(variant: .secondary, compact: typeSize.isAccessibilitySize))
+                        .fixedSize(horizontal: false, vertical: true).disabled(saving)
                         .accessibilityIdentifier("managerPitchingCancel")
-                }.padding(12).frame(width: viewport.size.width).background(ManagerInfoPalette.panel)
-            }.frame(width: viewport.size.width, height: viewport.size.height)
-        }.background(ManagerInfoPalette.canvas.ignoresSafeArea()).foregroundStyle(ManagerInfoPalette.ink)
-            .tint(ManagerInfoPalette.gold).preferredColorScheme(.dark).interactiveDismissDisabled(saving)
+                }.padding(12).frame(width: width).fixedSize(horizontal: false, vertical: true)
+                    .layoutPriority(1).background(panel)
+            }.frame(width: width, height: height)
+                .background(ManagerInfoPalette.canvas, in: ManagementStepFrame())
+                .clipShape(ManagementStepFrame())
+                .overlay { ManagementStepFrame().strokeBorder(gold, lineWidth: 2).allowsHitTesting(false) }
+                .foregroundStyle(ink).tint(gold)
+                .accessibilityElement(children: .contain).accessibilityAddTraits(.isModal)
+                .accessibilityIdentifier("managerPitchingAlert")
+                .accessibilityAction(.escape) { if !saving { cancelPitching() } }
+                .task { await Task.yield(); pitchingTitleFocused = true }
+        }.frame(width: size.width, height: size.height)
+    }
+
+    private func pitcherMetrics(_ player: ManagerWorldPlayer, in game: ManagerMatchGame) -> some View {
+        let counts = game.pitchingStats(for: player.id)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 12) {
+                pitchingNumber("투구", value: "\(counts.pitches)구")
+                pitchingNumber("이닝", value: counts.innings)
+                pitchingNumber("부담", value: String(format: "%.1f", burden(player, in: game)))
+            }
+            ProgressView(value: min(100, max(0, burden(player, in: game))), total: 100)
+                .tint(burden(player, in: game) >= 40 ? Color(hex: 0xf0a099) : gold)
+                .accessibilityLabel("현재 투구 부담").accessibilityValue(String(format: "%.1f", burden(player, in: game)))
+        }
+    }
+
+    private func pitchingNumber(_ title: String, value: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title).managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
+            Text(value).managementFont(.label).monospacedDigit()
+        }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func bullpenOption(_ player: ManagerWorldPlayer, team: ManagerMatchTeam, game: ManagerMatchGame) -> some View {
@@ -695,16 +804,25 @@ import QuartzCore
         return Button {
             selectedPitcherID = player.id
         } label: {
-            VStack(alignment: .leading, spacing: 10) {
-                ManagerInfoPlayerIdentity(player: player, gameDate: world.gameDate)
-                Text(current ? "현재 등판 중" : available ? (selected ? "교체 후보로 선택됨" : "미사용 불펜") : "등판 완료 · 재출전 불가")
-                    .managementFont(.label).foregroundStyle(ManagerInfoPalette.gold)
-                Text(pitchingDetail(player, in: game)).managementFont(.body).fixedSize(horizontal: false, vertical: true)
-                Text("구위 " + ManagerInfoDisplay.number(player.abilities.stuff) + " · 제구 " + ManagerInfoDisplay.number(player.abilities.control))
-                    .managementFont(.helper).fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .center, spacing: 8) {
+                    Text("#" + String(player.number)).managementFont(.helper).monospacedDigit()
+                        .foregroundStyle(gold).padding(6).background(ManagerInfoPalette.canvas)
+                    Text(player.name).managementFont(.label).fixedSize(horizontal: false, vertical: true)
+                    if selected { Image(systemName: "checkmark.circle.fill").foregroundStyle(gold).accessibilityHidden(true) }
+                }
+                Text(current ? "등판 중" : available ? (selected ? "교체 선택" : "미사용") : "등판 완료 · 재출전 불가")
+                    .managementFont(.helper).foregroundStyle(gold)
+                HStack(spacing: 10) {
+                    pitchingNumber("피로", value: "\(player.fatigue)")
+                    pitchingNumber("구위", value: ManagerInfoDisplay.number(player.abilities.stuff))
+                    pitchingNumber("제구", value: ManagerInfoDisplay.number(player.abilities.control))
+                }
+                ProgressView(value: Double(player.fatigue), total: 100).tint(gold)
+                    .accessibilityLabel("경기 시작 피로").accessibilityValue(String(player.fatigue))
             }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).padding(12)
-                .background(ManagerInfoPalette.panel)
-                .overlay(Rectangle().stroke(selected ? ManagerInfoPalette.gold : ManagerInfoPalette.rule, lineWidth: selected ? 2 : 1))
+                .background(panel)
+                .overlay(Rectangle().stroke(selected ? gold : ManagerInfoPalette.rule, lineWidth: selected ? 2 : 1))
                 .contentShape(Rectangle())
         }.buttonStyle(.plain).disabled(!available || saving || pendingChange != nil)
             .accessibilityIdentifier("managerPitchingOption-" + player.id.uuidString)
@@ -1122,6 +1240,26 @@ import QuartzCore
         values["audioOutputProfile"] = audioOutputProfile
         if let data = try? JSONSerialization.data(withJSONObject: cueLog, options: [.sortedKeys]) {
             values["cueLog"] = String(data: data, encoding: .utf8) ?? "[]"
+        }
+        #endif
+        values["homeRunPhase"] = ""
+        values["homeRunEventVisible"] = "false"
+        values["homeRunFlightAt"] = ""
+        #if DEBUG
+        if Bundle.main.bundleIdentifier == "dev.bm.career.performanceqa",
+           ProcessInfo.processInfo.arguments.contains("-app-entry-verification"),
+           let event = selectedEvent,
+           let stage = ManagerSpectatorPlayback.homeRunStage(in: game, event: event, elapsed: sceneElapsed),
+           let scene = event.presentation {
+            let visual = ManagerSpectatorPlayback.homeRunVisual(in: game, event: event)
+            switch stage {
+            case .flight: values["homeRunPhase"] = "flight"
+            case .fence: values["homeRunPhase"] = "fence"
+            case .rounding: values["homeRunPhase"] = "rounding"
+            case .confirmed: values["homeRunPhase"] = "confirmed"
+            }
+            values["homeRunEventVisible"] = String(stage != .flight)
+            values["homeRunFlightAt"] = String(pitchOffset + visual.flight / visual.duration * scene.stopAt)
         }
         #endif
         guard let data = try? JSONSerialization.data(withJSONObject: values, options: [.sortedKeys]) else { return "" }

@@ -22,7 +22,7 @@ final class ManagerPitchingFlowTests: XCTestCase {
             return frame.intersection(area).height >= 44 && area.contains(CGPoint(x: frame.midX, y: frame.midY))
         }
         if target.isHittable && visible(target.frame, in: app.frame.insetBy(dx: 5, dy: 5)) { return }
-        let preferred = ["managerPitchingScroll", "managerGameScroll", "managerWorldScroll"]
+        let preferred = ["managerPitchingScroll", "managerGameInformationScroll", "managerGameScroll", "managerWorldScroll"]
             .map { app.scrollViews[$0] }
         let scroll = preferred.first {
             $0.exists && $0.frame.intersection(app.frame).height > 44
@@ -39,11 +39,19 @@ final class ManagerPitchingFlowTests: XCTestCase {
         for index in 0..<55 {
             let area = scroll.frame.intersection(app.frame).insetBy(dx: 5, dy: 5), before = target.frame
             if target.isHittable && visible(before, in: area) { return }
-            let distance = max(-220, min(220, area.midY - before.midY))
+            let compactAlert = scroll.identifier == "managerPitchingScroll"
+            let alignmentDistance = area.midY - before.midY
+            // Traverse long candidate lists quickly, then avoid the observed fast-drag overshoot near the target.
+            let coarse = compactAlert && abs(alignmentDistance) > area.height * 1.5
+            let maximum = coarse ? min(220, area.height * 0.4) : compactAlert ? min(90, area.height * 0.25) : 220
+            let distance = max(-maximum, min(maximum, alignmentDistance))
+            let slow = compactAlert && !coarse
             let origin = app.coordinate(withNormalizedOffset: .zero)
-            let start = origin.withOffset(CGVector(dx: area.midX - app.frame.minX, dy: area.midY - app.frame.minY))
-            start.press(forDuration: 0, thenDragTo: start.withOffset(CGVector(dx: 0, dy: distance)), withVelocity: .fast, thenHoldForDuration: 0)
-            trace.append("\(index) \(before) area=\(area) dy=\(distance) after=\(target.frame)")
+            // The alert has 12pt content padding; its left 6pt avoids candidate buttons and the right scroll indicator.
+            let originX = compactAlert ? scroll.frame.minX + 6 : area.midX
+            let start = origin.withOffset(CGVector(dx: originX - app.frame.minX, dy: area.midY - app.frame.minY))
+            start.press(forDuration: 0, thenDragTo: start.withOffset(CGVector(dx: 0, dy: distance)), withVelocity: slow ? .slow : .fast, thenHoldForDuration: 0)
+            trace.append("\(index) scroll=\(scroll.identifier) \(before) area=\(area) distance=\(alignmentDistance) step=\(distance) velocity=\(slow ? "slow" : "fast") coarse=\(coarse) originX=\(originX) after=\(target.frame)")
             unchanged = abs(target.frame.minY - before.minY) < 0.5 ? unchanged + 1 : 0
             if unchanged >= 3 { break }
         }
@@ -85,7 +93,75 @@ final class ManagerPitchingFlowTests: XCTestCase {
     }
 
     @MainActor private func state(_ app: XCUIApplication) -> [String: String] { values("managerGameIdentity", in: app) }
-    @MainActor private func pitching(_ app: XCUIApplication) -> [String: String] { values("managerPitchingHeading", in: app) }
+    @MainActor private func pitching(_ app: XCUIApplication) -> [String: String] { values("managerPitchingState", in: app) }
+
+    @MainActor private func wait(_ message: String, seconds: Double = 15, _ condition: () -> Bool) {
+        let end = ProcessInfo.processInfo.systemUptime + seconds
+        while ProcessInfo.processInfo.systemUptime < end {
+            if condition() { return }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+        }
+        XCTAssertTrue(condition(), message)
+    }
+
+    @MainActor private func spectator(_ app: XCUIApplication) -> [String: String] {
+        values("managerSpectatorState", in: app)
+    }
+
+    @MainActor @discardableResult private func openPitching(_ app: XCUIApplication) -> [String: String] {
+        tap(app.buttons["managerPitchingOpen"], in: app)
+        let alert = element("managerPitchingAlert", in: app)
+        XCTAssertTrue(alert.waitForExistence(timeout: 10))
+        XCTAssertTrue(alert.descendants(matching: .any).matching(identifier: "managerPitchingScroll").firstMatch.exists)
+        XCTAssertLessThan(alert.frame.width, app.frame.width - 12)
+        XCTAssertLessThan(alert.frame.height, app.frame.height - 12)
+        XCTAssertGreaterThanOrEqual(alert.frame.minX, app.frame.minX)
+        XCTAssertLessThanOrEqual(alert.frame.maxX, app.frame.maxX)
+        XCTAssertGreaterThanOrEqual(alert.frame.minY, app.frame.minY)
+        XCTAssertLessThanOrEqual(alert.frame.maxY, app.frame.maxY)
+        XCTAssertFalse(app.buttons["managerSpectatorPlayPause"].isHittable)
+        evidence("alert=\(alert.frame) app=\(app.frame)\n" + app.debugDescription, "pitching-inplay-alert-actual-bounds")
+        return pitching(app)
+    }
+
+    @MainActor private func openInformation(_ app: XCUIApplication) {
+        tap(app.buttons["managerGameInformationOpen"], in: app, content: false)
+        XCTAssertTrue(app.scrollViews["managerGameInformationScroll"].waitForExistence(timeout: 10))
+    }
+
+    @MainActor private func closeInformation(_ app: XCUIApplication) {
+        tap(app.buttons["managerGameInformationClose"], in: app, content: false)
+        wait("경기 정보 닫힘") { !app.scrollViews["managerGameInformationScroll"].exists }
+    }
+
+    @MainActor private func seekLatestWithoutAdvancing(_ app: XCUIApplication) {
+        let original = state(app)
+        guard number("events", original) > 0 else { return }
+        if spectator(app)["replaying"] != "true" {
+            tap(app.buttons["managerSpectatorPrevious"], in: app, content: false)
+        }
+        XCTAssertEqual(spectator(app)["replaying"], "true")
+        let latest = app.buttons["managerSpectatorNextHalf"]
+        XCTAssertTrue(latest.label.contains("최신으로"))
+        tap(latest, in: app, content: false)
+        wait("다시보기에서 최신 표시로만 복귀") {
+            self.spectator(app)["replaying"] == "false" && self.spectator(app)["finished"] == "true"
+        }
+        XCTAssertEqual(state(app), original, "최신 표시 복귀로 반이닝을 새로 진행하지 않습니다.")
+    }
+
+    @MainActor private func advanceDefensiveHalf(_ app: XCUIApplication) -> [String: String] {
+        seekLatestWithoutAdvancing(app)
+        let before = state(app)
+        tap(app.buttons["managerSpectatorSpeed-4"], in: app, content: false)
+        tap(app.buttons["managerSpectatorPlayPause"], in: app, content: false)
+        wait("실제 타석 관전 뒤 반이닝 정지", seconds: 120) {
+            let current = self.state(app)
+            return self.number("half", current) > self.number("half", before)
+                && self.spectator(app)["playing"] == "false"
+        }
+        return state(app)
+    }
 
     @MainActor private func closeEditor(_ app: XCUIApplication) {
         tap(app.buttons["managerPitchingCancel"], in: app, content: false)
@@ -123,7 +199,8 @@ final class ManagerPitchingFlowTests: XCTestCase {
     @MainActor func testCancelFailedChangeSameIntentRetryActualRelieverAndReopen() {
         let session = UUID(), app = launch("pitching-failure", session: session)
         defer { app.terminate() }
-        let manager = openGame(app), before = state(app), initial = pitching(app)
+        let manager = openGame(app), before = state(app)
+        let initial = openPitching(app)
         XCTAssertEqual(before["pitchingPolicy"], "1"); XCTAssertEqual(initial["canChange"], "true")
         let bullpen = (initial["bullpen"] ?? "").split(separator: ",").map(String.init)
         let rotation = Set((initial["rotation"] ?? "").split(separator: ",").map(String.init))
@@ -133,29 +210,37 @@ final class ManagerPitchingFlowTests: XCTestCase {
             XCTFail("실제 미사용 불펜 없음"); return
         }
         XCTAssertNotNil(UUID(uuidString: incoming))
-        tap(app.buttons["managerPitchingOpen"], in: app)
         let options = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'managerPitchingOption-'"))
         XCTAssertEqual(options.count, 7)
         XCTAssertFalse(app.buttons["managerPitchingConfirm"].isEnabled)
         tap(app.buttons["managerPitchingOption-" + incoming], in: app)
+        XCTAssertTrue(element("managerPitchingAlert", in: app).exists, "후보 선택만으로 알림창이 닫히지 않습니다.")
+        XCTAssertEqual(pitching(app), initial)
+        XCTAssertTrue(app.buttons["managerPitchingOption-" + incoming].isSelected)
+        XCTAssertTrue(element("managerPitchingSelection", in: app).exists)
+        shot(app, "pitching-inplay-alert-selected-before-cancel")
         closeEditor(app)
         XCTAssertEqual(state(app), before)
-        tap(app.buttons["managerPitchingOpen"], in: app)
+        _ = openPitching(app)
         tap(app.buttons["managerPitchingOption-" + incoming], in: app)
         tap(app.buttons["managerPitchingConfirm"], in: app, content: false)
         let error = app.staticTexts["managerPitchingError"]
         XCTAssertTrue(error.waitForExistence(timeout: 10))
+        XCTAssertTrue(element("managerPitchingAlert", in: app).exists)
         let failedID = error.value as? String ?? ""
         XCTAssertNotNil(UUID(uuidString: failedID))
-        let failed = values("managerPitchingState", in: app)
+        let failed = pitching(app)
         XCTAssertEqual(failed["pendingCommandID"], failedID)
+        XCTAssertTrue(app.buttons["managerPitchingOption-" + incoming].isSelected)
+        XCTAssertTrue(element("managerPitchingSelection", in: app).exists)
         for key in ["revision", "gameDate", "currentPitcherID", "changes", "events", "rngState", "half", "homeScore", "awayScore", "receiptCount"] {
             XCTAssertEqual(failed[key], initial[key], key)
         }
-        shot(app, "pitching-change-save-failure-preserved")
+        XCTAssertTrue(app.buttons["managerPitchingConfirm"].isEnabled)
+        shot(app, "pitching-inplay-alert-save-failure-preserved")
         tap(app.buttons["managerPitchingConfirm"], in: app, content: false)
         waitForEditorDismissal(app)
-        let saved = state(app), changed = pitching(app)
+        let saved = state(app)
         XCTAssertEqual(saved["lastCommandID"], failedID)
         XCTAssertEqual(number("revision", saved), number("revision", before) + 1)
         XCTAssertEqual(number("receiptCount", saved), number("receiptCount", before) + 1)
@@ -164,20 +249,25 @@ final class ManagerPitchingFlowTests: XCTestCase {
         for key in ["events", "rngState", "half", "homeScore", "awayScore", "gameDate", "controlledStarterID", "controlledRotation"] {
             XCTAssertEqual(saved[key], before[key], key)
         }
+        let changed = openPitching(app)
         XCTAssertEqual(changed["canChange"], "false")
-        tap(app.buttons["managerGameReload"], in: app, content: false)
+        closeEditor(app)
+        openInformation(app)
+        tap(app.buttons["managerGameReload"], in: app)
+        closeInformation(app)
         XCTAssertEqual(state(app), saved)
         shot(app, "pitching-change-saved-current-reliever")
         app.terminate(); app.launch()
         XCTAssertEqual(openGame(app, managerID: manager), manager)
         XCTAssertEqual(state(app), saved)
-        tap(app.buttons["managerGameNextHalf"], in: app, content: false)
-        let advanced = state(app)
+        let advanced = advanceDefensiveHalf(app)
         XCTAssertEqual(advanced["controlledPitcherID"], incoming)
         XCTAssertGreaterThan(number("controlledPitcherPitches", advanced), 0)
         XCTAssertGreaterThan(number("events", advanced), number("events", saved))
         XCTAssertEqual(advanced["controlledStarterID"], before["controlledStarterID"])
         XCTAssertEqual(advanced["controlledRotation"], before["controlledRotation"])
+        openInformation(app)
+        tap(element("managerGamePlayerRecordsToggle", in: app), in: app)
         let row = element("managerGamePitcher-" + incoming, in: app)
         reveal(row, in: app); XCTAssertTrue(row.label.contains("ERA 미집계"))
         shot(app, "pitching-change-actual-reliever-pitches")
@@ -189,24 +279,24 @@ final class ManagerPitchingFlowTests: XCTestCase {
     @MainActor func testLargestBullpenConfirmationBoundsAndOpponentAIUsesSavedPitcher() {
         let session = UUID(), app = launch("pitching", session: session, large: true)
         defer { app.terminate() }
-        let manager = openGame(app), before = state(app), initial = pitching(app)
+        let manager = openGame(app), before = state(app)
+        bounds(app.buttons["managerPitchingOpen"], in: app, content: false)
+        let initial = openPitching(app)
         XCTAssertEqual(initial["canChange"], "true")
         guard let incoming = (initial["available"] ?? "").split(separator: ",").first.map(String.init) else {
             XCTFail("큰 글자 실제 불펜 없음"); return
         }
-        bounds(app.buttons["managerPitchingOpen"], in: app)
-        shot(app, "pitching-largest-current-and-opponent")
-        tap(app.buttons["managerPitchingOpen"], in: app)
         let option = app.buttons["managerPitchingOption-" + incoming]
         bounds(option, in: app)
         tap(option, in: app)
+        XCTAssertTrue(element("managerPitchingAlert", in: app).exists)
         for target in [app.buttons["managerPitchingConfirm"], app.buttons["managerPitchingCancel"]] {
             bounds(target, in: app, content: false)
         }
-        shot(app, "pitching-largest-selected-confirm-and-cancel")
+        shot(app, "pitching-largest-inplay-alert-selected-confirm-and-cancel")
         closeEditor(app)
         XCTAssertEqual(state(app), before)
-        tap(app.buttons["managerPitchingOpen"], in: app)
+        _ = openPitching(app)
         tap(option, in: app)
         tap(app.buttons["managerPitchingConfirm"], in: app, content: false)
         waitForEditorDismissal(app)
@@ -214,7 +304,11 @@ final class ManagerPitchingFlowTests: XCTestCase {
         XCTAssertEqual(changed["controlledPitcherID"], incoming)
         XCTAssertEqual(changed["controlledStarterID"], before["controlledStarterID"])
         XCTAssertEqual(changed["controlledRotation"], before["controlledRotation"])
-        for _ in 0..<2 { tap(app.buttons["managerGameNextHalf"], in: app, content: false) }
+        _ = advanceDefensiveHalf(app)
+        tap(app.buttons["managerSpectatorPlayPause"], in: app, content: false)
+        wait("실제 상대 AI 구원 투수", seconds: 30) { self.number("aiChangeCount", self.state(app)) >= 1 }
+        if spectator(app)["playing"] == "true" { tap(app.buttons["managerSpectatorPlayPause"], in: app, content: false) }
+        seekLatestWithoutAdvancing(app)
         let advanced = state(app)
         XCTAssertGreaterThanOrEqual(number("aiChangeCount", advanced), 1)
         XCTAssertEqual(advanced["lastAIReason"], "workload")
@@ -222,6 +316,8 @@ final class ManagerPitchingFlowTests: XCTestCase {
         XCTAssertNotEqual(advanced["lastAIIncomingPitcherID"], advanced["lastAIOutgoingPitcherID"])
         XCTAssertEqual(advanced["controlledPitcherID"], incoming)
         XCTAssertGreaterThan(number("controlledPitcherPitches", advanced), 0)
+        _ = openPitching(app)
+        tap(element("managerPitchingDetailsToggle", in: app), in: app)
         reveal(element("managerPitchingOpponent", in: app), in: app)
         shot(app, "pitching-largest-actual-ai-reliever-and-workload")
         attach(["session": session.uuidString, "manager": manager, "incomingPitcherID": incoming,

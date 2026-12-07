@@ -11,12 +11,17 @@ final class ManagerSeasonFlowTests: XCTestCase {
         app.launch(); return app
     }
 
+    @MainActor private func element(_ id: String, in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: id).firstMatch
+    }
+
     @MainActor private func reveal(_ target: XCUIElement, in app: XCUIApplication) {
         XCTAssertTrue(target.waitForExistence(timeout: 10))
         let scrolls = app.scrollViews.allElementsBoundByIndex
         let actual = scrolls.filter { $0.descendants(matching: .any).matching(identifier: target.identifier).firstMatch.exists }
             .min { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }
-        guard let scroll = actual ?? scrolls.first else { XCTFail("목표 스크롤 없음"); return }
+        let active = app.scrollViews["managerSeasonScroll"]
+        guard let scroll = actual ?? (active.exists ? active : nil) else { XCTFail("목표 스크롤 없음"); return }
         func area() -> CGRect { scroll.frame.intersection(app.frame).insetBy(dx: 4, dy: 4) }
         func visible(_ frame: CGRect, _ viewport: CGRect) -> Bool {
             if frame.height <= viewport.height { return frame.minY >= viewport.minY && frame.maxY <= viewport.maxY }
@@ -60,21 +65,25 @@ final class ManagerSeasonFlowTests: XCTestCase {
             XCTAssertTrue(scroll.waitForExistence(timeout: 10))
             let viewport = scroll.frame.intersection(app.frame).insetBy(dx: 4, dy: 4)
             guard viewport.height > 44 else { XCTFail("시즌 탭 탐색 영역 없음"); return }
-            let coverage = app.staticTexts["managerSeasonCount"]
+            let coverage = element("managerSeasonCoverage", in: app)
+            let leaders = element("managerSeasonLeaders", in: app)
             let detail = app.staticTexts["managerSeasonPlayerDetail"]
-            let above = detail.exists || (coverage.exists && coverage.frame.maxY < viewport.minY)
+            XCTAssertTrue(coverage.exists || leaders.exists || detail.exists, "시즌 탭 방향 기준 없음")
+            let anchor = coverage.exists ? coverage : leaders
+            let above = detail.exists || (leaders.exists && leaders.frame.minY < viewport.maxY)
+                || (coverage.exists && coverage.frame.maxY < viewport.minY)
             let step = min(220, viewport.height * 0.4)
-            let distance = coverage.exists ? abs(coverage.frame.midY - viewport.midY) : viewport.height * 8
+            let distance = anchor.exists ? abs(anchor.frame.midY - viewport.midY) : viewport.height * 8
             let limit = min(100, max(12, Int((distance / step).rounded(.up)) + 12))
             var unchanged = 0, trace: [String] = []
             for index in 0..<limit {
                 if target.exists { break }
-                let before = coverage.exists ? coverage.frame : nil
+                let before = anchor.exists ? anchor.frame : nil
                 let origin = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
                 let start = origin.withOffset(CGVector(dx: viewport.midX - scroll.frame.minX, dy: viewport.midY - scroll.frame.minY))
                 start.press(forDuration: 0.08, thenDragTo: start.withOffset(CGVector(dx: 0, dy: above ? step : -step)), withVelocity: .slow, thenHoldForDuration: 0.15)
-                let after = coverage.exists ? coverage.frame : nil
-                trace.append("\(index): coverage=\(String(describing: before)) after=\(String(describing: after)) direction=\(above ? "up-content" : "down-content")")
+                let after = anchor.exists ? anchor.frame : nil
+                trace.append("\(index): anchor=\(anchor.identifier) frame=\(String(describing: before)) after=\(String(describing: after)) direction=\(above ? "up-content" : "down-content")")
                 if let before, let after { unchanged = abs(after.minY - before.minY) < 0.5 ? unchanged + 1 : 0 }
                 if unchanged >= 2 { break }
             }
@@ -126,6 +135,7 @@ final class ManagerSeasonFlowTests: XCTestCase {
     }
 
     @MainActor func testCollectedStandingsPlayerFiltersEvidenceReturnAndReadOnlyReopen() {
+        executionTimeAllowance = 600
         let session = UUID(), app = launch(session: session)
         defer { app.terminate() }
         let manager = openHome(app)
@@ -147,11 +157,23 @@ final class ManagerSeasonFlowTests: XCTestCase {
         XCTAssertEqual(table.reduce(0) { $0 + number("RF", $1) }, table.reduce(0) { $0 + number("RA", $1) })
         reveal(standings.firstMatch, in: app)
         shot(app, "season-collected-standings")
+        XCTAssertFalse(app.scrollViews["managerSeasonStandingNumbers"].exists)
+        tap(element("managerSeasonStandingTableToggle", in: app), in: app, content: true)
+        XCTAssertTrue(app.scrollViews["managerSeasonStandingNumbers"].exists)
+        sameWorld(baseline, state(app))
+        shot(app, "season-expanded-standing-table-readonly")
+        tap(element("managerSeasonStandingTableToggle", in: app), in: app, content: true)
         tapTab("batters", in: app)
         let selectedClub = values(app.descendants(matching: .any)["managerSeasonSelectedClub"])
         XCTAssertEqual(selectedClub["teamID"], ownTeam); XCTAssertEqual(selectedClub["asset"], assetsByTeam[ownTeam])
         XCTAssertEqual(app.buttons["managerSeasonTeamFilter"].value as? String, ownTeam)
         XCTAssertEqual(rows(app).count, 14)
+        XCTAssertFalse(app.scrollViews["managerSeasonBatterNumbers"].exists)
+        tap(element("managerSeasonBatterTableToggle", in: app), in: app, content: true)
+        XCTAssertTrue(app.scrollViews["managerSeasonBatterNumbers"].exists)
+        sameWorld(baseline, state(app))
+        shot(app, "season-expanded-batter-table-readonly")
+        tap(element("managerSeasonBatterTableToggle", in: app), in: app, content: true)
         let actual = rows(app).allElementsBoundByIndex.first { number("G", values($0)) > 0 }
         XCTAssertNotNil(actual)
         guard let actual else { return }
@@ -166,6 +188,10 @@ final class ManagerSeasonFlowTests: XCTestCase {
         let fixtureIDs = (batter["fixtureIDs"] ?? "").split(separator: ",").map(String.init)
         XCTAssertEqual(fixtureIDs.count, 2)
         guard let fixtureID = fixtureIDs.first else { return }
+        XCTAssertFalse(app.buttons["managerSeasonFixture-" + fixtureID].exists)
+        tap(element("managerSeasonPlayerCountsToggle", in: app), in: app, content: true)
+        sameWorld(baseline, state(app))
+        tap(element("managerSeasonEvidenceToggle", in: app), in: app, content: true)
         let matchup = values(app.staticTexts["managerSeasonMatchup-" + fixtureID])
         XCTAssertEqual(matchup["state"], "complete")
         XCTAssertEqual(matchup["awayAsset"], assetsByTeam[matchup["awayID"] ?? ""])
@@ -209,6 +235,8 @@ final class ManagerSeasonFlowTests: XCTestCase {
         XCTAssertEqual(pitching["IP"], "\(number("outs", pitching) / 3).\(number("outs", pitching) % 3)")
         for key in ["ER", "ERA", "W", "L", "SV"] { XCTAssertEqual(pitching[key], "") }
         tap(participant, in: app, content: true)
+        XCTAssertFalse(app.staticTexts["ER·ERA·W·L·SV 미집계"].exists)
+        tap(element("managerSeasonPlayerCountsToggle", in: app), in: app, content: true)
         XCTAssertTrue(app.staticTexts["ER·ERA·W·L·SV 미집계"].exists)
         tapTab("schedule", in: app)
         let games = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'managerSeasonFixture-'"))
@@ -236,9 +264,9 @@ final class ManagerSeasonFlowTests: XCTestCase {
             let before = state(app)
             XCTAssertEqual(before["completed"], completed); XCTAssertEqual(before["missing"], missing)
             let unknown = completed == "0" && missing != "0"
-            if scenario == "season-empty" { XCTAssertTrue(app.staticTexts["managerSeasonCoverageState"].label.contains("정상 0출전")) }
+            if scenario == "season-empty" { XCTAssertTrue(app.staticTexts["managerSeasonCoverageState"].label.contains("개막 전")) }
             if unknown {
-                XCTAssertTrue(app.staticTexts["managerSeasonCoverageState"].label.contains("확인 없음"))
+                XCTAssertTrue(app.staticTexts["managerSeasonCoverageState"].label.contains("잠정"))
                 let row = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'managerSeasonStanding-'" )).firstMatch
                 XCTAssertTrue(row.label.contains("결과 없음")); XCTAssertFalse(row.label.contains("W 0"))
             }
@@ -275,6 +303,16 @@ final class ManagerSeasonFlowTests: XCTestCase {
         XCTAssertEqual(selectedClub["teamID"], baseline["teamID"])
         XCTAssertTrue((selectedClub["asset"] ?? "").hasPrefix("Club-"))
         shot(app, "season-largest-club-header")
+        let fullTable = element("managerSeasonPitcherTableToggle", in: app)
+        XCTAssertFalse(app.scrollViews["managerSeasonPitcherNumbers"].exists)
+        tap(fullTable, in: app, content: true)
+        XCTAssertTrue(app.scrollViews["managerSeasonPitcherNumbers"].exists)
+        XCTAssertGreaterThanOrEqual(fullTable.frame.height, 43.5)
+        XCTAssertGreaterThanOrEqual(fullTable.frame.minX, app.frame.minX - 0.5)
+        XCTAssertLessThanOrEqual(fullTable.frame.maxX, app.frame.maxX + 0.5)
+        sameWorld(baseline, state(app))
+        shot(app, "season-largest-expanded-pitcher-table")
+        tap(fullTable, in: app, content: true)
         let first = rows(app).firstMatch, counts = values(first)
         tap(first, in: app, content: true)
         let detail = app.staticTexts["managerSeasonPlayerDetail"]
@@ -288,4 +326,57 @@ final class ManagerSeasonFlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["managerMatchResume"].exists)
         shot(app, "season-largest-stable-home")
     }
+
+    @MainActor func testActualLeagueAverageAndRBILeadersOpenPlayersAndIgnoreTeamFilter() {
+        let session = UUID(), app = launch("season-leaders", session: session)
+        defer { app.terminate() }
+        openHome(app); openSeason(app)
+        let before = state(app)
+        XCTAssertEqual(before["completed"], "20"); XCTAssertEqual(before["missing"], "0")
+        let originalLeaders = values(element("managerSeasonLeaders", in: app))
+        XCTAssertEqual(originalLeaders["coverageReady"], "true")
+        XCTAssertGreaterThanOrEqual(number("count", originalLeaders), 2)
+        var selected: [[String: String]] = []
+        for (kind, title, metric) in [("average", "타율 선두", "AVG"), ("rbi", "타점 선두", "RBI")] {
+            let heading = element("managerSeasonLeaderTitle-" + kind, in: app)
+            XCTAssertTrue(heading.label.contains(title)); XCTAssertFalse(heading.label.contains("왕"))
+            let first = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "managerSeasonLeader-" + kind + "/")).firstMatch
+            let leader = values(first)
+            XCTAssertEqual(leader["kind"], kind); XCTAssertEqual(leader["final"], "false")
+            XCTAssertNotNil(UUID(uuidString: leader["playerID"] ?? ""))
+            XCTAssertFalse((leader["teamID"] ?? "").isEmpty)
+            XCTAssertGreaterThan(Double(leader["value"] ?? "") ?? -1, 0)
+            if kind == "average" { XCTAssertGreaterThanOrEqual(number("PA", leader), 15) }
+            reveal(first, in: app)
+            shot(app, "season-actual-" + kind + "-leader")
+            tap(first, in: app)
+            let detail = values(app.staticTexts["managerSeasonPlayerDetail"])
+            XCTAssertEqual(detail["playerID"], leader["playerID"])
+            XCTAssertEqual(detail["teamID"], leader["teamID"])
+            XCTAssertEqual(Double(detail[metric] ?? "") ?? -1, Double(leader["value"] ?? "") ?? -2, accuracy: 0.000000001)
+            sameWorld(before, state(app))
+            let abilities = element("managerSeasonPlayerAbilitiesToggle", in: app)
+            tap(abilities, in: app, content: true)
+            sameWorld(before, state(app))
+            shot(app, "season-leader-" + kind + "-actual-player-details")
+            tap(app.buttons["managerSeasonClosePlayer"], in: app, content: true)
+            selected.append(leader)
+        }
+        let teamBefore = state(app)["teamID"] ?? ""
+        tap(app.buttons["managerSeasonTeamFilter"], in: app, content: true)
+        let choices = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'managerSeasonTeam-'"))
+        guard let other = choices.allElementsBoundByIndex.first(where: { $0.identifier != "managerSeasonTeam-" + teamBefore }) else {
+            XCTFail("선두와 독립적인 다른 구단 필터 없음"); return
+        }
+        let teamAfter = String(other.identifier.dropFirst("managerSeasonTeam-".count))
+        tap(other, in: app, content: true)
+        XCTAssertEqual(state(app)["teamID"], teamAfter)
+        XCTAssertEqual(values(element("managerSeasonLeaders", in: app)), originalLeaders)
+        sameWorld(before, state(app))
+        tap(app.buttons["managerSeasonRefresh"], in: app)
+        XCTAssertEqual(values(element("managerSeasonLeaders", in: app)), originalLeaders)
+        sameWorld(before, state(app))
+        evidence("session=\(session)\nleaders=\(originalLeaders)\nactualPlayers=\(selected)\nfilteredTeam=\(teamAfter)\nbefore=\(before)\nafter=\(state(app))", "season-real-leaders-filter-and-readonly-identities")
+    }
+
 }

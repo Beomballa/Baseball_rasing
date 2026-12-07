@@ -22,6 +22,9 @@ import CryptoKit
     @State private var discarding = false
     @State private var reloading = false
     @State private var saving = false
+    @State private var showingRules = false
+    @State private var showingClubAIDetails = false
+    @State private var showingSettlementDetails = false
     @AccessibilityFocusState private var focused: String?
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -111,7 +114,7 @@ import CryptoKit
     }
 
     private var summary: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             ManagerInfoClubSummary(teamID: career.teamID)
             Text("진행일 " + world.gameDate).managementFont(.label)
                 .accessibilityIdentifier("managerTrainingHeading")
@@ -121,22 +124,87 @@ import CryptoKit
                     .foregroundStyle(ManagerInfoPalette.muted)
                     .accessibilityIdentifier("managerTrainingAdoptedAt")
             } else {
-                Text("아직 훈련 운영을 시작하지 않았습니다.").managementFont(.sectionTitle)
+                Text("계획을 저장하면 오늘부터 시작합니다").managementFont(.label)
                     .foregroundStyle(ManagerInfoPalette.gold).accessibilityIdentifier("managerTrainingNotAdopted")
-                Text("계획을 처음 저장한 오늘부터 적용합니다. 이전 날짜와 경기에는 소급하지 않습니다.")
-                    .managementFont(.body).fixedSize(horizontal: false, vertical: true)
             }
-            Text("계획 저장은 훈련 실행이 아닙니다. 감독실에서 날짜를 넘길 때 지난 날짜를 하루씩 정산합니다.")
-                .managementFont(.body).fixedSize(horizontal: false, vertical: true)
-            Text("보통 강도 · 하루 성장 총량 0.03\n훈련 부담 +4 · 수면 회복 4 · 미출전 휴식일 추가 회복 18")
+            LazyVGrid(columns: summaryColumns, spacing: 8) {
+                metric("훈련", value: String(roster.count - restingPlayerCount), unit: "명")
+                metric("휴식", value: String(restingPlayerCount), unit: "명")
+                metric("개인 예외", value: String(draft.overrides.count), unit: "명")
+                metric("현재 평균 피로", value: String(format: "%.1f", averageFatigue), unit: "/ 100")
+            }.accessibilityIdentifier("managerTrainingPlanOverview")
+            Text(dirty ? "초안 인원 · 저장 전 미반영" : "저장 계획 기준 인원")
                 .managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
-                .fixedSize(horizontal: false, vertical: true)
+            Text("계획 저장 → 날짜 진행 때 정산").managementFont(.helper)
+                .foregroundStyle(ManagerInfoPalette.muted)
+            DisclosureGroup(isExpanded: $showingRules) {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("계획 저장은 훈련 실행이 아닙니다. 감독실에서 날짜를 넘길 때 지난 날짜를 하루씩 정산합니다.")
+                        .managementFont(.body).fixedSize(horizontal: false, vertical: true)
+                    LazyVGrid(columns: summaryColumns, spacing: 8) {
+                        metric("하루 성장 총량", value: "+0.03", unit: "보통 강도")
+                        metric("훈련 부담", value: "+4", unit: "피로")
+                        metric("수면 회복", value: "−4", unit: "매일")
+                        metric("미출전 휴식", value: "−18", unit: "추가 회복")
+                    }
+                    Text("첫 계획을 저장한 오늘부터 적용합니다. 이전 날짜와 경기는 바꾸지 않으며, 출전일에는 미출전 휴식 회복을 더하지 않습니다.")
+                        .managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }.padding(.top, 10)
+            } label: {
+                detailLabel("훈련·회복 기준")
+                    .accessibilityIdentifier("managerTrainingRulesToggle")
+            }
             if locked {
-                Text("진행 중 경기의 선수 상태와 계획은 잠겨 있습니다. 경기를 마친 뒤 변경해 주세요.")
-                    .managementFont(.body).foregroundStyle(ManagerInfoPalette.gold)
-                    .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("managerTrainingLocked")
+                Text("진행 중 경기 · 계획 변경 잠금").managementFont(.label)
+                    .foregroundStyle(ManagerInfoPalette.gold).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("managerTrainingLocked")
             }
         }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(ManagerInfoPalette.panel)
+    }
+
+    private var summaryColumns: [GridItem] {
+        Array(repeating: GridItem(.flexible(), alignment: .leading), count: typeSize.isAccessibilitySize ? 1 : 2)
+    }
+    private var restingPlayerCount: Int { roster.filter(isResting).count }
+    private var averageFatigue: Double {
+        guard !roster.isEmpty else { return 0 }
+        return Double(roster.reduce(0) { $0 + $1.fatigue }) / Double(roster.count)
+    }
+    private func isResting(_ player: ManagerWorldPlayer) -> Bool {
+        if let override = draft.overrides.first(where: { $0.playerID == player.id }) { return override.ability == nil }
+        return draft.focus == .rest
+    }
+    private func metric(_ title: String, value: String, unit: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
+            Text(value).managementFont(.metric).monospacedDigit().foregroundStyle(ManagerInfoPalette.gold)
+            Text(unit).managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
+        }.frame(maxWidth: .infinity, alignment: .leading).padding(10).background(ManagerInfoPalette.canvas)
+            .accessibilityElement(children: .combine)
+    }
+    private func detailLabel(_ title: String) -> some View {
+        Text(title).managementFont(.label).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+    }
+    private func fatigueMeter(_ fatigue: Int) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("피로").managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
+                Spacer(minLength: 8)
+                Text("\(fatigue) / 100").managementFont(.label).monospacedDigit()
+            }
+            ProgressView(value: Double(fatigue), total: 100).tint(ManagerInfoPalette.gold)
+                .accessibilityHidden(true)
+        }.accessibilityElement(children: .combine)
+    }
+    private func focusSymbol(_ focus: ManagerTrainingTeamFocus) -> String {
+        switch focus {
+        case .rest: "bed.double.fill"
+        case .balanced: "circle.grid.2x2.fill"
+        case .skills: "scope"
+        case .fielding: "shield.fill"
+        case .conditioning: "figure.run"
+        }
     }
 
     private var planControls: some View {
@@ -146,8 +214,14 @@ import CryptoKit
                 .accessibilityIdentifier("managerTrainingPlanStatus").accessibilityValue(qa(identityValues))
             Button { editor = .team } label: {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("팀 기본 · " + focusLabel(draft.focus)).managementFont(.label)
-                    Text("선수별 집중·휴식은 아래 명단에서 선택합니다.").managementFont(.helper)
+                    HStack(spacing: 10) {
+                        Image(systemName: focusSymbol(draft.focus)).font(.title2)
+                            .foregroundStyle(ManagerInfoPalette.gold).frame(width: 32).accessibilityHidden(true)
+                        Text("팀 기본 · " + focusLabel(draft.focus)).managementFont(.label)
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right").accessibilityHidden(true)
+                    }
+                    Text("눌러 변경 · 개인 예외는 아래 선수에서 선택").managementFont(.helper)
                         .foregroundStyle(ManagerInfoPalette.muted)
                 }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).padding(12).contentShape(Rectangle())
             }.buttonStyle(.plain).background(ManagerInfoPalette.canvas)
@@ -177,48 +251,72 @@ import CryptoKit
     }
 
     private var settlementSummary: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             Text("정산과 예상").managementFont(.sectionTitle).foregroundStyle(ManagerInfoPalette.gold)
             if let day = world.training?.days.last {
-                Text("최근 정산 · " + day.date).managementFont(.label).accessibilityIdentifier("managerTrainingLastDay")
-                    .accessibilityValue(qa(["date": day.date, "players": String(day.players.count), "revision": String(day.resultRevision)]))
-                Text("이미 반영된 결과입니다. 아래 선수의 최근 변화에서 확인할 수 있습니다.")
-                    .managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
+                HStack(alignment: .firstTextBaseline) {
+                    Text("최근 정산 · " + day.date).managementFont(.label)
+                        .accessibilityIdentifier("managerTrainingLastDay")
+                        .accessibilityValue(qa(["date": day.date, "players": String(day.players.count), "revision": String(day.resultRevision)]))
+                    Spacer(minLength: 8)
+                    Text("반영 완료").managementFont(.helper).foregroundStyle(ManagerInfoPalette.gold)
+                }
             } else {
-                Text("아직 반영된 일일 정산이 없습니다.").managementFont(.body)
+                Text("아직 반영된 정산 없음").managementFont(.label)
                     .accessibilityIdentifier("managerTrainingNoDay")
             }
             if let previewFailure {
                 Text("오늘 예상 확인 불가 · " + previewFailure).managementFont(.helper)
                     .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("managerTrainingPreviewError")
             } else if world.training != nil {
-                Text("오늘 예상은 저장된 계획과 완료된 경기 기준입니다. 날짜를 넘기기 전까지 미반영 상태입니다.")
+                Text("오늘 예상 · 저장 계획 기준 / 아직 미반영")
                     .managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
                     .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("managerTrainingPreviewInfo")
+            }
+            DisclosureGroup(isExpanded: $showingSettlementDetails) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("최근 정산은 이미 반영된 결과입니다. 선수의 변화 토글에서 실제 변화와 저장 계획 기준의 오늘 예상을 비교할 수 있습니다.")
+                        .managementFont(.helper).fixedSize(horizontal: false, vertical: true)
+                    if let receipts = world.training?.receipts {
+                        ForEach(Array(receipts.reversed())) { receipt in
+                            HStack(alignment: .top, spacing: 12) {
+                                Text(receipt.command.expectedGameDate).managementFont(.helper).monospacedDigit()
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("팀 기본 · " + focusLabel(receipt.command.plan.focus)).managementFont(.label)
+                                    Text("개인 예외 \(receipt.command.plan.overrides.count)명").managementFont(.helper)
+                                        .foregroundStyle(ManagerInfoPalette.muted)
+                                }
+                            }.frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                }.padding(.top, 8)
+            } label: {
+                detailLabel("정산 설명·저장 계획 이력")
+                    .accessibilityIdentifier("managerTrainingSettlementToggle")
             }
         }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(ManagerInfoPalette.panel)
     }
 
     private var clubAISection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("타 구단 운영").managementFont(.sectionTitle).foregroundStyle(ManagerInfoPalette.gold)
-                .accessibilityIdentifier("managerClubAIHeading").accessibilityValue(qa(clubAIValues))
+            HStack(alignment: .center, spacing: 10) {
+                Image(systemName: "person.3.fill").foregroundStyle(ManagerInfoPalette.gold).accessibilityHidden(true)
+                Text("타 구단 운영").managementFont(.sectionTitle).foregroundStyle(ManagerInfoPalette.gold)
+                    .accessibilityIdentifier("managerClubAIHeading").accessibilityValue(qa(clubAIValues))
+            }
             if let adoption = world.training?.clubAI {
-                Text("적용 시작 " + adoption.adoptedAt).managementFont(.label)
+                Text("적용 중 · " + adoption.adoptedAt).managementFont(.label)
                     .accessibilityIdentifier("managerClubAIStatus")
-                Text("다른 9개 구단이 같은 성장·부담·회복 규칙으로 훈련과 휴식을 정합니다. 우리 팀의 계획과 확정 편성은 직접 관리합니다.")
-                    .managementFont(.body).fixedSize(horizontal: false, vertical: true)
-                clubAIPolicy
                 clubAILastDay
                 clubAILatestLineup
             } else {
                 Text("아직 적용하지 않았습니다.").managementFont(.label)
                     .accessibilityIdentifier("managerClubAIStatus")
-                Text("적용한 날부터 다른 9개 구단의 훈련·휴식과 다음 경기 기용에 사용합니다. 이전 기록과 우리 팀의 확정 편성은 바꾸지 않습니다.")
-                    .managementFont(.body).fixedSize(horizontal: false, vertical: true)
-                clubAIPolicy
+                Text("다른 9개 구단의 훈련·휴식·기용을 자동 운영합니다.")
+                    .managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
+                    .fixedSize(horizontal: false, vertical: true)
                 if world.training == nil {
-                    Text("현재 팀 계획의 훈련 운영도 함께 시작합니다. 이 버튼만으로 선수 수치나 날짜를 진행하지 않습니다.")
+                    Text("현재 팀 계획의 훈련 운영도 함께 시작합니다.")
                         .managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -236,6 +334,19 @@ import CryptoKit
                     .buttonStyle(ManagementButtonStyle()).disabled(!canEnableClubAI)
                     .accessibilityIdentifier("managerClubAIEnable").accessibilityValue(qa(clubAIValues))
             }
+            DisclosureGroup(isExpanded: $showingClubAIDetails) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("적용한 날부터 다른 9개 구단에 사용합니다. 이전 기록과 우리 팀의 확정 편성은 바꾸지 않습니다. 이 버튼만으로 선수 수치나 날짜를 진행하지 않습니다.")
+                        .managementFont(.helper).fixedSize(horizontal: false, vertical: true)
+                    clubAIPolicy
+                    Text("출전일의 휴식에는 미출전 추가 회복을 적용하지 않습니다. 기용은 경기 시작 때 저장하며 재열기로 다시 판단하지 않습니다.")
+                        .managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }.padding(.top, 8)
+            } label: {
+                detailLabel("운영 기준 자세히")
+                    .accessibilityIdentifier("managerClubAIDetailsToggle")
+            }
         }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(ManagerInfoPalette.panel)
     }
 
@@ -250,20 +361,18 @@ import CryptoKit
             let rows = day.players.filter { $0.aiReason != nil }
             let trained = rows.filter { $0.aiReason == .balanced }.count
             let resting = rows.filter { $0.aiReason == .recovery }.count
-            VStack(alignment: .leading, spacing: 6) {
-                Text("최근 정산 · " + day.date).managementFont(.label)
-                Text("다른 9개 구단 \(rows.count)명 · 균형 훈련 \(trained)명 · 피로 회복 \(resting)명")
-                    .managementFont(.body).fixedSize(horizontal: false, vertical: true)
-                Text("이미 반영된 기록입니다. 출전일의 휴식에는 미출전 추가 회복을 적용하지 않습니다.")
-                    .managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
-                    .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 8) {
+                Text("최근 정산 · " + day.date).managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
+                LazyVGrid(columns: summaryColumns, spacing: 8) {
+                    metric("균형 훈련", value: String(trained), unit: "명")
+                    metric("피로 회복", value: String(resting), unit: "명")
+                }
             }.accessibilityElement(children: .combine).accessibilityIdentifier("managerClubAILastDay")
                 .accessibilityValue(qa(["date": day.date, "players": String(rows.count), "trained": String(trained),
                                         "resting": String(resting), "revision": String(day.resultRevision)]))
         } else {
-            Text("아직 타 구단 훈련·휴식을 정산한 기록이 없습니다.").managementFont(.helper)
-                .foregroundStyle(ManagerInfoPalette.muted).fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("managerClubAINoDay")
+            Text("타 구단 정산 대기").managementFont(.helper)
+                .foregroundStyle(ManagerInfoPalette.muted).accessibilityIdentifier("managerClubAINoDay")
         }
     }
 
@@ -275,15 +384,17 @@ import CryptoKit
             let starter = team.players.first { $0.id == decision.starterID }
             VStack(alignment: .leading, spacing: 6) {
                 Text("최근 기용 · " + match.game.fixture.date).managementFont(.label)
-                ManagerInfoClubSummary(teamID: decision.teamID)
-                if let starter {
-                    Text("선발 #\(starter.number) " + starter.name).managementFont(.label)
+                HStack(spacing: 10) {
+                    if let club = ClubIdentity.resolve(teamID: decision.teamID) {
+                        Image(club.asset).resizable().interpolation(.none).scaledToFit()
+                            .frame(width: 32, height: 32).accessibilityHidden(true)
+                    }
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(ClubIdentity.resolve(teamID: decision.teamID)?.name ?? decision.teamID).managementFont(.label)
+                        if let starter { Text("선발 #\(starter.number) " + starter.name).managementFont(.helper) }
+                    }
                 }
-                Text(decision.starterReason.label)
-                    .managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
-                Text("저장된 9타순과 수비 편성입니다. 재열기로 다시 판단하지 않습니다.")
-                    .managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
-                    .fixedSize(horizontal: false, vertical: true)
+                Text(decision.starterReason.label).managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
             }.accessibilityIdentifier("managerClubAILatestLineup")
                 .accessibilityValue(qa(["fixtureID": match.game.fixture.id.uuidString, "teamID": decision.teamID,
                                         "scheduledStarterID": decision.scheduledStarterID.uuidString,
@@ -291,7 +402,7 @@ import CryptoKit
                                         "starterReason": decision.starterReason.rawValue,
                                         "decisionFingerprint": fingerprint(decision)]))
         } else {
-            Text("아직 타 구단 AI로 기용한 경기 기록이 없습니다.").managementFont(.helper)
+            Text("AI 기용 기록 대기").managementFont(.helper)
                 .foregroundStyle(ManagerInfoPalette.muted).fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("managerClubAINoLineup")
         }
@@ -316,23 +427,55 @@ import CryptoKit
     }
 
     private func playerRow(_ player: ManagerWorldPlayer) -> some View {
-        Button { editor = .player(player.id) } label: {
-            VStack(alignment: .leading, spacing: 8) {
-                ManagerInfoPlayerIdentity(player: player, gameDate: world.gameDate)
-                Text("계획 · " + assignment(player, plan: draft)).managementFont(.label)
-                    .foregroundStyle(ManagerInfoPalette.gold)
-                Text("현재 피로 \(player.fatigue) · 컨디션 \(100 - player.fatigue)").managementFont(.label)
-                if let result = world.training?.days.last?.players.first(where: { $0.playerID == player.id }) {
-                    Text("최근 정산 · 피로 \(result.beforeFatigue) → \(result.afterFatigue)")
-                        .managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
-                }
-            }.fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).padding(12).contentShape(Rectangle())
-        }.buttonStyle(.plain).background(ManagerInfoPalette.panel)
+        VStack(alignment: .leading, spacing: 0) {
+            Button { editor = .player(player.id) } label: {
+                VStack(alignment: .leading, spacing: 10) {
+                    ManagerInfoPlayerIdentity(player: player, gameDate: world.gameDate)
+                    HStack(spacing: 8) {
+                        Image(systemName: isResting(player) ? "bed.double.fill" : "scope")
+                            .accessibilityHidden(true)
+                        Text(assignment(player, plan: draft)).managementFont(.label)
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right").accessibilityHidden(true)
+                    }.foregroundStyle(ManagerInfoPalette.gold)
+                    fatigueMeter(player.fatigue)
+                }.fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).padding(12).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+                .accessibilityIdentifier("managerTrainingPlayer-" + player.id.uuidString)
+                .accessibilityValue(qa(playerValues(player))).id("managerTrainingPlayer-" + player.id.uuidString)
+                .accessibilityFocused($focused, equals: "managerTrainingPlayer-" + player.id.uuidString)
+            DisclosureGroup {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("컨디션 \(100 - player.fatigue) · 현재 피로 기준").managementFont(.helper)
+                        .foregroundStyle(ManagerInfoPalette.muted)
+                    abilitySummary(player)
+                    playerSettlement(player)
+                }.padding(.top, 8)
+            } label: {
+                detailLabel("능력·최근 변화·오늘 예상")
+                    .accessibilityIdentifier("managerTrainingPlayerDetails-" + player.id.uuidString)
+            }.padding(.horizontal, 12).padding(.bottom, 4)
+        }.background(ManagerInfoPalette.panel)
             .overlay(Rectangle().strokeBorder(ManagerInfoPalette.rule, lineWidth: 1))
-            .accessibilityIdentifier("managerTrainingPlayer-" + player.id.uuidString)
-            .accessibilityValue(qa(playerValues(player))).id("managerTrainingPlayer-" + player.id.uuidString)
-            .accessibilityFocused($focused, equals: "managerTrainingPlayer-" + player.id.uuidString)
+    }
+
+    private func abilitySummary(_ player: ManagerWorldPlayer) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(ManagerTrainingAbility.allowed(for: player.role), id: \.rawValue) { ability in
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(ability.label).managementFont(.helper)
+                        Spacer(minLength: 8)
+                        Text(ManagerInfoDisplay.number(ability.value(in: player.abilities)))
+                            .managementFont(.label).monospacedDigit().foregroundStyle(ManagerInfoPalette.gold)
+                    }
+                    ProgressView(value: ability.value(in: player.abilities), total: 100)
+                        .tint(ManagerInfoPalette.gold).accessibilityHidden(true)
+                }.accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("managerTrainingAbilityValue-" + ability.rawValue)
+            }
+        }
     }
 
     private func editorView(_ request: Editor) -> some View {
@@ -378,14 +521,7 @@ import CryptoKit
                 .accessibilityIdentifier("managerTrainingPlayerDetail").accessibilityValue(qa(playerValues(player)))
             playerPlanOptions(player)
             Text("현재 원능력").managementFont(.sectionTitle).foregroundStyle(ManagerInfoPalette.gold)
-            ForEach(ManagerTrainingAbility.allowed(for: player.role), id: \.rawValue) { ability in
-                HStack(alignment: .firstTextBaseline) {
-                    Text(ability.label).managementFont(.label)
-                    Spacer(minLength: 12)
-                    Text(ManagerInfoDisplay.number(ability.value(in: player.abilities))).managementFont(.metric)
-                }.accessibilityElement(children: .combine)
-                    .accessibilityIdentifier("managerTrainingAbilityValue-" + ability.rawValue)
-            }
+            abilitySummary(player)
             playerSettlement(player)
         }
     }
@@ -419,7 +555,7 @@ import CryptoKit
         }
         if let result = preview.first(where: { $0.playerID == player.id }) {
             VStack(alignment: .leading, spacing: 6) {
-                Text(world.gameDate + " · 미반영 예상").managementFont(.label).foregroundStyle(ManagerInfoPalette.gold)
+                Text(world.gameDate + " · 저장 계획 기준 미반영 예상").managementFont(.label).foregroundStyle(ManagerInfoPalette.gold)
                 resultText(result)
             }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(ManagerInfoPalette.panel)
                 .accessibilityIdentifier("managerTrainingPlayerPreview")
@@ -427,15 +563,34 @@ import CryptoKit
     }
 
     private func resultText(_ result: ManagerTrainingPlayerResult) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("피로 \(result.beforeFatigue) → \(result.afterFatigue)").managementFont(.label)
-            Text("경기 부담 +\(result.gameCost) · 훈련 +\(result.trainingCost) · 회복 −\(result.recovery)")
-                .managementFont(.helper).fixedSize(horizontal: false, vertical: true)
-            if result.changes.isEmpty { Text("능력 성장 없음").managementFont(.helper) }
-            ForEach(result.changes, id: \.ability.rawValue) { change in
-                Text(change.ability.label + " " + decimal(change.before) + " → " + decimal(change.after))
-                    .managementFont(.helper).fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("피로").managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
+                Text("\(result.beforeFatigue) → \(result.afterFatigue)").managementFont(.metric).monospacedDigit()
+                    .foregroundStyle(ManagerInfoPalette.gold)
             }
+            if result.changes.isEmpty {
+                Text("능력 성장 없음").managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
+            } else {
+                ForEach(result.changes, id: \.ability.rawValue) { change in
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(change.ability.label).managementFont(.label)
+                        Spacer(minLength: 8)
+                        Text("+" + decimal(change.after - change.before)).managementFont(.label).monospacedDigit()
+                            .foregroundStyle(ManagerInfoPalette.gold)
+                    }
+                }
+            }
+            DisclosureGroup {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("경기 부담 +\(result.gameCost) · 훈련 +\(result.trainingCost) · 회복 −\(result.recovery)")
+                        .managementFont(.helper).fixedSize(horizontal: false, vertical: true)
+                    ForEach(result.changes, id: \.ability.rawValue) { change in
+                        Text(change.ability.label + " " + decimal(change.before) + " → " + decimal(change.after))
+                            .managementFont(.helper).fixedSize(horizontal: false, vertical: true)
+                    }
+                }.padding(.top, 6)
+            } label: { detailLabel("변화 근거") }
         }
     }
 

@@ -75,10 +75,19 @@ final class ManagerClubAIFlowTests: XCTestCase {
     private func number(_ key: String, in value: [String: String]) -> Int { Int(value[key] ?? "") ?? -1 }
 
     @MainActor @discardableResult private func openHome(_ app: XCUIApplication, id: String? = nil) -> String {
-        tap(app.buttons["entryManagerMode"], in: app, content: false)
+        let mode = app.buttons["entryManagerMode"]
+        XCTAssertTrue(mode.waitForExistence(timeout: 10))
+        XCTAssertGreaterThanOrEqual(mode.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(mode.frame.height, 44)
+        tap(mode.staticTexts["감독 모드"], in: app, content: false)
         let row = id.map { app.buttons[$0] }
             ?? app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'managerCareer-'" )).firstMatch
-        XCTAssertTrue(row.waitForExistence(timeout: 10)); let identity = row.identifier
+        let found = row.waitForExistence(timeout: 10)
+        if !found {
+            evidence(app.debugDescription, "club-ai-entry-mode-transition-failure")
+            shot(app, "club-ai-entry-mode-transition-failure")
+        }
+        XCTAssertTrue(found); let identity = row.identifier
         tap(row, in: app); tap(app.buttons["managerContinue"], in: app)
         XCTAssertTrue(app.staticTexts["managerWorldSummary"].waitForExistence(timeout: 10)); return identity
     }
@@ -132,6 +141,16 @@ final class ManagerClubAIFlowTests: XCTestCase {
         let manager = openHome(app), original = openTraining(app)
         XCTAssertEqual(original["clubAIAdopted"], "false")
         XCTAssertEqual(number("clubAIDecisionCount", in: original), 0)
+        XCTAssertTrue(element("managerTrainingPlanOverview", in: app).exists)
+        let policy = element("managerClubAIDetailsToggle", in: app)
+        XCTAssertFalse(app.staticTexts["managerClubAIPolicy"].exists)
+        tap(policy, in: app)
+        XCTAssertTrue(app.staticTexts["managerClubAIPolicy"].exists)
+        XCTAssertEqual(state(app), original)
+        shot(app, "club-ai-visual-summary-with-policy-expanded")
+        tap(policy, in: app)
+        XCTAssertFalse(app.staticTexts["managerClubAIPolicy"].exists)
+        XCTAssertEqual(state(app), original)
         touchBounds(app.buttons["managerClubAIEnable"], in: app)
         shot(app, "club-ai-before-explicit-adoption")
         tap(app.buttons["managerClubAIEnable"], in: app)

@@ -162,6 +162,15 @@ enum ManagerSpectatorPlayback {
         event?.presentation != nil && event?.scored.isEmpty == false ? 1 : Double(selectedSpeed)
     }
 
+    /// Match the player's home-run stages using the spectator's stored scene clock.
+    static func homeRunStage(in game: ManagerMatchGame, event: ManagerMatchEvent, elapsed: Double) -> HomeRunPresentation.Stage? {
+        guard event.outcome == .homeRun, let scene = event.presentation,
+              elapsed.isFinite, elapsed >= 0 else { return nil }
+        let visual = homeRunVisual(in: game, event: event)
+        let time = min(1, elapsed / scene.stopAt) * visual.duration
+        return HomeRunPresentation.stage(visual, time: time, finished: elapsed >= scene.stopAt)
+    }
+
     struct ScoreboardAlertWindow: Equatable {
         let start: Double
         let lastHomeAt: Double

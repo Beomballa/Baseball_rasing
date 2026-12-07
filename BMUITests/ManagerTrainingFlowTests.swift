@@ -11,8 +11,13 @@ final class ManagerTrainingFlowTests: XCTestCase {
         app.launch(); return app
     }
 
+    @MainActor private func element(_ identifier: String, in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+    }
+
     @MainActor private func reveal(_ target: XCUIElement, in app: XCUIApplication) {
         XCTAssertTrue(target.waitForExistence(timeout: 10))
+        let targetID = target.identifier
         func visible(_ rect: CGRect, in area: CGRect) -> Bool {
             if rect.height <= area.height { return rect.minY >= area.minY && rect.maxY <= area.maxY }
             return rect.intersection(area).height >= 44 && area.contains(CGPoint(x: rect.midX, y: rect.midY))
@@ -20,25 +25,49 @@ final class ManagerTrainingFlowTests: XCTestCase {
         if target.isHittable && visible(target.frame, in: app.frame.insetBy(dx: 4, dy: 4)) { return }
         let candidates = app.scrollViews.allElementsBoundByIndex.filter {
             $0.frame.intersection(app.frame).height > 44
-                && $0.descendants(matching: .any).matching(identifier: target.identifier).firstMatch.exists
+                && $0.descendants(matching: .any).matching(identifier: targetID).firstMatch.exists
         }
-        guard let scroll = candidates.min(by: { $0.frame.intersection(app.frame).width * $0.frame.intersection(app.frame).height
+        guard let ancestor = candidates.min(by: { $0.frame.intersection(app.frame).width * $0.frame.intersection(app.frame).height
             < $1.frame.intersection(app.frame).width * $1.frame.intersection(app.frame).height }) else {
-            evidence(app.debugDescription, "training-no-ancestor-scroll"); XCTFail("훈련 조작의 실제 상위 스크롤 없음: " + target.identifier); return
+            evidence(app.debugDescription, "training-no-ancestor-scroll"); XCTFail("훈련 조작의 실제 상위 스크롤 없음: " + targetID); return
         }
+        let scrollID = ancestor.identifier
+        let scroll = scrollID.isEmpty
+            ? app.scrollViews.containing(.any, identifier: targetID).firstMatch
+            : app.scrollViews.matching(identifier: scrollID).firstMatch
         var unchanged = 0, trace: [String] = []
         for index in 0..<60 {
+            guard scroll.exists, target.exists else {
+                evidence("target=\(targetID) scroll=\(scrollID)\n\(trace.joined(separator: "\n"))\n\(app.debugDescription)", "training-scroll-disappeared")
+                XCTFail("훈련 스크롤 탐색 중 대상 또는 상위 화면이 닫혔습니다: " + targetID); return
+            }
             let viewport = scroll.frame.intersection(app.frame).insetBy(dx: 5, dy: 5), before = target.frame
             if target.isHittable && visible(before, in: viewport) { return }
-            let distance = max(-220, min(220, viewport.midY - before.midY))
+            let required: CGFloat
+            if before.height <= viewport.height && before.maxY > viewport.maxY {
+                required = viewport.maxY - before.maxY - 12
+            } else if before.height <= viewport.height && before.minY < viewport.minY {
+                required = viewport.minY - before.minY + 12
+            } else {
+                required = viewport.midY - before.midY
+            }
+            let maximum = min(CGFloat(180), viewport.height * 0.3)
+            var distance = max(-maximum, min(maximum, required))
+            let minimumPan = min(CGFloat(32), maximum)
+            if distance != 0 && abs(distance) < minimumPan { distance = distance < 0 ? -minimumPan : minimumPan }
             let origin = app.coordinate(withNormalizedOffset: .zero)
-            let start = origin.withOffset(CGVector(dx: viewport.midX - app.frame.minX, dy: viewport.midY - app.frame.minY))
-            start.press(forDuration: 0, thenDragTo: start.withOffset(CGVector(dx: 0, dy: distance)), withVelocity: .fast, thenHoldForDuration: 0)
-            trace.append("\(index) \(before) area=\(viewport) dy=\(distance) after=\(target.frame)")
+            // Both training scrolls have 16pt content padding; pan outside the option buttons and right indicator.
+            let start = origin.withOffset(CGVector(dx: viewport.minX + 3 - app.frame.minX, dy: viewport.midY - app.frame.minY))
+            start.press(forDuration: 0, thenDragTo: start.withOffset(CGVector(dx: 0, dy: distance)), withVelocity: .slow, thenHoldForDuration: 0.15)
+            guard scroll.exists, target.exists else {
+                evidence("target=\(targetID) scroll=\(scrollID) before=\(before) area=\(viewport) dy=\(distance)\n\(trace.joined(separator: "\n"))\n\(app.debugDescription)", "training-scroll-disappeared")
+                XCTFail("훈련 드래그 뒤 대상 또는 상위 화면이 닫혔습니다: " + targetID); return
+            }
+            trace.append("\(index) scroll=\(scrollID) \(before) area=\(viewport) required=\(required) dy=\(distance) after=\(target.frame)")
             unchanged = abs(target.frame.minY - before.minY) < 0.5 ? unchanged + 1 : 0
             if unchanged >= 3 { break }
         }
-        evidence("target=\(target.identifier) frame=\(target.frame)\n\(trace.joined(separator: "\n"))\n\(app.debugDescription)", "training-reveal-failure")
+        evidence("target=\(targetID) frame=\(target.frame)\n\(trace.joined(separator: "\n"))\n\(app.debugDescription)", "training-reveal-failure")
         shot(app, "training-reveal-failure")
         XCTAssertTrue(target.isHittable)
         XCTAssertTrue(visible(target.frame, in: scroll.frame.intersection(app.frame).insetBy(dx: 5, dy: 5)))
@@ -139,11 +168,43 @@ final class ManagerTrainingFlowTests: XCTestCase {
         evidence(text, name)
     }
 
+    @MainActor private func visualDetailsReadOnly(_ app: XCUIApplication) {
+        let before = state(app)
+        XCTAssertTrue(element("managerTrainingPlanOverview", in: app).exists)
+        let rules = element("managerTrainingRulesToggle", in: app)
+        let ai = element("managerClubAIDetailsToggle", in: app)
+        XCTAssertFalse(app.staticTexts["managerClubAIPolicy"].exists)
+        shot(app, "training-compact-plan-and-fatigue-summary")
+        tap(rules, in: app)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "하루 성장 총량")).firstMatch.exists)
+        XCTAssertEqual(state(app), before)
+        shot(app, "training-rules-expanded-readonly")
+        tap(rules, in: app)
+        tap(ai, in: app)
+        XCTAssertTrue(app.staticTexts["managerClubAIPolicy"].exists)
+        XCTAssertEqual(state(app), before)
+        tap(ai, in: app)
+        XCTAssertFalse(app.staticTexts["managerClubAIPolicy"].exists)
+        let first = values(rows(app).firstMatch), id = first["playerID"] ?? ""
+        XCTAssertNotNil(UUID(uuidString: id))
+        let details = element("managerTrainingPlayerDetails-" + id, in: app)
+        tap(details, in: app)
+        XCTAssertTrue(app.staticTexts["컨디션 \(100 - number("fatigue", in: first)) · 현재 피로 기준"].exists)
+        XCTAssertEqual(values(row(id, in: app)), first)
+        XCTAssertEqual(state(app), before)
+        shot(app, "training-player-visual-details-expanded-readonly")
+        tap(details, in: app)
+        XCTAssertEqual(state(app), before)
+        attach(["before": before, "after": state(app), "player": first], "training-disclosure-projections-do-not-save")
+    }
+
     @MainActor func testExplicitPlanSixClosingDatesActualPlayersAndReadOnlyReopen() {
+        executionTimeAllowance = 600
         let session = UUID(), app = launch("training-ready", session: session)
         defer { app.terminate() }
         let manager = openHome(app), original = openTraining(app)
         XCTAssertEqual(original["adopted"], "false"); XCTAssertEqual(number("dayCount", in: original), 0)
+        visualDetailsReadOnly(app)
         let batter = actualParticipant("batter", in: app), pitcher = actualParticipant("pitcher", in: app)
         let batterID = batter["playerID"] ?? "", pitcherID = pitcher["playerID"] ?? ""
         chooseTeam("skills", in: app)
@@ -189,8 +250,14 @@ final class ManagerTrainingFlowTests: XCTestCase {
         let finalPitcher = values(row(pitcherID, in: app)); samePlayer(pitcher, finalPitcher)
         XCTAssertEqual(number("fatigue", in: finalPitcher), 0)
         for ability in ["velocity", "control", "stuff", "stamina"] { XCTAssertEqual(finalPitcher["ability-" + ability], pitcher["ability-" + ability]) }
-        XCTAssertTrue(app.staticTexts["managerTrainingLastDay"].exists)
+        let lastDay = values(app.staticTexts["managerTrainingLastDay"])
+        XCTAssertEqual(lastDay["players"], "260")
+        XCTAssertEqual(number("revision", in: lastDay), number("revision", in: after))
+        tap(element("managerTrainingSettlementToggle", in: app), in: app)
+        XCTAssertEqual(state(app), after)
         shot(app, "training-six-dates-settled-pitcher-rest")
+        tap(element("managerTrainingSettlementToggle", in: app), in: app)
+        XCTAssertEqual(state(app), after)
         attach(["session": session.uuidString, "after": after, "batter": finalBatter, "pitcher": finalPitcher], "training-six-dates-source-results")
         closeTraining(app)
         tap(app.buttons["managerWorld-season"], in: app)
@@ -260,6 +327,9 @@ final class ManagerTrainingFlowTests: XCTestCase {
         let close = app.buttons["managerTrainingClose"]
         XCTAssertGreaterThanOrEqual(close.frame.height, 43.5); XCTAssertGreaterThanOrEqual(close.frame.width, 43.5)
         XCTAssertGreaterThanOrEqual(close.frame.minX, app.frame.minX - 0.5); XCTAssertLessThanOrEqual(close.frame.maxX, app.frame.maxX + 0.5)
+        XCTAssertTrue(element("managerTrainingPlanOverview", in: app).exists)
+        XCTAssertTrue(element("managerTrainingRulesToggle", in: app).exists)
+        XCTAssertFalse(app.staticTexts["managerClubAIPolicy"].exists)
         shot(app, "training-largest-plan-heading")
         chooseTeam("conditioning", in: app)
         changeRole("pitcher", in: app)

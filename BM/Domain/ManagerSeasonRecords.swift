@@ -41,6 +41,68 @@ struct ManagerSeasonSnapshot: Equatable {
     let missingPastFixtureCount: Int
     /// Scheduled future/today games are pending; only absent past results are missing coverage.
     var hasIncompleteCoverage: Bool { missingPastFixtureCount > 0 }
+    var leaders: [ManagerSeasonLeader] { ManagerSeasonLeaderRules.leaders(in: self) }
+}
+
+enum ManagerSeasonLeaderKind: String, CaseIterable, Hashable {
+    case average, rbi
+
+    func title(final: Bool) -> String {
+        switch self {
+        case .average: final ? "타격왕" : "타율 선두"
+        case .rbi: final ? "타점왕" : "타점 선두"
+        }
+    }
+}
+
+struct ManagerSeasonLeader: Equatable, Identifiable {
+    let kind: ManagerSeasonLeaderKind
+    let record: ManagerSeasonBatterRecord
+    let value: Double
+    let tied: Bool
+    let isFinal: Bool
+    var id: String { kind.rawValue + "/" + record.player.id.uuidString }
+    var number: String { String(format: kind == .average ? "%.3f" : "%.0f", value) }
+}
+
+/// The existing player-mode qualification applied to manager UUID records, without awards or writes.
+enum ManagerSeasonLeaderRules {
+    static func requiredPlateAppearances(teamGames: Int) -> Int {
+        max(15, Int(ceil(Double(teamGames) * 3.1)))
+    }
+
+    static func pendingReason(in snapshot: ManagerSeasonSnapshot) -> String? {
+        if snapshot.missingPastFixtureCount > 0 { return "과거 미수집 \(snapshot.missingPastFixtureCount)경기 · 선두 집계 보류" }
+        let represented = snapshot.standings.filter { $0.games > 0 }.count
+        guard snapshot.standings.count == 10, Set(snapshot.standings.map(\.teamID)).count == 10,
+              represented == 10 else { return "경기 기록 \(represented)/10구단 · 전 구단의 완료 기록을 기다립니다." }
+        return nil
+    }
+
+    static func leaders(in snapshot: ManagerSeasonSnapshot) -> [ManagerSeasonLeader] {
+        guard pendingReason(in: snapshot) == nil else { return [] }
+        let games = Dictionary(uniqueKeysWithValues: snapshot.standings.map { ($0.teamID, $0.games) })
+        let final = snapshot.completedMatchCount == 150 && snapshot.totalFixtureCount == 150
+            && snapshot.standings.allSatisfy { $0.games == 30 }
+        return ManagerSeasonLeaderKind.allCases.flatMap { kind -> [ManagerSeasonLeader] in
+            let eligible = snapshot.batters.compactMap { row -> (ManagerSeasonBatterRecord, Double)? in
+                guard let teamGames = games[row.player.teamID] else { return nil }
+                switch kind {
+                case .average:
+                    guard row.counts.plateAppearances >= requiredPlateAppearances(teamGames: teamGames),
+                          let average = row.counts.average, average > 0 else { return nil }
+                    return (row, average)
+                case .rbi:
+                    return row.counts.rbi > 0 ? (row, Double(row.counts.rbi)) : nil
+                }
+            }
+            guard let best = eligible.map(\.1).max() else { return [] }
+            let winners = eligible.filter { abs($0.1 - best) < 0.000000001 }
+                .sorted { $0.0.player.id.uuidString < $1.0.player.id.uuidString }
+            return winners.map { ManagerSeasonLeader(kind: kind, record: $0.0, value: $0.1,
+                                                     tied: winners.count > 1, isFinal: final) }
+        }
+    }
 }
 
 /// Read-only projection of collected games. It never opens a store, advances RNG, or backfills history.

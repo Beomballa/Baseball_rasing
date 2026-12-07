@@ -315,6 +315,30 @@ import XCTest
         XCTAssertEqual(game, original)
     }
 
+    func testManagerHomeRunEventStartsAtThePlayerStageAndUsesOnlyTheSavedClock() throws {
+        let game = try finishedGame(), original = game
+        let event = try XCTUnwrap(game.events.first { $0.outcome == .homeRun && $0.presentation != nil })
+        let scene = try XCTUnwrap(event.presentation)
+        let visual = ManagerSpectatorPlayback.homeRunVisual(in: game, event: event)
+        let fence = visual.flight / visual.duration * scene.stopAt
+        XCTAssertEqual(ManagerSpectatorPlayback.homeRunStage(in: game, event: event, elapsed: 0), .flight)
+        XCTAssertEqual(ManagerSpectatorPlayback.homeRunStage(in: game, event: event, elapsed: fence - 0.0001), .flight)
+        XCTAssertEqual(ManagerSpectatorPlayback.homeRunStage(in: game, event: event, elapsed: fence + 0.0001), .fence)
+        XCTAssertEqual(ManagerSpectatorPlayback.homeRunStage(in: game, event: event, elapsed: scene.stopAt), .confirmed)
+        XCTAssertEqual(ManagerSpectatorPlayback.homeRunStage(in: game, event: event, elapsed: scene.stopAt + 1), .confirmed)
+        XCTAssertNil(ManagerSpectatorPlayback.homeRunStage(in: game, event: event, elapsed: .nan))
+        XCTAssertNil(ManagerSpectatorPlayback.homeRunStage(in: game, event: event, elapsed: -1))
+        XCTAssertEqual(game, original)
+    }
+
+    func testNonHomeRunAndLegacyScenesNeverInventAHomeRunEvent() throws {
+        let game = try finishedGame()
+        let field = try XCTUnwrap(game.events.first { $0.outcome != .homeRun })
+        XCTAssertNil(ManagerSpectatorPlayback.homeRunStage(in: game, event: field, elapsed: 10))
+        var legacy = try XCTUnwrap(game.events.first { $0.outcome == .homeRun }); legacy.presentation = nil
+        XCTAssertNil(ManagerSpectatorPlayback.homeRunStage(in: game, event: legacy, elapsed: 10))
+    }
+
     private func sequence(_ pitches: [ManagerMatchPitch], outcome: ManagerMatchOutcome) throws
         -> (game: ManagerMatchGame, event: ManagerMatchEvent) {
         var game = try preparedGame()

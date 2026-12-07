@@ -53,7 +53,8 @@ import SwiftUI
                     ownPosition: ownFielding ? "P" : nil, ownTeamFielding: ownFielding,
                     stadium: stadium, scoreText: "IN PLAY", previewTime: min(max(0, elapsed), scene.stopAt),
                     canvasWidth: max(1, width), layout: fieldLayout, showsHitReceipt: false,
-                    showsPhase: false, contentPadding: 0, canvasIdentifier: "managerSpectatorCanvas", canvasOverlay: stadiumOverlay,
+                    showsPhase: false, contentPadding: 0, canvasIdentifier: "managerSpectatorCanvas",
+                    canvasOverlay: preparingPitch ? nil : stadiumOverlay,
                     officialRecordLabel: elapsed >= scene.stopAt ? event.outcome.label : "인플레이", complete: {}
                 )
                 .id("manager-field-\(game.fixture.id)-\(event.number)")
@@ -295,7 +296,53 @@ import SwiftUI
             .frame(height: max(1, width) / fieldLayout.aspectRatio)
             .accessibilityLabel(time < visual.flight ? "인플레이 · 타구 비행" : "홈런 · 저장된 득점 주자 베이스 일주")
             .accessibilityIdentifier("managerSpectatorCanvas")
+            .overlay {
+                if let stage = ManagerSpectatorPlayback.homeRunStage(in: game, event: event, elapsed: elapsed), stage != .flight {
+                    homeRunEvent(event, stage: stage)
+                }
+            }
             .overlay { stadiumOverlay }
+    }
+
+    private func homeRunEvent(_ event: ManagerMatchEvent, stage: HomeRunPresentation.Stage) -> some View {
+        GeometryReader { geometry in
+            let frame = HomeRunPresentation.resultFrame(size: geometry.size)
+            let scored = ManagerSpectatorPlayback.visibleRuns(in: game, event: event, elapsed: elapsed)
+            VStack(spacing: 4) {
+                Text("HOME RUN").font(.system(size: max(18, min(30, width * 0.075)), weight: .black, design: .monospaced))
+                    .foregroundStyle(GameTheme.gold)
+                HStack(spacing: 6) {
+                    if let club = ClubIdentity.resolve(teamID: batting.teamID) {
+                        Image(club.asset).resizable().interpolation(.none).scaledToFit()
+                            .frame(width: 20, height: 20).accessibilityHidden(true)
+                    }
+                    Text(batting.player(event.batterID).map { "#\($0.number) \($0.name)" } ?? "타자")
+                        .font(.caption.bold()).foregroundStyle(GameTheme.paper)
+                }
+                Text(scored > 0 ? "홈인 \(scored)점 · " + stage.title : stage.title)
+                    .font(.caption2.bold()).foregroundStyle(GameTheme.paper)
+            }.padding(8).frame(width: min(max(1, width - 24), max(240, frame.width)))
+                .background(GameTheme.navy, in: ManagementStepFrame())
+                .overlay { ManagementStepFrame().strokeBorder(GameTheme.gold, lineWidth: 2) }
+                .position(x: frame.midX, y: frame.midY)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("managerHomeRunEvent")
+                .accessibilityValue(homeRunMetadata(event, stage: stage, scored: scored))
+        }.allowsHitTesting(false)
+    }
+
+    private func homeRunMetadata(_ event: ManagerMatchEvent, stage: HomeRunPresentation.Stage, scored: Int) -> String {
+        #if DEBUG
+        if Bundle.main.bundleIdentifier == "dev.bm.career.performanceqa", ProcessInfo.processInfo.arguments.contains("-app-entry-verification") {
+            let values = ["fixtureID": game.fixture.id.uuidString, "event": String(event.number),
+                          "batterID": event.batterID.uuidString, "teamID": batting.teamID,
+                          "stage": String(stage.rawValue), "visibleRuns": String(scored), "elapsed": String(elapsed)]
+            if let data = try? JSONSerialization.data(withJSONObject: values, options: [.sortedKeys]) {
+                return String(data: data, encoding: .utf8) ?? ""
+            }
+        }
+        #endif
+        return ""
     }
 
     private func drawActor(_ context: GraphicsContext, point: FieldPoint, motion: FieldSpriteMotion, size: CGSize,
