@@ -25,7 +25,7 @@ import XCTest
         XCTAssertEqual(first.balls, 0); XCTAssertEqual(first.strikes, 0)
     }
 
-    private func finishedGame() throws -> ManagerMatchGame {
+    private func preparedGame() throws -> ManagerMatchGame {
         let career = ManagerCareer(id: UUID(uuidString: "A3610000-0000-4000-8000-000000000001")!, name: "표시 검증",
             teamID: "pro-stars", leagueID: "domestic-first", startDate: "2026-04-01", gameDate: "2026-04-01")
         let world = try ManagerWorldGeneration.make(for: career), fixture = try XCTUnwrap(world.nextFixture)
@@ -33,10 +33,94 @@ import XCTest
             let players = world.roster(id), lineup = ManagerLineupRules.suggest(roster: players)
             return ManagerMatchTeam(teamID: id, players: players, lineup: lineup, starterID: try XCTUnwrap(lineup.rotation.first))
         }
-        var game = try ManagerMatchEngine.make(fixture: fixture, home: team(fixture.homeID), away: team(fixture.awayID),
+        return try ManagerMatchEngine.make(fixture: fixture, home: team(fixture.homeID), away: team(fixture.awayID),
             rules: ManagerMatchRules(maximumInnings: 9), seed: 17)
+    }
+
+    private func finishedGame() throws -> ManagerMatchGame {
+        var game = try preparedGame()
         while !game.complete { try ManagerMatchEngine.advancePlateAppearance(&game, capturePresentation: true) }
         return game
+    }
+
+    /// Legal controlled outcomes exercise the same checked terminal transition as generated PAs.
+    private func recordTerminalPitch(_ outcome: ManagerMatchOutcome, in game: inout ManagerMatchGame,
+                                     pitches supplied: [ManagerMatchPitch]? = nil) throws {
+        let batter = game.battingTeam.lineup.battingOrder[game.nextOrder]
+        let strikeout = outcome == .strikeout
+        let walk = ManagerMatchGame.walk(game.bases, batter: batter)
+        let pitches: [ManagerMatchPitch] = supplied ?? (outcome == .walk ? [.ball, .ball, .ball, .ball]
+            : strikeout ? [.calledStrike, .calledStrike, .swingingStrike] : [.inPlay])
+        let scored: [UUID] = outcome == .walk ? walk.scored : strikeout ? [] : game.bases.reversed().compactMap { $0 } + [batter]
+        var event = ManagerMatchEvent(number: game.events.count, half: game.half, batterID: batter,
+            pitcherID: game.currentPitcherID(for: game.defendingTeam), pitches: pitches, outcome: outcome,
+            outsBefore: game.outs, outsAdded: strikeout ? 1 : 0, basesBefore: game.bases,
+            basesAfter: outcome == .walk ? walk.bases : strikeout && game.outs < 2 ? game.bases : [nil, nil, nil],
+            scored: scored, retired: strikeout ? [batter] : [], rbi: scored.count, fielderID: nil,
+            rngBefore: game.rngState,
+            rngAfter: ManagerMatchEvent.expectedRNGAfter(before: game.rngState, pitches: pitches, outcome: outcome),
+            presentation: ManagerMatchScene(play: nil, stopAt: ManagerMatchScene.terminalDuration(for: outcome)))
+        if strikeout && game.outs == 2 { event.thirdOut = .strikeout }
+        try game.record(event)
+    }
+
+    private func retireUntil(_ half: Int, in game: inout ManagerMatchGame) throws {
+        while game.half < half && !game.complete { try recordTerminalPitch(.strikeout, in: &game) }
+    }
+
+    private func assertCompletedDisplayStaysFinal(_ game: ManagerMatchGame,
+                                                 file: StaticString = #filePath, line: UInt = #line) throws {
+        try game.validate()
+        XCTAssertTrue(game.complete, file: file, line: line)
+        let original = game, last = try XCTUnwrap(game.events.last, file: file, line: line)
+        let elapsed = ManagerSpectatorPlayback.initialElapsed(in: game)
+        XCTAssertGreaterThanOrEqual(elapsed, ManagerSpectatorPlayback.duration(of: last), file: file, line: line)
+        for time in [elapsed, elapsed + 1, elapsed + 10] {
+            let shown = ManagerSpectatorPlayback.displayedGame(game, eventNumber: last.number, finished: true, elapsed: time)
+            XCTAssertEqual(shown, original, file: file, line: line)
+            XCTAssertTrue(shown.complete, file: file, line: line)
+        }
+        let explicitReview = ManagerSpectatorPlayback.displayedGame(game, eventNumber: last.number, finished: false)
+        XCTAssertFalse(explicitReview.complete, file: file, line: line)
+        XCTAssertEqual(explicitReview.outs, last.outsBefore, file: file, line: line)
+        var loaded = try JSONDecoder().decode(ManagerMatchGame.self, from: JSONEncoder().encode(game))
+        try ManagerMatchEngine.advancePlateAppearance(&loaded)
+        XCTAssertEqual(loaded, original, file: file, line: line)
+        XCTAssertEqual(game, original, file: file, line: line)
+    }
+
+    func testCompletedNinthLastOutReopensAtTheFinalResultWithoutRepeatingThePlateAppearance() throws {
+        var game = try preparedGame()
+        try retireUntil(18, in: &game)
+        XCTAssertEqual(game.half, 18)
+        XCTAssertEqual(game.events.last?.half, 17)
+        XCTAssertEqual(game.events.last?.outsBefore, 2)
+        XCTAssertEqual(game.events.last?.outsAdded, 1)
+        try assertCompletedDisplayStaysFinal(game)
+    }
+
+    func testHomeLeadAfterNinthTopKeepsTheUnplayedBottomAndFinalScoreOnReopen() throws {
+        var game = try preparedGame()
+        try retireUntil(1, in: &game)
+        try recordTerminalPitch(.homeRun, in: &game)
+        try retireUntil(17, in: &game)
+        XCTAssertEqual(game.half, 17)
+        XCTAssertEqual(game.homeScore, 1); XCTAssertEqual(game.awayScore, 0)
+        XCTAssertNil(game.inningRuns[17])
+        try assertCompletedDisplayStaysFinal(game)
+    }
+
+    func testWalkOffReopensAfterTheFinalHomeTouchHoldWhileLiveScenesStillStartAtZero() throws {
+        var game = try preparedGame()
+        try recordTerminalPitch(.strikeout, in: &game)
+        XCTAssertEqual(ManagerSpectatorPlayback.initialElapsed(in: game), 0)
+        try retireUntil(17, in: &game)
+        try recordTerminalPitch(.homeRun, in: &game)
+        XCTAssertEqual(game.half, 17)
+        let last = try XCTUnwrap(game.events.last)
+        let alert = try XCTUnwrap(ManagerSpectatorPlayback.scoreboardAlert(in: game, event: last))
+        XCTAssertGreaterThanOrEqual(ManagerSpectatorPlayback.initialElapsed(in: game), alert.end)
+        try assertCompletedDisplayStaysFinal(game)
     }
 
     func testBeforeAndAfterEachPlayHideFutureScoresOutsRunnersAndResult() throws {
@@ -226,6 +310,161 @@ import XCTest
                 for time in [alert.end, alert.start, alert.lastHomeAt, alert.start - 0.001, alert.end] {
                     XCTAssertEqual(alert.contains(elapsed: time), time >= alert.start && time < alert.end)
                 }
+            }
+        }
+        XCTAssertEqual(game, original)
+    }
+
+    private func sequence(_ pitches: [ManagerMatchPitch], outcome: ManagerMatchOutcome) throws
+        -> (game: ManagerMatchGame, event: ManagerMatchEvent) {
+        var game = try preparedGame()
+        try recordTerminalPitch(outcome, in: &game, pitches: pitches)
+        try game.validate()
+        return (game, try XCTUnwrap(game.events.last))
+    }
+
+    func testPitchSequenceStartsAtFirstBallAndAdvancesCountsOnlyAtRecordedArrivals() throws {
+        let pitches: [ManagerMatchPitch] = [.ball, .calledStrike, .foul, .foul, .ball, .inPlay]
+        let sample = try sequence(pitches, outcome: .homeRun), original = sample.game
+        let before = [(0, 0), (1, 0), (1, 1), (1, 2), (1, 2), (2, 2)]
+        let after = [(1, 0), (1, 1), (1, 2), (1, 2), (2, 2)]
+        for index in pitches.indices {
+            let start = Double(index) * 1.6
+            let ready = try XCTUnwrap(ManagerSpectatorPlayback.pitchFrame(of: sample.event, elapsed: start + 0.001))
+            XCTAssertEqual(ready.index, index); XCTAssertEqual(ready.number, index + 1)
+            XCTAssertEqual(ready.phase, .ready)
+            XCTAssertEqual(ready.balls, before[index].0); XCTAssertEqual(ready.strikes, before[index].1)
+            XCTAssertFalse(ready.caption.contains("홈런"))
+            let flight = try XCTUnwrap(ManagerSpectatorPlayback.pitchFrame(of: sample.event, elapsed: start + 0.6))
+            XCTAssertEqual(flight.phase, .flight)
+            XCTAssertEqual(flight.balls, ready.balls); XCTAssertEqual(flight.strikes, ready.strikes)
+            XCTAssertGreaterThan(flight.localProgress, 0); XCTAssertLessThan(flight.localProgress, 1)
+            if index < pitches.count - 1 {
+                let called = try XCTUnwrap(ManagerSpectatorPlayback.pitchFrame(of: sample.event, elapsed: start + 0.901))
+                XCTAssertEqual(called.phase, .call)
+                XCTAssertEqual(called.balls, after[index].0); XCTAssertEqual(called.strikes, after[index].1)
+            }
+        }
+        XCTAssertEqual(ManagerSpectatorPlayback.pitchSequenceOffset(of: sample.event), 8.9, accuracy: 0.000001)
+        XCTAssertEqual(ManagerSpectatorPlayback.totalDuration(of: sample.event), 14.9, accuracy: 0.000001)
+        XCTAssertEqual(sample.game, original)
+    }
+
+    func testRepeatedTwoStrikeFoulsKeepTwoStrikesThroughEveryDistinctPitch() throws {
+        let pitches = [ManagerMatchPitch.calledStrike, .calledStrike] + Array(repeating: .foul, count: 9) + [.swingingStrike]
+        let sample = try sequence(pitches, outcome: .strikeout)
+        for index in 2..<pitches.count - 1 {
+            let frame = try XCTUnwrap(ManagerSpectatorPlayback.pitchFrame(of: sample.event, elapsed: Double(index) * 1.6 + 0.901))
+            XCTAssertEqual(frame.number, index + 1); XCTAssertEqual(frame.phase, .call)
+            XCTAssertEqual(frame.balls, 0); XCTAssertEqual(frame.strikes, 2); XCTAssertEqual(frame.caption, "파울")
+        }
+        let cues = ManagerSpectatorPlayback.cues(in: sample.game, event: sample.event)
+        XCTAssertEqual(cues.filter { $0.kind == .contact }.count, 9)
+        XCTAssertEqual(cues.filter { $0.kind == .call(.strike) }.count, 2)
+        XCTAssertEqual(cues.filter { $0.kind == .call(.strikeout) }.count, 1)
+    }
+
+    func testWalkAndStrikeoutHaveOneDecidingCallWithoutFourBallsOrThreeStrikes() throws {
+        let samples = [try sequence([.ball, .ball, .ball, .ball], outcome: .walk),
+                       try sequence([.ball, .calledStrike, .ball, .calledStrike, .swingingStrike], outcome: .strikeout)]
+        for sample in samples {
+            let offset = ManagerSpectatorPlayback.pitchSequenceOffset(of: sample.event)
+            let before = try XCTUnwrap(ManagerSpectatorPlayback.pitchFrame(of: sample.event, elapsed: offset - 0.001))
+            XCTAssertEqual(before.phase, .flight)
+            XCTAssertEqual(before.balls, sample.event.outcome == .walk ? 3 : 2)
+            XCTAssertEqual(before.strikes, sample.event.outcome == .walk ? 0 : 2)
+            for time in [offset, offset + 0.5, ManagerSpectatorPlayback.totalDuration(of: sample.event) - 0.001] {
+                let called = try XCTUnwrap(ManagerSpectatorPlayback.pitchFrame(of: sample.event, elapsed: time))
+                XCTAssertEqual(called.phase, .call); XCTAssertEqual(called.balls, 0); XCTAssertEqual(called.strikes, 0)
+                XCTAssertEqual(called.caption, sample.event.outcome.label)
+            }
+            let cues = ManagerSpectatorPlayback.cues(in: sample.game, event: sample.event)
+            let call: UmpireCall = sample.event.outcome == .walk ? .walk : .strikeout
+            XCTAssertEqual(cues.filter { $0.kind == .call(call) }.count, 1)
+            let lastPrefix = "\(sample.event.number):\(sample.event.pitches.count - 1):"
+            XCTAssertEqual(cues.filter { $0.id.hasPrefix(lastPrefix) && $0.kind == .call(call) }.count, 1)
+            XCTAssertFalse(cues.contains { $0.id.hasPrefix(lastPrefix) && ($0.kind == .call(.ball) || $0.kind == .call(.strike)) })
+        }
+    }
+
+    func testFirstPitchInPlayStartsFieldAtContactWithoutSkippingTheDelivery() throws {
+        let sample = try sequence([.inPlay], outcome: .homeRun)
+        XCTAssertEqual(ManagerSpectatorPlayback.pitchSequenceOffset(of: sample.event), 0.9, accuracy: 0.000001)
+        XCTAssertEqual(ManagerSpectatorPlayback.pitchFrame(of: sample.event, elapsed: 0)?.phase, .ready)
+        XCTAssertEqual(ManagerSpectatorPlayback.pitchFrame(of: sample.event, elapsed: 0.5)?.phase, .flight)
+        let contact = try XCTUnwrap(ManagerSpectatorPlayback.pitchFrame(of: sample.event, elapsed: 0.9))
+        XCTAssertEqual(contact.phase, .field); XCTAssertEqual(contact.localProgress, 0, accuracy: 0.000001)
+        XCTAssertEqual(contact.caption, "인플레이"); XCTAssertEqual(contact.number, 1)
+        let finished = try XCTUnwrap(ManagerSpectatorPlayback.pitchFrame(of: sample.event,
+            elapsed: ManagerSpectatorPlayback.totalDuration(of: sample.event)))
+        XCTAssertEqual(finished.phase, .finished); XCTAssertEqual(finished.caption, "홈런")
+    }
+
+    func testPitchTimelineRejectsInvalidTimesAndKeepsLegacyEventsOnTheirRecordDisplay() throws {
+        let sample = try sequence([.calledStrike, .calledStrike, .swingingStrike], outcome: .strikeout)
+        for time in [-1.0, .nan, .infinity, -.infinity] {
+            XCTAssertNil(ManagerSpectatorPlayback.pitchFrame(of: sample.event, elapsed: time))
+        }
+        var legacy = sample.event; legacy.presentation = nil
+        XCTAssertNil(ManagerSpectatorPlayback.pitchFrame(of: legacy, elapsed: 1))
+        XCTAssertEqual(ManagerSpectatorPlayback.pitchSequenceOffset(of: legacy), 0)
+        XCTAssertEqual(ManagerSpectatorPlayback.totalDuration(of: legacy), 2)
+        XCTAssertTrue(ManagerSpectatorPlayback.cues(in: sample.game, event: legacy).isEmpty)
+        XCTAssertNil(ManagerSpectatorPlayback.pitchFrame(of: nil, elapsed: 0))
+        XCTAssertEqual(ManagerSpectatorPlayback.totalDuration(of: nil), 0)
+    }
+
+    func testAudioCueCrossingsPreserveOrderAndExcludeConsumedOrSkippedSounds() throws {
+        let sample = try sequence([.ball, .ball, .ball, .ball], outcome: .walk)
+        let cues = ManagerSpectatorPlayback.cues(in: sample.game, event: sample.event)
+        XCTAssertEqual(cues.count, 8); XCTAssertEqual(Set(cues.map(\.id)).count, cues.count)
+        XCTAssertEqual(cues.map(\.at), cues.map(\.at).sorted())
+        var consumed = Set<String>(), heard: [ManagerSpectatorPlayback.PitchCue] = []
+        var previous = 0.0
+        for current in [1.0, 1.5, 3.0, 4.0, 7.0] {
+            let next = ManagerSpectatorPlayback.cuesCrossed(cues, previous: previous, current: current, excluding: consumed)
+            consumed.formUnion(next.map(\.id)); heard += next; previous = current
+        }
+        XCTAssertEqual(heard, cues)
+        XCTAssertTrue(ManagerSpectatorPlayback.cuesCrossed(cues, previous: 0, current: 7, excluding: consumed).isEmpty)
+        let skipped = Set(cues.filter { $0.at <= 5 }.map(\.id))
+        let afterSkip = ManagerSpectatorPlayback.cuesCrossed(cues, previous: 0, current: 7, excluding: skipped)
+        XCTAssertTrue(afterSkip.allSatisfy { $0.at > 5 })
+        for (before, after) in [(2.0, 1.0), (1.0, 1.0), (-1.0, 7.0), (0.0, Double.nan), (Double.infinity, 7.0)] {
+            XCTAssertTrue(ManagerSpectatorPlayback.cuesCrossed(cues, previous: before, current: after).isEmpty)
+        }
+    }
+
+    func testFieldOutAndHomeRunCuesUseTheirExistingSceneClockAfterThePitchSequence() throws {
+        let game = try finishedGame(), original = game
+        let out = try XCTUnwrap(game.events.first { $0.presentation?.play != nil && $0.outsAdded > 0 })
+        let outCues = ManagerSpectatorPlayback.cues(in: game, event: out).filter { $0.kind == .call(.out) }
+        XCTAssertEqual(outCues.count, 1)
+        XCTAssertEqual(try XCTUnwrap(outCues.first).at,
+            ManagerSpectatorPlayback.pitchSequenceOffset(of: out) + ManagerSpectatorPlayback.duration(of: out), accuracy: 0.000001)
+        let homeRun = try XCTUnwrap(game.events.first { $0.outcome == .homeRun })
+        let crowd = try XCTUnwrap(ManagerSpectatorPlayback.cues(in: game, event: homeRun).first { $0.kind == .crowd })
+        let visual = ManagerSpectatorPlayback.homeRunVisual(in: game, event: homeRun)
+        let scene = try XCTUnwrap(homeRun.presentation)
+        XCTAssertEqual(crowd.at, ManagerSpectatorPlayback.pitchSequenceOffset(of: homeRun)
+            + visual.flight / visual.duration * scene.stopAt, accuracy: 0.000001)
+        XCTAssertEqual(game, original)
+    }
+
+    func testCompletedFixturesInitializeAfterPitchSequenceAndHomeTouchHoldWithoutChangingSavedLedger() throws {
+        let game = try finishedGame(), original = game
+        let last = try XCTUnwrap(game.events.last)
+        let offset = ManagerSpectatorPlayback.pitchSequenceOffset(of: last)
+        let expected = max(ManagerSpectatorPlayback.totalDuration(of: last),
+            ManagerSpectatorPlayback.scoreboardAlert(in: game, event: last).map { offset + $0.end } ?? 0)
+        XCTAssertEqual(ManagerSpectatorPlayback.initialElapsed(in: game), expected, accuracy: 0.000001)
+        let shown = ManagerSpectatorPlayback.displayedGame(game, eventNumber: last.number, finished: true,
+            elapsed: ManagerSpectatorPlayback.duration(of: last))
+        XCTAssertEqual(shown, original)
+        for event in game.events {
+            for time in [0.0, ManagerSpectatorPlayback.pitchSequenceOffset(of: event), ManagerSpectatorPlayback.totalDuration(of: event)] {
+                _ = ManagerSpectatorPlayback.pitchFrame(of: event, elapsed: time)
+                _ = ManagerSpectatorPlayback.cues(in: game, event: event)
             }
         }
         XCTAssertEqual(game, original)

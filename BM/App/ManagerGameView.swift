@@ -10,6 +10,7 @@ import SwiftUI
     let onClose: () -> Void
     @State private var world: ManagerWorld
     @State private var pending: ManagerAdvanceMatchCommand?
+    @State private var pendingHalf: ManagerAdvanceMatchCommand?
     @State private var pendingChange: ManagerChangePitcherCommand?
     @State private var selectedPitcherID: UUID?
     @State private var pitchingOpen = false
@@ -27,6 +28,13 @@ import SwiftUI
     @State private var initialized = false
     @State private var sceneFooterHeight: CGFloat = 44
     @State private var scoreboardOverride: Bool?
+    @State private var emittedCueIDs = Set<String>()
+    @State private var preparedPitchEvent: Int?
+    @State private var terminalVoiceUntil = Date.distantPast
+    #if DEBUG
+    @State private var cueLog: [[String: String]] = []
+    @State private var informationMusicTrack = ""
+    #endif
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .caption2) private var scoreCellWidth: CGFloat = 26
@@ -56,17 +64,23 @@ import SwiftUI
         return game.events[displayedEvent]
     }
     private var sceneDuration: Double { ManagerSpectatorPlayback.duration(of: selectedEvent) }
+    private var pitchOffset: Double { ManagerSpectatorPlayback.pitchSequenceOffset(of: selectedEvent) }
+    private var sceneElapsed: Double { max(0, elapsed - pitchOffset) }
+    private var sequenceDuration: Double { ManagerSpectatorPlayback.totalDuration(of: selectedEvent) }
+    private var pitchFrame: ManagerSpectatorPlayback.PitchFrame? {
+        selectedEvent.flatMap { ManagerSpectatorPlayback.pitchFrame(of: $0, elapsed: elapsed) }
+    }
     private var scoreboardAlert: ManagerSpectatorPlayback.ScoreboardAlertWindow? {
         guard let game, let selectedEvent else { return nil }
         return ManagerSpectatorPlayback.scoreboardAlert(in: game, event: selectedEvent)
     }
-    private var scoreboardAutomatic: Bool { scoreboardAlert?.contains(elapsed: elapsed) ?? false }
+    private var scoreboardAutomatic: Bool { elapsed >= pitchOffset && (scoreboardAlert?.contains(elapsed: sceneElapsed) ?? false) }
     private var scoreboardExpanded: Bool { scoreboardOverride ?? scoreboardAutomatic }
-    private var playbackEnd: Double { max(sceneDuration + 0.6, scoreboardAlert?.end ?? 0) }
+    private var playbackEnd: Double { max(sequenceDuration + 0.6, pitchOffset + (scoreboardAlert?.end ?? 0)) }
 
-    private var sceneFinished: Bool { selectedEvent == nil || elapsed >= sceneDuration }
+    private var sceneFinished: Bool { selectedEvent == nil || elapsed >= sequenceDuration }
     private var shownGame: ManagerMatchGame? {
-        game.map { ManagerSpectatorPlayback.displayedGame($0, eventNumber: displayedEvent, finished: sceneFinished, elapsed: elapsed) }
+        game.map { ManagerSpectatorPlayback.displayedGame($0, eventNumber: displayedEvent, finished: sceneFinished, elapsed: sceneElapsed) }
     }
     private var atCurrentPosition: Bool {
         guard let game else { return false }
@@ -98,14 +112,15 @@ import SwiftUI
         }
         .foregroundStyle(ink).tint(gold).preferredColorScheme(.dark)
         .background(ManagerInfoPalette.canvas.ignoresSafeArea())
+        .gameMusic(nil, priority: 100)
         .sheet(isPresented: $pitchingOpen, onDismiss: {
             if pendingChange == nil { selectedPitcherID = nil }
         }) { pitchingEditor }
         .fullScreenCover(isPresented: $informationOpen) { informationView }
-        .onAppear(perform: initializePlayback)
+        .onAppear { initializePlayback(); GameSound.shared.prepare() }
         .onPreferenceChange(ManagerSpectatorFooterHeight.self) { sceneFooterHeight = $0 }
         .onDisappear(perform: pause)
-        .onChange(of: displayedEvent) { _, _ in scoreboardOverride = nil }
+        .onChange(of: displayedEvent) { _, _ in scoreboardOverride = nil; resetCues() }
         .onChange(of: scenePhase) { _, phase in if phase != .active { pause() } }
         .task(id: clockID) { await runClock() }
     }
@@ -137,13 +152,15 @@ import SwiftUI
 
     private var displayedPitchCount: (balls: Int, strikes: Int)? {
         if shownGame?.complete == true { return nil }
-        guard let selectedEvent, !sceneFinished else { return (0, 0) }
-        return ManagerSpectatorPlayback.countBeforeFinalPitch(selectedEvent.pitches)
+        guard !sceneFinished, let frame = pitchFrame else { return (0, 0) }
+        return (frame.balls, frame.strikes)
     }
 
     private var countContext: String {
         if shownGame?.complete == true { return "경기 종료" }
-        return selectedEvent != nil && !sceneFinished ? "최종구 전" : "다음 타석"
+        guard !sceneFinished, let frame = pitchFrame else { return "다음 타석" }
+        if frame.phase == .ready || frame.phase == .flight { return frame.caption }
+        return "\(frame.number)구 · " + frame.caption
     }
 
     private func countBar(_ shown: ManagerMatchGame) -> some View {
@@ -179,7 +196,7 @@ import SwiftUI
         HStack(spacing: 12) {
             countLight("B", value: displayedPitchCount?.balls, lamps: 3, color: Color(hex: 0x8acda4), id: "managerSpectatorBalls")
             countLight("S", value: displayedPitchCount?.strikes, lamps: 2, color: gold, id: "managerSpectatorStrikes")
-            countLight("O", value: shown.outs, lamps: max(2, shown.outs), color: Color(hex: 0xf0a099), id: "managerGameOuts")
+            countLight("O", value: shown.complete ? nil : shown.outs, lamps: max(2, shown.outs), color: Color(hex: 0xf0a099), id: "managerGameOuts")
         }
     }
 
@@ -339,9 +356,10 @@ import SwiftUI
 
     private func spectatorScene(_ official: ManagerMatchGame, shown: ManagerMatchGame, width: CGFloat) -> some View {
         VStack(spacing: 0) {
-            ManagerInplaySceneView(game: official, event: selectedEvent, elapsed: min(elapsed, sceneDuration),
+            ManagerInplaySceneView(game: official, event: selectedEvent, elapsed: min(sceneElapsed, sceneDuration),
                                    width: width, managedTeamID: career.teamID,
-                                   stadiumOverlay: AnyView(stadiumScoreboard(shown, fieldWidth: width)))
+                                   stadiumOverlay: AnyView(stadiumScoreboard(shown, fieldWidth: width)), pitch: pitchFrame,
+                                   onPitchPreparationCompleted: { preparedPitchEvent = $0 })
                 .overlay(alignment: .bottomTrailing) {
                     if selectedEvent != nil {
                         compactNavigation("스킵", action: skipScene).disabled(sceneFinished)
@@ -377,7 +395,7 @@ import SwiftUI
                          ? "우리 수비 시작 전 · 불펜 확인" : "일시정지")
                 }
                 Spacer(minLength: 0)
-                Text(replaying ? "이전 플레이 조회" : "현재 플레이")
+                Text(replaying ? "다시보기 · 이전 플레이" : shown.complete ? "경기 종료" : "현재 플레이")
                     .accessibilityIdentifier("managerSpectatorState").accessibilityValue(qaValue(spectatorMetadata(official, shown: shown)))
             }.foregroundStyle(ManagerInfoPalette.muted)
             if selectedEvent?.presentation == nil, selectedEvent != nil {
@@ -405,11 +423,13 @@ import SwiftUI
     private func pitchingButton(_ game: ManagerMatchGame) -> some View {
         dockButton(pendingChange == nil ? "투수·불펜" : "교체 재시도") {
             pause(); selectedPitcherID = pendingChange?.incomingPitcherID; pitchingOpen = true
-        }.disabled(saving || pending != nil || !atCurrentPosition).accessibilityIdentifier("managerPitchingOpen")
+        }.disabled(saving || pending != nil || pendingHalf != nil || !atCurrentPosition).accessibilityIdentifier("managerPitchingOpen")
     }
 
     private var informationButton: some View {
-        dockButton("경기 정보") { pause(); informationOpen = true }
+        dockButton(game?.complete == true && sceneFinished && !replaying ? "경기 결과" : "경기 정보") {
+            pause(); informationOpen = true
+        }
             .disabled(saving).accessibilityIdentifier("managerGameInformationOpen")
     }
 
@@ -428,7 +448,9 @@ import SwiftUI
     }
 
     private func spectatorControls(_ game: ManagerMatchGame) -> some View {
-        VStack(spacing: 6) {
+        let visibleHalf = sceneFinished ? game.half : selectedEvent?.half ?? game.half
+        let latestOnly = replaying
+        return VStack(spacing: 6) {
             if typeSize.isAccessibilitySize {
                 HStack(spacing: 6) { pitchingButton(game); informationButton }
                 speedControls
@@ -437,13 +459,17 @@ import SwiftUI
             }
             HStack(spacing: 6) {
                 dockButton("이전 플레이", action: previousPlay)
-                    .disabled(saving || game.events.isEmpty || (replaying && displayedEvent == 0))
+                    .disabled(saving || pending != nil || pendingHalf != nil || game.events.isEmpty || (replaying && displayedEvent == 0))
                     .accessibilityIdentifier("managerSpectatorPrevious")
-                dockButton(saving ? "저장 중" : pending != nil ? "다시 시도" : playing ? "일시정지" : "재생", primary: true, action: togglePlayback)
-                    .disabled(saving || pendingChange != nil || (game.complete && selectedEvent == nil))
+                dockButton(saving ? "저장 중" : pending != nil ? "다시 시도" : playing ? "일시정지"
+                           : game.complete && sceneFinished && !replaying ? "경기 종료" : "재생", primary: true, action: togglePlayback)
+                    .disabled(saving || pendingHalf != nil || pendingChange != nil || (game.complete && (selectedEvent == nil || (sceneFinished && !replaying))))
                     .accessibilityLabel(playLabel(game)).accessibilityIdentifier("managerSpectatorPlayPause")
-                dockButton("현재 복귀", action: returnToCurrent)
-                    .disabled(saving || (atCurrentPosition && !playing)).accessibilityIdentifier("managerSpectatorCurrent")
+                dockButton(replaying ? "최신으로" : pendingHalf != nil ? "넘기기 재시도" : "이번 공격 넘기기") {
+                    advanceToNextHalf(expectedHalf: visibleHalf, latestOnly: latestOnly)
+                }
+                    .disabled(saving || pending != nil || pendingChange != nil || (game.complete && atCurrentPosition))
+                    .accessibilityIdentifier("managerSpectatorNextHalf")
             }
         }.padding(.horizontal, 8).padding(.vertical, 6).background(ManagerInfoPalette.canvas)
             .accessibilityElement(children: .contain).accessibilityIdentifier("managerSpectatorDock")
@@ -458,6 +484,7 @@ import SwiftUI
                         .frame(maxWidth: .infinity, alignment: .leading)
                     compactNavigation("닫기") { informationOpen = false }
                         .fixedSize(horizontal: true, vertical: false).accessibilityIdentifier("managerGameInformationClose")
+                        .accessibilityValue(informationMusicQAValue)
                 }.padding(12).frame(width: viewport.size.width, alignment: .leading).background(panel)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
@@ -469,7 +496,7 @@ import SwiftUI
                                 Text("현재 표시한 플레이까지의 기록입니다. 최신 위치로 돌아가면 이후 기록을 볼 수 있습니다.")
                                     .managementFont(.helper).fixedSize(horizontal: false, vertical: true)
                             }
-                            Text("B·S는 타석의 마지막 공 직전 카운트이며, O는 현재 표시 시점의 아웃입니다.")
+                            Text("저장된 공 순서대로 B·S와 판정 콜을 표시하며 O·점수는 현재 표시 시점을 따릅니다. 투구 시간과 경로는 표시용이며 구종·코스의 실측값이 아닙니다.")
                                 .font(.caption).foregroundStyle(ManagerInfoPalette.muted).fixedSize(horizontal: false, vertical: true)
                             Button("최신 저장 불러오기", action: reload)
                                 .buttonStyle(ManagementButtonStyle(variant: .secondary)).disabled(saving)
@@ -485,6 +512,21 @@ import SwiftUI
                 }.accessibilityIdentifier("managerGameInformationScroll")
             }.frame(width: viewport.size.width, height: viewport.size.height)
         }.background(ManagerInfoPalette.canvas.ignoresSafeArea()).foregroundStyle(ink).tint(gold).preferredColorScheme(.dark)
+            .gameMusic(nil, priority: 100)
+            .task {
+                #if DEBUG
+                await Task.yield()
+                informationMusicTrack = GameMusic.shared.verificationTrack
+                #endif
+            }
+    }
+
+    private var informationMusicQAValue: String {
+        #if DEBUG
+        return qaValue(informationMusicTrack)
+        #else
+        return ""
+        #endif
     }
 
     private func innings(_ game: ManagerMatchGame) -> some View {
@@ -788,20 +830,22 @@ import SwiftUI
     private func errorPanel(_ message: String) -> some View {
         Text(message).managementFont(.body).fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading).padding(12).background(panel)
-            .accessibilityIdentifier("managerGameError").accessibilityValue(qaValue(pending?.id.uuidString ?? ""))
+            .accessibilityIdentifier("managerGameError").accessibilityValue(qaValue(pending?.id.uuidString ?? pendingHalf?.id.uuidString ?? ""))
     }
 
     private func initializePlayback() {
         guard !initialized else { return }
         initialized = true
         if let event = game?.events.last, event.presentation != nil {
-            displayedEvent = event.number; elapsed = 0
+            displayedEvent = event.number
+            elapsed = game.map { ManagerSpectatorPlayback.initialElapsed(in: $0) } ?? 0
         }
     }
 
     private func pause() {
         playing = false
         clockID = UUID()
+        GameSound.shared.stop()
     }
 
     private func playLabel(_ game: ManagerMatchGame) -> String {
@@ -810,41 +854,108 @@ import SwiftUI
         if playing { return "일시정지" }
         if replaying { return "이전 플레이 재생" }
         if !sceneFinished { return "장면 재생" }
-        if game.complete { return "마지막 플레이 다시 보기" }
+        if game.complete { return "경기 종료" }
         return "반이닝 관전 · 재생"
     }
 
     private func togglePlayback() {
-        guard !saving, !pitchingOpen, !informationOpen, pendingChange == nil, let game else { return }
+        guard !saving, !pitchingOpen, !informationOpen, pendingHalf == nil, pendingChange == nil, let game else { return }
         if playing { pause(); return }
-        if game.complete && sceneFinished {
-            guard let last = game.events.last else { return }
-            displayedEvent = last.number; elapsed = 0; replaying = true
-        }
+        guard !game.complete || !sceneFinished || replaying else { return }
+        if replaying && sceneFinished { elapsed = 0; resetCues() }
         segmentHalf = replaying ? nil : sceneFinished ? game.half : selectedEvent?.half
         playing = true
         clockID = UUID()
     }
 
     private func previousPlay() {
-        guard !saving, let game, !game.events.isEmpty else { return }
+        guard !saving, pending == nil, pendingHalf == nil, let game, !game.events.isEmpty else { return }
         pause()
         if replaying || !sceneFinished { displayedEvent = max(0, (displayedEvent ?? game.events.count) - 1) }
         else { displayedEvent = game.events.last?.number }
         replaying = true; elapsed = 0; segmentHalf = nil; scoreboardOverride = nil
+        resetCues()
     }
 
     private func returnToCurrent() {
         guard !saving, let game else { return }
+        showLatest(game)
+    }
+
+    private func showLatest(_ game: ManagerMatchGame) {
         pause(); replaying = false; segmentHalf = nil; scoreboardOverride = nil
         displayedEvent = game.events.last?.number
-        elapsed = max(ManagerSpectatorPlayback.duration(of: game.events.last), scoreboardAlert?.end ?? 0)
+        let last = game.events.last
+        let alertEnd = last.flatMap { ManagerSpectatorPlayback.scoreboardAlert(in: game, event: $0)?.end } ?? 0
+        elapsed = max(ManagerSpectatorPlayback.totalDuration(of: last), ManagerSpectatorPlayback.pitchSequenceOffset(of: last) + alertEnd)
+        resetCues()
     }
 
     private func skipScene() {
         guard selectedEvent != nil, !sceneFinished else { return }
+        GameSound.shared.stop()
+        terminalVoiceUntil = .distantPast
         scoreboardOverride = nil
-        elapsed = max(sceneDuration + 0.8, scoreboardAlert?.end ?? 0)
+        elapsed = max(sequenceDuration + 0.8, pitchOffset + (scoreboardAlert?.end ?? 0))
+    }
+
+    private func advanceToNextHalf(expectedHalf: Int, latestOnly: Bool) {
+        guard !saving, !pitchingOpen, !informationOpen, pending == nil, pendingChange == nil, let game else { return }
+        pause()
+        if latestOnly || replaying { returnToCurrent(); return }
+        // An action already queued by the old button cannot advance the next attack as well.
+        if game.complete || expectedHalf != game.half { returnToCurrent(); return }
+        let command = pendingHalf ?? ManagerAdvanceMatchCommand(id: UUID(), expectedRevision: world.revision,
+            expectedGameDate: world.gameDate, fixtureID: fixtureID, expectedEventCount: game.events.count)
+        pendingHalf = command; saving = true
+        defer { saving = false }
+        do {
+            let saved = try ManagerWorldStore(profileURL: profileURL, write: write).advanceMatch(command, for: career)
+            world = saved; pendingHalf = nil; failure = nil; changeFailure = nil
+            if let completedHalf = saved.play?.match(fixtureID: fixtureID)?.game { showLatest(completedHalf) }
+            onChange(saved)
+        } catch {
+            failure = "공격 넘기기 저장 실패\n같은 요청을 유지했습니다. 넘기기 재시도 또는 최신 저장 불러오기를 선택해 주세요.\n" + error.localizedDescription
+        }
+    }
+
+    private func resetCues() {
+        emittedCueIDs.removeAll()
+        terminalVoiceUntil = .distantPast
+        GameSound.shared.stop()
+        #if DEBUG
+        cueLog.removeAll()
+        #endif
+    }
+
+    private func emitCues(previous: Double, current: Double) {
+        guard let game, let event = selectedEvent else { return }
+        let cues = ManagerSpectatorPlayback.cuesCrossed(ManagerSpectatorPlayback.cues(in: game, event: event),
+            previous: previous, current: current, excluding: emittedCueIDs)
+        for cue in cues {
+            emittedCueIDs.insert(cue.id)
+            let kind: String
+            switch cue.kind {
+            case .catchBall: kind = "catch"; GameSound.shared.play(.catchBall)
+            case .contact: kind = "contact"; GameSound.shared.play(.contact)
+            case .crowd: kind = "crowd"; GameSound.shared.play(.crowd)
+            case .call(let call):
+                kind = call.rawValue; GameSound.shared.announce(call)
+                if call == .out || call == .strikeout || call == .walk {
+                    // The existing longest call is 0.92s, queued 0.14s after its request.
+                    // This wall-clock hold also applies at 4x before automatic PA teardown.
+                    terminalVoiceUntil = Date().addingTimeInterval(1.1)
+                }
+            }
+            #if DEBUG
+            if Bundle.main.bundleIdentifier == "dev.bm.career.performanceqa",
+               ProcessInfo.processInfo.arguments.contains("-app-entry-verification") {
+                cueLog.append(["id": cue.id, "event": String(event.number), "kind": kind,
+                    "at": String(cue.at), "elapsed": String(current)])
+                if cueLog.count > 96 { cueLog.removeFirst(cueLog.count - 96) }
+            }
+            #endif
+        }
     }
 
     private func runClock() async {
@@ -855,7 +966,16 @@ import SwiftUI
         var previousTick = Date()
         while !Task.isCancelled, playing, !pitchingOpen, !informationOpen, scenePhase == .active {
             guard let game else { pause(); return }
+            if let event = selectedEvent, elapsed < pitchOffset, preparedPitchEvent != event.number {
+                do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+                previousTick = Date()
+                continue
+            }
             if selectedEvent == nil || elapsed >= playbackEnd {
+                if Date() < terminalVoiceUntil {
+                    do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+                    continue
+                }
                 if replaying || game.complete || game.half != segmentHalf {
                     pause(); return
                 }
@@ -871,13 +991,16 @@ import SwiftUI
             do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
             guard !Task.isCancelled, playing, scenePhase == .active else { return }
             let now = Date()
-            elapsed += min(0.2, now.timeIntervalSince(previousTick)) * ManagerSpectatorPlayback.playbackRate(for: selectedEvent, selectedSpeed: speed)
+            let previousElapsed = elapsed
+            let rate = elapsed < pitchOffset ? Double(speed) : ManagerSpectatorPlayback.playbackRate(for: selectedEvent, selectedSpeed: speed)
+            elapsed += min(0.2, now.timeIntervalSince(previousTick)) * rate
+            emitCues(previous: previousElapsed, current: elapsed)
             previousTick = now
         }
     }
 
     private func advancePlateAppearance() {
-        guard !saving, !replaying, pendingChange == nil, let game, !game.complete else { pause(); return }
+        guard !saving, !replaying, pendingHalf == nil, pendingChange == nil, let game, !game.complete else { pause(); return }
         let command = pending ?? ManagerAdvanceMatchCommand(id: UUID(), expectedRevision: world.revision,
             expectedGameDate: world.gameDate, fixtureID: fixtureID, expectedEventCount: game.events.count)
         pending = command; saving = true
@@ -886,7 +1009,7 @@ import SwiftUI
             let saved = try ManagerWorldStore(profileURL: profileURL, write: write).advancePlateAppearance(command, for: career)
             world = saved; pending = nil; failure = nil; changeFailure = nil
             displayedEvent = saved.play?.match(fixtureID: fixtureID)?.game.events.last?.number
-            elapsed = 0; replaying = false; onChange(saved)
+            elapsed = 0; replaying = false; resetCues(); onChange(saved)
         } catch {
             pause(); failure = "타석 진행 저장 실패\n같은 타석 요청을 유지했습니다. 다시 시도하거나 최신 저장을 불러와 주세요.\n" + error.localizedDescription
         }
@@ -896,17 +1019,20 @@ import SwiftUI
         pause()
         do {
             guard let saved = try ManagerWorldStore(profileURL: profileURL, write: write).load(for: career) else { throw ManagerWorldError.missingWorld }
-            world = saved; pending = nil; pendingChange = nil; selectedPitcherID = nil; scoreboardOverride = nil
+            world = saved; pending = nil; pendingHalf = nil; pendingChange = nil; selectedPitcherID = nil; scoreboardOverride = nil
             pitchingOpen = false; failure = nil; changeFailure = nil; replaying = false; segmentHalf = nil
-            if let event = saved.play?.match(fixtureID: fixtureID)?.game.events.last, event.presentation != nil {
-                displayedEvent = event.number; elapsed = 0
+            if let savedGame = saved.play?.match(fixtureID: fixtureID)?.game,
+               let event = savedGame.events.last, event.presentation != nil {
+                displayedEvent = event.number
+                elapsed = ManagerSpectatorPlayback.initialElapsed(in: savedGame)
             } else { displayedEvent = nil; elapsed = 0 }
+            resetCues()
             onChange(saved)
         } catch { failure = "경기 조회 실패\n" + error.localizedDescription }
     }
 
     private func spectatorMetadata(_ game: ManagerMatchGame, shown: ManagerMatchGame) -> String {
-        let values: [String: String] = [
+        var values: [String: String] = [
             "displayedEvent": displayedEvent.map(String.init) ?? "-1", "elapsed": String(elapsed),
             "finished": String(sceneFinished), "playing": String(playing), "replaying": String(replaying), "speed": String(speed),
             "displayedHalf": String(shown.half), "displayedHomeScore": String(shown.homeScore), "displayedAwayScore": String(shown.awayScore),
@@ -916,14 +1042,34 @@ import SwiftUI
             "displayedComplete": String(shown.complete),
             "scoreboardExpanded": String(scoreboardExpanded), "scoreboardAutomatic": String(scoreboardAutomatic),
             "scoreboardManual": String(scoreboardOverride == true),
-            "scoreboardAlertStart": scoreboardAlert.map { String($0.start) } ?? "",
-            "scoreboardAlertEnd": scoreboardAlert.map { String($0.end) } ?? "",
-            "scoreboardAlertLastArrival": scoreboardAlert.map { String($0.lastHomeAt) } ?? "",
+            "scoreboardAlertStart": scoreboardAlert.map { String(pitchOffset + $0.start) } ?? "",
+            "scoreboardAlertEnd": scoreboardAlert.map { String(pitchOffset + $0.end) } ?? "",
+            "scoreboardAlertLastArrival": scoreboardAlert.map { String(pitchOffset + $0.lastHomeAt) } ?? "",
             "sceneKind": selectedEvent.map { $0.presentation?.play != nil ? "field" : $0.presentation == nil ? "record" : $0.outcome == .homeRun ? "homeRun" : "pitch" } ?? "idle",
-            "effectiveSpeed": String(ManagerSpectatorPlayback.playbackRate(for: selectedEvent, selectedSpeed: speed)),
+            "effectiveSpeed": String(elapsed < pitchOffset ? Double(speed) : ManagerSpectatorPlayback.playbackRate(for: selectedEvent, selectedSpeed: speed)),
             "sceneAvailable": String(selectedEvent?.presentation != nil),
             "savedSceneCount": String(game.events.filter { $0.presentation != nil }.count)
         ]
+        values["pendingHalfCommandID"] = pendingHalf?.id.uuidString ?? ""
+        values["pitchSequenceOffset"] = String(pitchOffset)
+        values["pitchPreparedEvent"] = preparedPitchEvent.map(String.init) ?? ""
+        values["sceneElapsed"] = String(sceneElapsed)
+        values["totalDuration"] = String(sequenceDuration)
+        values["pitchNumber"] = pitchFrame.map { String($0.number) } ?? ""
+        values["pitchIndex"] = pitchFrame.map { String($0.index) } ?? ""
+        values["pitchPhase"] = pitchFrame?.phase.rawValue ?? ""
+        values["pitchBalls"] = pitchFrame.map { String($0.balls) } ?? ""
+        values["pitchStrikes"] = pitchFrame.map { String($0.strikes) } ?? ""
+        values["pitchCaption"] = pitchFrame?.caption ?? ""
+        values["pitchCount"] = selectedEvent.map { String($0.pitches.count) } ?? "0"
+        values["orderedPitches"] = selectedEvent?.pitches.map(\.rawValue).joined(separator: ",") ?? ""
+        values["musicScope"] = "match-silence"
+        #if DEBUG
+        values["musicTrack"] = GameMusic.shared.verificationTrack
+        if let data = try? JSONSerialization.data(withJSONObject: cueLog, options: [.sortedKeys]) {
+            values["cueLog"] = String(data: data, encoding: .utf8) ?? "[]"
+        }
+        #endif
         guard let data = try? JSONSerialization.data(withJSONObject: values, options: [.sortedKeys]) else { return "" }
         return String(data: data, encoding: .utf8) ?? ""
     }

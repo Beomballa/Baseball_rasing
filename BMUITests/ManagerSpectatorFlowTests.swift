@@ -85,15 +85,47 @@ final class ManagerSpectatorFlowTests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 5), .completed)
         target.tap()
     }
-    @MainActor @discardableResult private func open(_ app: XCUIApplication, manager: String? = nil) -> String {
+    @MainActor @discardableResult private func open(_ app: XCUIApplication, manager: String? = nil, completed: Bool = false) -> String {
         tap(app.buttons["entryManagerMode"], app, content: false)
         let row = manager.map { app.buttons[$0] } ?? app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'managerCareer-'" )).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 10)); let id = row.identifier
         tap(row, app); tap(app.buttons["managerContinue"], app)
         XCTAssertTrue(app.staticTexts["managerWorldSummary"].waitForExistence(timeout: 15))
-        tap(app.buttons["managerMatchResume"], app)
+        tap(app.buttons[completed ? "managerMatchResult" : "managerMatchResume"], app)
         wait("실제 저장·표시 상태") { !self.official(app).isEmpty && !self.spectator(app).isEmpty }
         return id
+    }
+    @MainActor private func seekLatest(_ app: XCUIApplication) {
+        let before = official(app)
+        if spectator(app)["replaying"] != "true" {
+            tap(app.buttons["managerSpectatorPrevious"], app, content: false)
+        }
+        XCTAssertEqual(spectator(app)["replaying"], "true")
+        let latest = app.buttons["managerSpectatorNextHalf"]
+        XCTAssertTrue(latest.label.contains("최신으로"))
+        tap(latest, app, content: false)
+        wait("명시적 이전 플레이에서 최신 표시로 복귀") {
+            let value = self.spectator(app)
+            return value["replaying"] == "false" && value["finished"] == "true"
+        }
+        XCTAssertEqual(official(app), before, "다시보기의 최신 표시는 반이닝 명령을 저장하지 않습니다.")
+    }
+    @MainActor @discardableResult private func completedCurrent(_ app: XCUIApplication, saved: [String: String]) -> [String: String] {
+        wait("완료한 경기의 현재 결과 유지") {
+            let value = self.spectator(app)
+            return value["displayedComplete"] == "true" && value["finished"] == "true"
+                && value["playing"] == "false" && value["replaying"] == "false"
+        }
+        let value = spectator(app)
+        for (displayed, official) in [("displayedHalf", "half"), ("displayedOuts", "outs"),
+            ("displayedHomeScore", "homeScore"), ("displayedAwayScore", "awayScore")] {
+            XCTAssertEqual(value[displayed], saved[official], displayed)
+        }
+        XCTAssertEqual(official(app), saved)
+        XCTAssertEqual(app.staticTexts["managerSpectatorCountContext"].label, "경기 종료")
+        let play = app.buttons["managerSpectatorPlayPause"]
+        XCTAssertTrue(play.label.contains("경기 종료")); XCTAssertFalse(play.isEnabled)
+        return value
     }
     @MainActor private func bounds(_ target: XCUIElement, _ app: XCUIApplication) {
         reveal(target, app)
@@ -107,7 +139,7 @@ final class ManagerSpectatorFlowTests: XCTestCase {
 
     /// The dock is outside the scrolling field; disabled controls still retain their visible touch area.
     @MainActor private func dockBounds(_ app: XCUIApplication) {
-        let ids = ["managerSpectatorPrevious", "managerSpectatorPlayPause", "managerSpectatorCurrent",
+        let ids = ["managerSpectatorPrevious", "managerSpectatorPlayPause", "managerSpectatorNextHalf",
             "managerPitchingOpen", "managerGameInformationOpen", "managerSpectatorSpeed-1",
             "managerSpectatorSpeed-2", "managerSpectatorSpeed-4"]
         var frames: [String: String] = [:]
@@ -126,7 +158,7 @@ final class ManagerSpectatorFlowTests: XCTestCase {
         }
         let playbackY = app.buttons["managerSpectatorPlayPause"].frame.midY
         XCTAssertEqual(app.buttons["managerSpectatorPrevious"].frame.midY, playbackY, accuracy: 0.5)
-        XCTAssertEqual(app.buttons["managerSpectatorCurrent"].frame.midY, playbackY, accuracy: 0.5)
+        XCTAssertEqual(app.buttons["managerSpectatorNextHalf"].frame.midY, playbackY, accuracy: 0.5)
         attach(["buttons": frames, "appFrame": "\(app.frame)"], "spectator-fixed-dock-bounds")
     }
 
@@ -294,6 +326,44 @@ final class ManagerSpectatorFlowTests: XCTestCase {
             "enlarged": enlarged, "collapsed": collapsed, "compactFrame": "\(compactFrame)",
             "expandedFrame": "\(enlargedFrame)", "canvasFrame": "\(canvasFrame)"], "scoreboard-home-approach-timing-and-read-only")
     }
+    private func orderedPitches(_ value: [String: String]) -> [String] {
+        (value["orderedPitches"] ?? "").split(separator: ",").map(String.init)
+    }
+
+    private func cueEntries(_ value: [String: String]) -> [[String: String]] {
+        guard let raw = value["cueLog"], let data = raw.data(using: .utf8),
+              let entries = try? JSONSerialization.jsonObject(with: data) as? [[String: String]] else {
+            XCTFail("실제 투구 cue 원문 없음"); return []
+        }
+        return entries
+    }
+
+    private func assertPitchFrame(_ value: [String: String], pitches: [String]) {
+        let index = number("pitchIndex", value), phase = value["pitchPhase"] ?? ""
+        guard pitches.indices.contains(index) else { XCTFail("실제 투구 순서 범위 없음"); return }
+        XCTAssertEqual(number("pitchNumber", value), index + 1)
+        let terminal = index == pitches.count - 1 && ["call", "field", "finished"].contains(phase)
+        let through = terminal ? 0 : index + (phase == "call" ? 1 : 0)
+        var balls = 0, strikes = 0
+        for pitch in pitches.prefix(through) {
+            switch pitch {
+            case "ball": balls += 1
+            case "calledStrike", "swingingStrike": strikes += 1
+            case "foul": strikes = min(2, strikes + 1)
+            case "inPlay": break
+            default: XCTFail("저장된 투구 종류 확인: " + pitch)
+            }
+        }
+        XCTAssertEqual(number("pitchBalls", value), min(3, balls))
+        XCTAssertEqual(number("pitchStrikes", value), min(2, strikes))
+        if phase == "ready" { XCTAssertEqual(value["pitchCaption"], "\(index + 1)구 준비") }
+        if phase == "flight" { XCTAssertEqual(value["pitchCaption"], "\(index + 1)구 투구") }
+        if phase == "call" && !terminal {
+            let captions = ["ball": "볼", "calledStrike": "루킹 스트라이크", "swingingStrike": "헛스윙", "foul": "파울", "inPlay": "인플레이"]
+            XCTAssertEqual(value["pitchCaption"], captions[pitches[index]])
+        }
+    }
+
     @MainActor private func shot(_ app: XCUIApplication, _ name: String) {
         let item = XCTAttachment(screenshot: app.screenshot()); item.name = name; item.lifetime = .keepAlways; add(item)
     }
@@ -341,7 +411,7 @@ final class ManagerSpectatorFlowTests: XCTestCase {
         automaticScoreboardReplay(app, session: session)
         // Return to a fresh paused saved scene for the existing playback/skip checks.
         if !app.buttons["managerSpectatorPrevious"].isEnabled {
-            tap(app.buttons["managerSpectatorCurrent"], app)
+            seekLatest(app)
         }
         tap(app.buttons["managerSpectatorPrevious"], app)
         dockBounds(app)
@@ -360,7 +430,7 @@ final class ManagerSpectatorFlowTests: XCTestCase {
         attach(["session": session.uuidString, "viewer": pausedScene, "official": official(app)], "spectator-paused-actual-event")
         let resetForSkip = spectator(app)["finished"] == "true"
         if resetForSkip {
-            if app.buttons["managerSpectatorCurrent"].isEnabled { tap(app.buttons["managerSpectatorCurrent"], app) }
+            seekLatest(app)
             tap(app.buttons["managerSpectatorPrevious"], app)
         }
         let readyToSkip = spectator(app)
@@ -382,7 +452,7 @@ final class ManagerSpectatorFlowTests: XCTestCase {
         tap(app.buttons["managerGameInformationClose"], app, content: false)
         wait("정보 닫힘") { !app.scrollViews["managerGameInformationScroll"].exists }
         XCTAssertEqual(official(app), initial)
-        tap(app.buttons["managerSpectatorCurrent"], app)
+        seekLatest(app)
         XCTAssertEqual(spectator(app)["replaying"], "false")
         tap(app.buttons["managerPitchingOpen"], app)
         XCTAssertTrue(app.scrollViews["managerPitchingScroll"].waitForExistence(timeout: 10))
@@ -410,7 +480,7 @@ final class ManagerSpectatorFlowTests: XCTestCase {
     @MainActor func testFailedPASameIntentRetryBackgroundAndReopenDoNotAdvanceAgain() {
         let session = UUID(), app = launch("inplay-failure", session: session); defer { app.terminate() }
         let manager = open(app)
-        tap(app.buttons["managerSpectatorCurrent"], app)
+        seekLatest(app)
         let before = official(app)
         tap(app.buttons["managerSpectatorPlayPause"], app)
         XCTAssertTrue(app.staticTexts["managerGameError"].waitForExistence(timeout: 15))
@@ -446,7 +516,7 @@ final class ManagerSpectatorFlowTests: XCTestCase {
     @MainActor func testLargestFinalSceneResultInningsPitchingAndInformationBounds() {
         let session = UUID(), app = launch("inplay-ending", session: session, large: true); defer { app.terminate() }
         let manager = open(app)
-        tap(app.buttons["managerSpectatorCurrent"], app)
+        seekLatest(app)
         let before = official(app); XCTAssertEqual(before["complete"], "false")
         bounds(app.buttons["managerGameReturn"], app)
         XCTAssertGreaterThan(app.scrollViews["managerGameScroll"].frame.height, 44)
@@ -465,8 +535,13 @@ final class ManagerSpectatorFlowTests: XCTestCase {
         // scrolling toward a skip button must not race its legitimate disabled-at-end state.
         wait("마지막 장면 자연 완료 이후 경기 종료 표시", seconds: 60) { self.spectator(app)["displayedComplete"] == "true" }
         wait("공식 종료 뒤 자동 진행 중지") { self.spectator(app)["playing"] == "false" }
+        completedCurrent(app, saved: saved)
         tap(app.buttons["managerGameInformationOpen"], app)
         XCTAssertTrue(app.scrollViews["managerGameInformationScroll"].waitForExistence(timeout: 10))
+        wait("경기 정보창에서도 실제 음악 경로 무음") {
+            (app.buttons["managerGameInformationClose"].value as? String) == "silence"
+        }
+        XCTAssertEqual(app.buttons["managerGameInformationClose"].value as? String, "silence")
         bounds(app.buttons["managerGameInformationClose"], app)
         XCTAssertTrue(element("managerGameInfoInning-9", app).exists)
         reveal(element("managerGameInfoInning-9", app), app); shot(app, "manager-spectator-largest-inning-result")
@@ -478,7 +553,228 @@ final class ManagerSpectatorFlowTests: XCTestCase {
         tap(app.buttons["managerGameInformationClose"], app, content: false)
         wait("정보 닫힘") { !app.scrollViews["managerGameInformationScroll"].exists }
         XCTAssertEqual(official(app), saved); XCTAssertEqual(spectator(app)["playing"], "false")
+        completedCurrent(app, saved: saved)
         attach(["session": session.uuidString, "manager": manager, "before": before,
             "saved": saved, "atSave": atSave, "reopened": official(app)], "spectator-largest-result-and-bounds")
     }
+
+    @MainActor func testNinthInningLastOutRemainsCompleteAfterRepeatedControlsReloadAndReopen() {
+        let session = UUID(), app = launch("inplay-ending", session: session)
+        defer { app.terminate() }
+        let manager = open(app)
+        seekLatest(app)
+        let before = official(app)
+        XCTAssertEqual(before["complete"], "false")
+        XCTAssertTrue([16, 17].contains(number("half", before)), "실제 9회 마지막 아웃 직전 자료")
+        XCTAssertEqual(number("outs", before), 2)
+        tap(app.buttons["managerSpectatorSpeed-1"], app)
+        tap(app.buttons["managerSpectatorPlayPause"], app)
+        wait("마지막 아웃과 당일 5경기 결과 저장", seconds: 20) { self.official(app)["complete"] == "true" }
+        let saved = official(app), atSave = spectator(app)
+        XCTAssertEqual(number("events", saved), number("events", before) + 1)
+        XCTAssertEqual(number("half", saved), number("half", before) + 1)
+        XCTAssertEqual(number("outs", saved), 0)
+        XCTAssertEqual(number("revision", saved), number("revision", before) + 1)
+        XCTAssertEqual(number("receiptCount", saved), number("receiptCount", before) + 1)
+        XCTAssertEqual(number("resultCount", saved), 5); XCTAssertEqual(number("matchCount", saved), 5)
+        XCTAssertEqual(saved["completedRevision"], saved["revision"])
+        XCTAssertEqual(saved["gameDate"], before["gameDate"])
+        XCTAssertNotNil(UUID(uuidString: saved["lastCommandID"] ?? ""))
+        if atSave["finished"] == "false" { XCTAssertEqual(atSave["displayedComplete"], "false") }
+        wait("최종 아웃 장면 자연 재생 완료", seconds: 60) {
+            let value = self.spectator(app)
+            return value["finished"] == "true" && value["playing"] == "false"
+        }
+        let finished = completedCurrent(app, saved: saved)
+        shot(app, "manager-spectator-terminal-last-out-complete")
+
+        let play = app.buttons["managerSpectatorPlayPause"]
+        XCTAssertGreaterThanOrEqual(play.frame.width, 43.5); XCTAssertGreaterThanOrEqual(play.frame.height, 43.5)
+        // A user can touch the disabled terminal control; those touches must not implicitly select a replay.
+        let terminalTouch = play.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        for _ in 0..<3 { terminalTouch.tap() }
+        let repeated = completedCurrent(app, saved: saved)
+        tap(app.buttons["managerSpectatorSpeed-2"], app)
+        tap(app.buttons["managerSpectatorSpeed-4"], app)
+        completedCurrent(app, saved: saved)
+        shot(app, "manager-spectator-terminal-repeated-control-no-rewind")
+
+        tap(app.buttons["managerSpectatorPrevious"], app)
+        let replay = spectator(app)
+        XCTAssertEqual(replay["replaying"], "true"); XCTAssertEqual(replay["finished"], "false")
+        XCTAssertEqual(replay["displayedComplete"], "false"); XCTAssertEqual(replay["displayedOuts"], before["outs"])
+        XCTAssertTrue(app.buttons["managerSpectatorPlayPause"].label.contains("이전 플레이"))
+        XCTAssertEqual(official(app), saved)
+        shot(app, "manager-spectator-terminal-explicit-previous-is-replay")
+        seekLatest(app)
+        completedCurrent(app, saved: saved)
+
+        var reloaded: [[String: String]] = []
+        for _ in 0..<2 {
+            tap(app.buttons["managerGameInformationOpen"], app)
+            tap(app.buttons["managerGameReload"], app)
+            tap(app.buttons["managerGameInformationClose"], app, content: false)
+            wait("완료 경기 정보 닫힘") { !app.scrollViews["managerGameInformationScroll"].exists }
+            reloaded.append(completedCurrent(app, saved: saved))
+        }
+        tap(app.buttons["managerGameReturn"], app, content: false)
+        tap(app.buttons["managerMatchResult"], app)
+        let returned = completedCurrent(app, saved: saved)
+        app.terminate(); app.launch()
+        XCTAssertEqual(open(app, manager: manager, completed: true), manager)
+        let reopened = completedCurrent(app, saved: saved)
+        shot(app, "manager-spectator-terminal-reopened-same-complete-result")
+        attach(["session": session.uuidString, "manager": manager, "before": before, "saved": saved,
+            "atSave": atSave, "finished": finished, "repeated": repeated, "explicitReplay": replay,
+            "reloaded": reloaded, "returned": returned, "reopened": reopened,
+            "officialAfterReopen": official(app)], "spectator-terminal-out-no-implicit-rewind-or-duplicate-write")
+    }
+
+    @MainActor func testRecordedPitchSequenceCountsCuesPauseAndSilentSeekAreReadOnly() {
+        let session = UUID(), app = launch("inplay", session: session)
+        defer { app.terminate() }
+        let manager = open(app), before = official(app)
+        tap(app.buttons["managerSpectatorPrevious"], app, content: false)
+        var ready = spectator(app)
+        func suitable(_ value: [String: String]) -> Bool {
+            let pitches = orderedPitches(value)
+            return value["sceneAvailable"] == "true" && (3...8).contains(pitches.count)
+                && pitches.last == "inPlay" && pitches.dropLast().contains("ball")
+                && pitches.dropLast().contains(where: { ["calledStrike", "swingingStrike", "foul"].contains($0) })
+        }
+        for _ in 0..<32 {
+            if suitable(ready) { break }
+            guard app.buttons["managerSpectatorPrevious"].isEnabled else { break }
+            tap(app.buttons["managerSpectatorPrevious"], app, content: false)
+            ready = spectator(app)
+        }
+        guard suitable(ready) else {
+            attach(["session": session.uuidString, "ready": ready, "official": before], "pitch-sequence-missing-recorded-pitches")
+            XCTFail("실제 저장한 볼·스트라이크·최종 인플레이가 있는 짧은 타석 필요"); return
+        }
+        let pitches = orderedPitches(ready), event = ready["displayedEvent"] ?? ""
+        XCTAssertEqual(ready["replaying"], "true"); XCTAssertEqual(ready["pitchPhase"], "ready")
+        XCTAssertEqual(number("pitchIndex", ready), 0); XCTAssertEqual(number("pitchCount", ready), pitches.count)
+        XCTAssertEqual(ready["musicScope"], "match-silence")
+        XCTAssertEqual(ready["musicTrack"], "silence")
+        XCTAssertEqual(Double(ready["sceneElapsed"] ?? "") ?? -1, 0, accuracy: 0.001)
+        XCTAssertEqual(Double(ready["pitchSequenceOffset"] ?? "") ?? -1, Double(pitches.count - 1) * 1.6 + 0.9, accuracy: 0.001)
+        XCTAssertGreaterThan(Double(ready["totalDuration"] ?? "") ?? -1, Double(ready["pitchSequenceOffset"] ?? "") ?? .infinity)
+        assertPitchFrame(ready, pitches: pitches)
+        XCTAssertTrue(cueEntries(ready).isEmpty)
+        XCTAssertEqual(official(app), before)
+        dockBounds(app)
+        shot(app, "manager-pitch-sequence-ready-real-count-zero")
+        tap(app.buttons["managerSpectatorSpeed-1"], app, content: false)
+        tap(app.buttons["managerSpectatorPlayPause"], app, content: false)
+        var flight: [String: String] = [:], called: [String: String] = [:]
+        wait("저장된 실제 투구의 비행 표시", seconds: 20) {
+            let value = self.spectator(app)
+            if value["pitchPhase"] == "flight" { flight = value; return true }
+            return false
+        }
+        assertPitchFrame(flight, pitches: pitches)
+        XCTAssertEqual(Double(flight["sceneElapsed"] ?? "") ?? -1, 0, accuracy: 0.001)
+        wait("비최종구 판정 후 실제 볼카운트", seconds: 20) {
+            let value = self.spectator(app)
+            if value["pitchPhase"] == "call" && self.number("pitchIndex", value) < pitches.count - 1 {
+                called = value; return true
+            }
+            return false
+        }
+        assertPitchFrame(called, pitches: pitches)
+        let pause = app.buttons["managerSpectatorPlayPause"]
+        XCTAssertTrue(pause.exists); XCTAssertTrue(pause.isEnabled); XCTAssertTrue(pause.isHittable)
+        pause.tap()
+        let paused = spectator(app)
+        XCTAssertEqual(paused["playing"], "false"); assertPitchFrame(paused, pitches: pitches)
+        XCTAssertEqual(element("managerSpectatorBalls", app).value as? String, paused["pitchBalls"])
+        XCTAssertEqual(element("managerSpectatorStrikes", app).value as? String, paused["pitchStrikes"])
+        XCTAssertEqual(spectator(app), paused)
+        XCTAssertEqual(official(app), before)
+        shot(app, "manager-pitch-sequence-paused-real-call-and-count")
+        tap(app.buttons["managerSpectatorPlayPause"], app, content: false)
+        wait("최종 투구 뒤 저장 장면 끝까지 재생", seconds: 45) {
+            let value = self.spectator(app)
+            return value["finished"] == "true" && value["playing"] == "false"
+        }
+        let finished = spectator(app)
+        XCTAssertEqual(finished["displayedEvent"], event); XCTAssertEqual(finished["pitchPhase"], "finished")
+        XCTAssertGreaterThanOrEqual(Double(finished["elapsed"] ?? "") ?? -1, Double(finished["totalDuration"] ?? "") ?? .infinity)
+        let cues = cueEntries(finished).filter { $0["event"] == event }
+        var expectedIDs: [String] = [], expectedKinds: [String] = []
+        for (index, pitch) in pitches.enumerated() {
+            if ["ball", "calledStrike", "swingingStrike"].contains(pitch) {
+                expectedIDs += ["\(event):\(index):catch", "\(event):\(index):call"]
+                expectedKinds += ["catch", pitch == "ball" ? "볼" : "스트라이크"]
+            } else {
+                expectedIDs.append("\(event):\(index):contact"); expectedKinds.append("contact")
+            }
+        }
+        let expectedSet = Set(expectedIDs), pitchCues = cues.filter { expectedSet.contains($0["id"] ?? "") }
+        XCTAssertEqual(pitchCues.compactMap { $0["id"] }, expectedIDs)
+        XCTAssertEqual(pitchCues.compactMap { $0["kind"] }, expectedKinds)
+        XCTAssertEqual(Set(cues.compactMap { $0["id"] }).count, cues.count)
+        let cueTimes = cues.compactMap { Double($0["at"] ?? "") }
+        XCTAssertEqual(cueTimes.count, cues.count); XCTAssertEqual(cueTimes, cueTimes.sorted())
+        for cue in cues { XCTAssertGreaterThanOrEqual(Double(cue["elapsed"] ?? "") ?? -1, Double(cue["at"] ?? "") ?? .infinity) }
+        XCTAssertEqual(official(app), before)
+        tap(app.buttons["managerSpectatorPrevious"], app, content: false)
+        let beforeSeek = spectator(app)
+        XCTAssertTrue(cueEntries(beforeSeek).isEmpty)
+        tap(app.buttons["managerSpectatorSkip"], app)
+        let sought = spectator(app)
+        XCTAssertEqual(sought["finished"], "true"); XCTAssertEqual(sought["cueLog"], beforeSeek["cueLog"])
+        XCTAssertEqual(official(app), before)
+        shot(app, "manager-pitch-sequence-silent-seek-no-official-write")
+        attach(["session": session.uuidString, "manager": manager, "official": before, "ready": ready,
+            "flight": flight, "called": called, "paused": paused, "finished": finished, "cues": cues,
+            "beforeSeek": beforeSeek, "sought": sought, "officialAfter": official(app)], "recorded-pitch-order-count-cues-and-readonly-clock")
+    }
+
+    @MainActor func testNextHalfDisplayOnlyThenFailedSameIntentRetryAndReopen() {
+        let session = UUID(), app = launch("inplay-half-failure", session: session)
+        defer { app.terminate() }
+        let manager = open(app), before = official(app), ready = spectator(app)
+        XCTAssertEqual(ready["replaying"], "false"); XCTAssertEqual(ready["finished"], "false")
+        XCTAssertLessThan(number("displayedHalf", ready), number("half", before))
+        let next = app.buttons["managerSpectatorNextHalf"]
+        bounds(next, app); XCTAssertTrue(next.label.contains("이번 공격 넘기기"))
+        tap(next, app, content: false)
+        let latest = spectator(app)
+        XCTAssertEqual(official(app), before, "이미 저장된 다음 반이닝으로 표시는 이동만 합니다.")
+        XCTAssertEqual(latest["finished"], "true"); XCTAssertEqual(latest["replaying"], "false")
+        XCTAssertEqual(latest["displayedHalf"], before["half"])
+        tap(next, app, content: false)
+        XCTAssertTrue(app.staticTexts["managerGameError"].waitForExistence(timeout: 15))
+        let failed = spectator(app), intent = failed["pendingHalfCommandID"] ?? ""
+        XCTAssertNotNil(UUID(uuidString: intent)); XCTAssertEqual(failed["pendingCommandID"], "")
+        XCTAssertEqual(official(app), before)
+        XCTAssertFalse(app.buttons["managerSpectatorPlayPause"].isEnabled)
+        XCTAssertFalse(app.buttons["managerSpectatorPrevious"].isEnabled)
+        XCTAssertFalse(app.buttons["managerSpectatorSkip"].isEnabled)
+        XCTAssertTrue(next.isEnabled); XCTAssertTrue(next.label.contains("재시도"))
+        shot(app, "manager-next-half-failure-keeps-same-command")
+        tap(next, app, content: false)
+        wait("동일 공격 넘기기 명령 한 번 저장", seconds: 30) { self.official(app)["lastCommandID"] == intent }
+        let saved = official(app), shown = spectator(app)
+        XCTAssertEqual(number("revision", saved), number("revision", before) + 1)
+        XCTAssertEqual(number("receiptCount", saved), number("receiptCount", before) + 1)
+        XCTAssertEqual(number("half", saved), number("half", before) + 1)
+        XCTAssertGreaterThan(number("events", saved), number("events", before))
+        for key in ["worldID", "fixtureID", "gameDate", "resultCount", "matchCount", "controlledStarterID", "controlledRotation"] {
+            XCTAssertEqual(saved[key], before[key], key)
+        }
+        XCTAssertEqual(shown["pendingHalfCommandID"], ""); XCTAssertEqual(shown["playing"], "false")
+        XCTAssertEqual(shown["displayedHalf"], saved["half"])
+        shot(app, "manager-next-half-same-intent-saved-one-receipt")
+        app.terminate(); app.launch(); XCTAssertEqual(open(app, manager: manager), manager)
+        XCTAssertEqual(official(app), saved); XCTAssertEqual(spectator(app)["playing"], "false")
+        seekLatest(app)
+        XCTAssertEqual(official(app), saved)
+        attach(["session": session.uuidString, "manager": manager, "ready": ready, "latest": latest,
+            "before": before, "failed": failed, "intent": intent, "saved": saved,
+            "shown": shown, "reopened": official(app), "reopenedViewer": spectator(app)], "next-half-display-only-failure-same-intent-and-reopen")
+    }
+
 }

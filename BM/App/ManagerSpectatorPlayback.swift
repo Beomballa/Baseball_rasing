@@ -17,9 +17,145 @@ enum ManagerSpectatorPlayback {
         return (balls, strikes)
     }
 
+    enum PitchPhase: String {
+        case ready, flight, call, field, finished
+    }
+
+    struct PitchFrame: Equatable {
+        let index: Int
+        var number: Int { index + 1 }
+        let phase: PitchPhase
+        let balls: Int
+        let strikes: Int
+        let caption: String
+        let localProgress: Double
+    }
+
+    private static let pitchSpan = 1.6
+    private static let readyDuration = 0.35
+    private static let pitchArrival = 0.9
+
+    /// A display timetable for recorded outcomes, not measured pitch flight or a new judgement.
+    static func pitchSequenceOffset(of event: ManagerMatchEvent?) -> Double {
+        guard let event, event.presentation != nil, !event.pitches.isEmpty else { return 0 }
+        return Double(event.pitches.count - 1) * pitchSpan + pitchArrival
+    }
+
+    static func totalDuration(of event: ManagerMatchEvent?) -> Double {
+        pitchSequenceOffset(of: event) + duration(of: event)
+    }
+
+    static func pitchFrame(of event: ManagerMatchEvent?, elapsed: Double) -> PitchFrame? {
+        guard let event, event.presentation != nil, !event.pitches.isEmpty,
+              elapsed.isFinite, elapsed >= 0 else { return nil }
+        let last = event.pitches.count - 1
+        let offset = pitchSequenceOffset(of: event)
+        if elapsed >= totalDuration(of: event) {
+            return PitchFrame(index: last, phase: .finished, balls: 0, strikes: 0,
+                              caption: event.outcome.label, localProgress: 1)
+        }
+        if elapsed >= offset {
+            let field = event.pitches[last] == .inPlay
+            return PitchFrame(index: last, phase: field ? .field : .call, balls: 0, strikes: 0,
+                              caption: field ? "인플레이" : event.outcome.label,
+                              localProgress: min(1, (elapsed - offset) / max(0.001, duration(of: event))))
+        }
+        let index = min(last, Int(elapsed / pitchSpan))
+        let within = elapsed - Double(index) * pitchSpan
+        let phase: PitchPhase = within < readyDuration ? .ready : within < pitchArrival ? .flight : .call
+        let countThrough = index + (phase == .call ? 1 : 0)
+        var balls = 0, strikes = 0
+        for pitch in event.pitches.prefix(countThrough) {
+            switch pitch {
+            case .ball: balls += 1
+            case .calledStrike, .swingingStrike: strikes += 1
+            case .foul: strikes = min(2, strikes + 1)
+            case .inPlay: break
+            }
+        }
+        let caption: String
+        let progress: Double
+        switch phase {
+        case .ready:
+            caption = "\(index + 1)구 준비"; progress = within / readyDuration
+        case .flight:
+            caption = "\(index + 1)구 투구"; progress = (within - readyDuration) / (pitchArrival - readyDuration)
+        case .call:
+            switch event.pitches[index] {
+            case .ball: caption = "볼"
+            case .calledStrike: caption = "루킹 스트라이크"
+            case .swingingStrike: caption = "헛스윙"
+            case .foul: caption = "파울"
+            case .inPlay: caption = "인플레이"
+            }
+            progress = (within - pitchArrival) / (pitchSpan - pitchArrival)
+        case .field, .finished:
+            return nil
+        }
+        return PitchFrame(index: index, phase: phase, balls: min(3, balls), strikes: min(2, strikes),
+                          caption: caption, localProgress: min(1, max(0, progress)))
+    }
+
+    struct PitchCue: Identifiable, Equatable {
+        enum Kind: Equatable {
+            case catchBall, contact, call(UmpireCall), crowd
+        }
+        let id: String
+        let at: Double
+        let kind: Kind
+    }
+
+    /// Cue positions share the display timetable and only reuse existing bundled sounds.
+    static func cues(in game: ManagerMatchGame, event: ManagerMatchEvent) -> [PitchCue] {
+        guard event.presentation != nil, !event.pitches.isEmpty else { return [] }
+        var cues: [PitchCue] = []
+        func add(_ kind: PitchCue.Kind, index: Int, at: Double, key: String) {
+            cues.append(PitchCue(id: "\(event.number):\(index):\(key)", at: at, kind: kind))
+        }
+        let last = event.pitches.count - 1
+        for (index, pitch) in event.pitches.enumerated() {
+            let arrival = Double(index) * pitchSpan + pitchArrival
+            let deciding = index == last
+            switch pitch {
+            case .ball:
+                add(.catchBall, index: index, at: arrival, key: "catch")
+                add(.call(deciding && event.outcome == .walk ? .walk : .ball), index: index,
+                    at: arrival + 0.08, key: "call")
+            case .calledStrike, .swingingStrike:
+                add(.catchBall, index: index, at: arrival, key: "catch")
+                add(.call(deciding && event.outcome == .strikeout ? .strikeout : .strike), index: index,
+                    at: arrival + 0.08, key: "call")
+            case .foul, .inPlay:
+                add(.contact, index: index, at: arrival, key: "contact")
+            }
+        }
+        let offset = pitchSequenceOffset(of: event)
+        if event.pitches.last == .inPlay, event.outsAdded > 0 {
+            add(.call(.out), index: last, at: offset + duration(of: event), key: "field-out")
+        }
+        if event.outcome == .homeRun, let scene = event.presentation {
+            let visual = homeRunVisual(in: game, event: event)
+            add(.crowd, index: last, at: offset + visual.flight / visual.duration * scene.stopAt, key: "home-run")
+        }
+        return cues.sorted { $0.at == $1.at ? $0.id < $1.id : $0.at < $1.at }
+    }
+
+    static func cuesCrossed(_ cues: [PitchCue], previous: Double, current: Double,
+                            excluding emittedIDs: Set<String> = []) -> [PitchCue] {
+        guard previous.isFinite, current.isFinite, previous >= 0, current >= previous else { return [] }
+        return cues.filter { $0.at > previous && $0.at <= current && !emittedIDs.contains($0.id) }
+    }
+
     static func duration(of event: ManagerMatchEvent?) -> Double {
         guard let event else { return 0 }
         return event.presentation?.stopAt ?? 2
+    }
+
+    /// Reopening a completed fixture shows its final result; replay starts only by explicit navigation.
+    static func initialElapsed(in game: ManagerMatchGame) -> Double {
+        guard game.complete, let last = game.events.last else { return 0 }
+        let alertEnd = scoreboardAlert(in: game, event: last).map { pitchSequenceOffset(of: last) + $0.end } ?? 0
+        return max(totalDuration(of: last), alertEnd)
     }
 
     static func playbackRate(for event: ManagerMatchEvent?, selectedSpeed: Int) -> Double {

@@ -51,6 +51,9 @@ struct GameMusicRouting {
             }
         })
     }
+    #if DEBUG
+    var verificationTrack: String { routing.track?.rawValue ?? "silence" }
+    #endif
     static func volume(_ stored:Double?) -> Float {
         guard let stored,stored.isFinite else {return 0.35};return Float(min(1,max(0,stored)))
     }

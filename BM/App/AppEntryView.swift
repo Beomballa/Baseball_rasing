@@ -623,6 +623,14 @@ struct AppEntryVerification: View {
                         managerFailureRemaining = false
                         throw CocoaError(.fileWriteOutOfSpace)
                     }
+                    if managerScenario == "inplay-half-failure", managerFailureRemaining,
+                       let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                       let play = object["play"] as? [String: Any],
+                       let receipts = play["receipts"] as? [[String: Any]],
+                       receipts.last.map({ ($0["command"] as? [String: Any])?["advance"] != nil }) == true {
+                        managerFailureRemaining = false
+                        throw CocoaError(.fileWriteOutOfSpace)
+                    }
                     if managerScenario == "pitching-failure", managerFailureRemaining,
                        let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                        let old = try? Data(contentsOf: url),
@@ -792,7 +800,18 @@ struct AppEntryVerification: View {
             if ending {
                 var forecast = game
                 try ManagerMatchEngine.advancePlateAppearance(&forecast)
-                if forecast.complete { return }
+                if forecast.complete {
+                    // The primary ending fixture must exercise the ninth inning's last out,
+                    // rather than passing the regression through a walk-off score.
+                    if career.teamID == "pro-stars" {
+                        guard (16...17).contains(game.half), game.outs == 2,
+                              forecast.events.last?.outsAdded == 1,
+                              forecast.events.last?.outsBefore == 2 else {
+                            throw ManagerPlayError.invalidTransition
+                        }
+                    }
+                    return
+                }
             } else if game.half >= targetHalf, game.canChangePitcher(teamID: career.teamID),
                       game.events.contains(where: { $0.presentation?.play != nil }) { return }
             world = try store.advancePlateAppearance(ManagerAdvanceMatchCommand(id: UUID(), expectedRevision: world.revision,
@@ -813,7 +832,7 @@ struct AppEntryVerification: View {
             if managerScenario == "failure", !FileManager.default.fileExists(atPath: managerFile.path) {
                 try Data("invalid QA manager profile".utf8).write(to: managerFile, options: .atomic)
             }
-            if ["list", "world-write-failure", "world-corrupt", "world-rest-day", "lineup-write-failure", "match-ready", "match-write-failure", "season-records", "season-empty", "season-partial", "season-legacy", "training-ready", "training-write-failure", "training-active", "club-ai-ready", "club-ai-active", "pitching", "pitching-failure", "inplay", "inplay-failure", "inplay-ending"].contains(managerScenario), !FileManager.default.fileExists(atPath: managerFile.path) {
+            if ["list", "world-write-failure", "world-corrupt", "world-rest-day", "lineup-write-failure", "match-ready", "match-write-failure", "season-records", "season-empty", "season-partial", "season-legacy", "training-ready", "training-write-failure", "training-active", "club-ai-ready", "club-ai-active", "pitching", "pitching-failure", "inplay", "inplay-failure", "inplay-half-failure", "inplay-ending"].contains(managerScenario), !FileManager.default.fileExists(atPath: managerFile.path) {
                 let managers = ManagerCareerStore(url: managerFile)
                 for teamID in ["pro-stars", "pro-gears"] {
                     var draft = managerScenario.hasPrefix("inplay")
