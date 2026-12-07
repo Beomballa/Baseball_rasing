@@ -18,6 +18,7 @@ struct ManagerMatchProjection: Equatable {
         var game = ManagerMatchGame(fixture: fixture, seed: seed, rngState: seed, rules: rules,
                                    home: home, away: away, inningRuns: ManagerMatchGame.emptyInnings(rules))
         if rules.pitchingVersion == 1 { game.pitching = ManagerMatchPitching(managedTeamID: managedTeamID) }
+        if rules.tacticsVersion == 1 { game.tactics = ManagerMatchTactics(managedTeamID: managedTeamID) }
         try game.validate()
         return game
     }
@@ -57,6 +58,16 @@ struct ManagerMatchProjection: Equatable {
         game = next
     }
 
+    static func applyTacticsChange(_ game: inout ManagerMatchGame, commandID: UUID,
+                                   batting: ManagerBattingTactic, pitching: ManagerPitchingTactic) throws {
+        try game.validate()
+        var next = game
+        try next.recordTacticsChange(ManagerTacticsChange(eventCount: game.events.count,
+            commandID: commandID, batting: batting, pitching: pitching))
+        try next.validate()
+        game = next
+    }
+
     private static func appendPitcherChange(_ game: inout ManagerMatchGame, to incomingID: UUID,
                                             source: ManagerPitcherChangeSource) throws {
         try game.recordPitcherChange(ManagerPitcherChange(eventCount: game.events.count, half: game.half,
@@ -72,16 +83,18 @@ struct ManagerMatchProjection: Equatable {
         guard (1...128).contains(maximumPitches),
               let storedBatter = game.battingTeam.player(game.battingTeam.lineup.battingOrder[game.nextOrder]),
               let pitcher = game.defendingTeam.player(game.currentPitcherID(for: game.defendingTeam)) else { throw ManagerMatchError.pitchLimit }
-        let batter = effectiveBatter(storedBatter, plateAppearances: game.battingStats(for: storedBatter.id).plateAppearances,
-                                     policyVersion: game.rules.battingFatigueVersion)
+        let fatigueAdjusted = effectiveBatter(storedBatter, plateAppearances: game.battingStats(for: storedBatter.id).plateAppearances,
+                                              policyVersion: game.rules.battingFatigueVersion)
+        let batter = ManagerTacticsRules.effectiveBatter(fatigueAdjusted, using: game.activeTactics?.batting ?? .balanced)
+        let pitchingTactic = game.activeTactics?.pitching ?? .balanced
         let workload = game.pitchingStats(for: pitcher.id).pitches
         let pressure = game.bases.contains { $0 != nil } || game.half >= 16
         var rng = game.rngState, balls = 0, strikes = 0
         var pitches: [ManagerMatchPitch] = []
         var outcome: ManagerMatchOutcome?
-        var projection = project(batter: batter, pitcher: pitcher, pitches: workload, pressure: pressure)
+        var projection = project(batter: batter, pitcher: pitcher, pitches: workload, pressure: pressure, pitching: pitchingTactic)
         for count in 0..<maximumPitches {
-            projection = project(batter: batter, pitcher: pitcher, pitches: workload + count, pressure: pressure)
+            projection = project(batter: batter, pitcher: pitcher, pitches: workload + count, pressure: pressure, pitching: pitchingTactic)
             let zone = draw(&rng) < projection.zoneChance
             let swing = draw(&rng) < (zone ? 1 - projection.takeChance : projection.chaseChance)
             let pitch: ManagerMatchPitch
@@ -112,6 +125,7 @@ struct ManagerMatchProjection: Equatable {
             event = try fairBall(in: game, batter: batter, pitcher: pitcher, pitches: pitches,
                                  projection: projection, rng: &rng, capturePresentation: capturePresentation)
         }
+        event.tactics = game.activeTactics
         if game.outs + event.outsAdded == 3 && event.outcome == .strikeout { event.thirdOut = .strikeout }
         if capturePresentation, event.presentation == nil {
             event.presentation = ManagerMatchScene(play: nil, stopAt: ManagerMatchScene.terminalDuration(for: event.outcome))
@@ -136,7 +150,8 @@ struct ManagerMatchProjection: Equatable {
     /// manager-match-v1 balance projection, not the player's pitch-type or personal-PA model.
     /// Velocity/stuff/breaking form quality; control governs zone frequency; stamina forms per-pitch workload.
     /// Contact/discipline/mental govern swings and fair contact, power the ball/HR; speed/defense/arm go to field rules.
-    static func project(batter: ManagerWorldPlayer, pitcher: ManagerWorldPlayer, pitches: Int, pressure: Bool) -> ManagerMatchProjection {
+    static func project(batter: ManagerWorldPlayer, pitcher: ManagerWorldPlayer, pitches: Int, pressure: Bool,
+                        pitching: ManagerPitchingTactic = .balanced) -> ManagerMatchProjection {
         let bat = batter.abilities, arm = pitcher.abilities
         let ability = MatchAbilityStats(mental: arm.mental, velocity: arm.velocity, control: arm.control,
                                        stuff: arm.stuff, stamina: arm.stamina, fatigue: pitcher.fatigue)
@@ -149,7 +164,7 @@ struct ManagerMatchProjection: Equatable {
         let quality = clamp(0.52 + (bat.contact - 50) * 0.003 + (bat.discipline - 50) * 0.001
                             + (ability.hitChance(quality: pitchQuality) - 0.27) * 0.7 + composure, 0.05, 0.98)
         let hr = clamp(ability.homeRunChance(quality: pitchQuality) * (0.08 + bat.power / 170), 0.005, 0.12)
-        return ManagerMatchProjection(zoneChance: clamp(0.56 + (arm.control - 50) * 0.0025, 0.35, 0.75),
+        return ManagerMatchProjection(zoneChance: clamp(0.56 + (arm.control - 50) * 0.0025 + pitching.zoneAdjustment, 0.35, 0.75),
             chaseChance: clamp(0.22 - (bat.discipline - 50) * 0.002, 0.08, 0.38),
             takeChance: clamp(0.24 + (bat.discipline - 50) * 0.001, 0.12, 0.4), contactChance: contact,
             foulChance: clamp(0.24 + (pitchQuality - 0.45) * 0.08, 0.14, 0.35), pitchQuality: pitchQuality,
@@ -251,6 +266,7 @@ struct ManagerMatchProjection: Equatable {
             pitches: pitches, outcome: outcome, outsBefore: game.outs, outsAdded: retiredIDs.count,
             basesBefore: game.bases, basesAfter: after, scored: scoredIDs, retired: retiredIDs,
             rbi: min(play.rbi, scoredIDs.count), fielderID: fielder, rngBefore: game.rngState, rngAfter: rngAfter)
+        event.tactics = game.activeTactics
         let hitter = play.runners.first { $0.from == 0 }
         event.batterSafeBase = max(play.hitBases, min(3, hitter.map { $0.out ? max(0, $0.destination - 1) : $0.destination } ?? 0))
         if game.outs + retiredIDs.count == 3 {

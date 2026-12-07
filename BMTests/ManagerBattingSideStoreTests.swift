@@ -52,6 +52,9 @@ import XCTest
         var play = try XCTUnwrap(object["play"] as? [String: Any])
         var matches = try XCTUnwrap(play["matches"] as? [[String: Any]])
         var game = try XCTUnwrap(matches[0]["game"] as? [String: Any])
+        var rules = try XCTUnwrap(game["rules"] as? [String: Any])
+        rules["version"] = 3; rules.removeValue(forKey: "tacticsVersion"); game["rules"] = rules
+        game.removeValue(forKey: "tactics")
         for key in ["home", "away"] {
             var team = try XCTUnwrap(game[key] as? [String: Any]); team.removeValue(forKey: "battingSides"); game[key] = team
         }

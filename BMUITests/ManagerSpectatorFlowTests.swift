@@ -42,7 +42,7 @@ final class ManagerSpectatorFlowTests: XCTestCase {
         // The board is a read-only group; its separate toggle retains 44pt/hit checks.
         let displayOnly = fieldDisplay || target.identifier == "managerSpectatorStadiumScoreboard"
             || target.identifier == "managerSpectatorPitchReceipt" || target.identifier == "managerBatterSpriteBounds"
-        let names = ["managerPitchingScroll", "managerGameInformationScroll", "managerGameScroll", "managerWorldScroll"]
+        let names = ["managerTacticsScroll", "managerPitchingScroll", "managerGameInformationScroll", "managerGameScroll", "managerWorldScroll"]
         let preferred = names.map { app.scrollViews[$0] }.first {
             $0.exists && $0.frame.intersection(app.frame).height > 44
                 && $0.descendants(matching: .any).matching(identifier: target.identifier).firstMatch.exists
@@ -1010,6 +1010,126 @@ final class ManagerSpectatorFlowTests: XCTestCase {
 
     @MainActor func testLargestStoredBatterBoxesAndJerseyRemainVisible() {
         storedBatterSides(large: true)
+    }
+
+    @MainActor private func openTactics(_ app: XCUIApplication) -> [String: String] {
+        tap(app.buttons["managerTacticsOpen"], app, content: false)
+        let alert = element("managerTacticsAlert", app)
+        XCTAssertTrue(alert.waitForExistence(timeout: 10))
+        XCTAssertGreaterThanOrEqual(alert.frame.minX, app.frame.minX)
+        XCTAssertLessThanOrEqual(alert.frame.maxX, app.frame.maxX)
+        XCTAssertGreaterThanOrEqual(alert.frame.minY, app.frame.minY)
+        XCTAssertLessThanOrEqual(alert.frame.maxY, app.frame.maxY)
+        XCTAssertFalse(app.buttons["managerSpectatorPlayPause"].isHittable)
+        bounds(app.buttons["managerTacticsCancel"], app)
+        return read("managerTacticsState", app)
+    }
+
+    @MainActor private func assertTacticsKeepPA(_ before: [String: String], _ after: [String: String]) {
+        for key in ["worldID", "fixtureID", "gameDate", "half", "outs", "homeScore", "awayScore", "events", "rngState",
+                    "resultCount", "matchCount", "controlledStarterID", "controlledPitcherID", "controlledRotation",
+                    "homeSideCount", "awaySideCount", "battingSideCount"] {
+            XCTAssertEqual(after[key], before[key], "전술 설정으로 기존 PA/선수/방향을 바꾸지 않습니다: " + key)
+        }
+    }
+
+    @MainActor func testTacticsCancelSaveActualNextPAAndReopenKeepSavedSceneAndRNG() {
+        let session = UUID(), app = launch("tactics", session: session); defer { app.terminate() }
+        let manager = open(app), before = official(app), viewer = spectator(app)
+        XCTAssertEqual(before["tacticsPolicy"], "1"); XCTAssertEqual(before["nextBattingTactic"], "balanced")
+        bounds(app.buttons["managerTacticsOpen"], app)
+        _ = openTactics(app)
+        tap(app.buttons["managerTacticsBatting-contact"], app)
+        tap(app.buttons["managerTacticsPitching-attack"], app)
+        tap(app.buttons["managerTacticsCancel"], app, content: false)
+        wait("전술 취소로 관전 복귀") { !self.element("managerTacticsAlert", app).exists }
+        XCTAssertEqual(official(app), before)
+        XCTAssertEqual(spectator(app)["elapsed"], viewer["elapsed"])
+        let reset = openTactics(app)
+        XCTAssertEqual(reset["draftBatting"], "balanced"); XCTAssertEqual(reset["draftPitching"], "balanced")
+        tap(app.buttons["managerTacticsBatting-contact"], app)
+        tap(app.buttons["managerTacticsPitching-attack"], app)
+        shot(app, "manager-tactics-selected-inplay-plan")
+        tap(app.buttons["managerTacticsConfirm"], app, content: false)
+        wait("전술 저장 후 관전 복귀") { !self.element("managerTacticsAlert", app).exists }
+        let saved = official(app), oldScene = spectator(app)
+        assertTacticsKeepPA(before, saved)
+        XCTAssertEqual(number("revision", saved), number("revision", before) + 1)
+        XCTAssertEqual(number("receiptCount", saved), number("receiptCount", before) + 1)
+        XCTAssertEqual(number("tacticsChangeCount", saved), 1)
+        XCTAssertEqual(saved["nextBattingTactic"], "contact"); XCTAssertEqual(saved["nextPitchingTactic"], "attack")
+        XCTAssertEqual(oldScene["actualBattingTactic"], "balanced")
+        XCTAssertEqual(oldScene["actualPitchingTactic"], "balanced")
+        XCTAssertEqual(oldScene["elapsed"], viewer["elapsed"], "저장한 현재 플레이를 재시작하거나 재판정하지 않습니다.")
+        seekLatest(app)
+        tap(app.buttons["managerSpectatorPlayPause"], app, content: false)
+        wait("저장한 지시를 다음 실제 타석에 적용", seconds: 30) {
+            self.number("events", self.official(app)) > self.number("events", saved)
+        }
+        if spectator(app)["playing"] == "true" { tap(app.buttons["managerSpectatorPlayPause"], app, content: false) }
+        let advanced = official(app), own = advanced["controlledTeamID"]
+        XCTAssertNotNil(own); XCTAssertFalse((own ?? "").isEmpty)
+        XCTAssertEqual(advanced["lastActualBattingTactic"], advanced["lastTacticsBattingTeamID"] == own ? "contact" : "balanced")
+        XCTAssertEqual(advanced["lastActualPitchingTactic"], advanced["lastTacticsPitchingTeamID"] == own ? "attack" : "balanced")
+        XCTAssertEqual(number("tacticsChangeCount", advanced), 1)
+        tap(app.buttons["managerGameInformationOpen"], app, content: false)
+        tap(app.buttons["managerGameReload"], app)
+        tap(app.buttons["managerGameInformationClose"], app, content: false)
+        XCTAssertEqual(official(app), advanced)
+        app.terminate(); app.launch(); _ = open(app)
+        XCTAssertEqual(official(app), advanced)
+        attach(["session": session.uuidString, "manager": manager, "before": before, "saved": saved,
+                "oldScene": oldScene, "advanced": advanced, "reopened": official(app)], "actual-tactics-next-pa-and-readonly-current-scene")
+    }
+
+    @MainActor func testTacticsFailedWriteSameIntentRetryKeepsDraftAndAddsOneReceipt() {
+        let session = UUID(), app = launch("tactics-failure", session: session); defer { app.terminate() }
+        _ = open(app); let before = official(app)
+        _ = openTactics(app)
+        tap(app.buttons["managerTacticsBatting-power"], app)
+        tap(app.buttons["managerTacticsPitching-lure"], app)
+        tap(app.buttons["managerTacticsConfirm"], app, content: false)
+        XCTAssertTrue(element("managerTacticsFailure", app).waitForExistence(timeout: 10))
+        let failed = read("managerTacticsState", app), id = failed["pendingCommandID"] ?? ""
+        XCTAssertNotNil(UUID(uuidString: id))
+        XCTAssertEqual(failed["draftBatting"], "power"); XCTAssertEqual(failed["draftPitching"], "lure")
+        XCTAssertEqual(official(app), before)
+        XCTAssertFalse(app.buttons["managerTacticsBatting-contact"].isEnabled)
+        shot(app, "manager-tactics-write-failure-retained-draft")
+        tap(app.buttons["managerTacticsConfirm"], app, content: false)
+        wait("같은 전술 요청 재시도 성공") { !self.element("managerTacticsAlert", app).exists }
+        let saved = official(app)
+        assertTacticsKeepPA(before, saved)
+        XCTAssertEqual(saved["lastTacticsCommandID"], id)
+        XCTAssertEqual(number("tacticsChangeCount", saved), 1)
+        XCTAssertEqual(number("receiptCount", saved), number("receiptCount", before) + 1)
+        XCTAssertEqual(number("revision", saved), number("revision", before) + 1)
+        _ = openTactics(app)
+        XCTAssertFalse(app.buttons["managerTacticsConfirm"].isEnabled)
+        tap(app.buttons["managerTacticsCancel"], app, content: false)
+        XCTAssertEqual(official(app), saved)
+        attach(["session": session.uuidString, "before": before, "failed": failed, "saved": saved], "tactics-same-intent-single-receipt")
+    }
+
+    @MainActor func testLargestTacticsPlanControlsAndCurrentSceneStayReadable() {
+        let session = UUID(), app = launch("tactics", session: session, large: true); defer { app.terminate() }
+        _ = open(app); let before = official(app)
+        bounds(app.buttons["managerTacticsOpen"], app)
+        _ = openTactics(app)
+        tap(app.buttons["managerTacticsBatting-power"], app)
+        tap(app.buttons["managerTacticsPitching-lure"], app)
+        for id in ["managerTacticsConfirm", "managerTacticsCancel"] { bounds(app.buttons[id], app) }
+        XCTAssertEqual(read("managerTacticsState", app)["draftBatting"], "power")
+        XCTAssertEqual(read("managerTacticsState", app)["draftPitching"], "lure")
+        shot(app, "manager-tactics-largest-selected-plan-and-buttons")
+        tap(app.buttons["managerTacticsConfirm"], app, content: false)
+        wait("큰 글자 전술 저장과 복귀") { !self.element("managerTacticsAlert", app).exists }
+        let saved = official(app)
+        assertTacticsKeepPA(before, saved)
+        XCTAssertEqual(saved["nextBattingTactic"], "power"); XCTAssertEqual(saved["nextPitchingTactic"], "lure")
+        dockBounds(app); bounds(app.buttons["managerTacticsOpen"], app)
+        shot(app, "manager-tactics-largest-returned-inplay-dock")
+        attach(["session": session.uuidString, "before": before, "saved": saved], "largest-tactics-plan-actual-values")
     }
 
 }

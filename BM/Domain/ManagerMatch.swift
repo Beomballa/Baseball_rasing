@@ -5,12 +5,16 @@ struct ManagerMatchRules: Codable, Equatable {
     let maximumInnings: Int
     var battingFatigueVersion: Int? = nil
     var pitchingVersion: Int? = nil
+    var tacticsVersion: Int? = nil
 
     func validate() throws {
         let legacy = pitchingVersion == nil && ((version == 1 && battingFatigueVersion == nil)
             || (version == 2 && battingFatigueVersion == 1))
         let pitching = version == 3 && pitchingVersion == 1 && (battingFatigueVersion == nil || battingFatigueVersion == 1)
-        guard [9, 10, 12].contains(maximumInnings), legacy || pitching else {
+        let tactics = version == 4 && tacticsVersion == 1 && pitchingVersion == 1
+            && (battingFatigueVersion == nil || battingFatigueVersion == 1)
+        guard [9, 10, 12].contains(maximumInnings),
+              ((legacy || pitching) && tacticsVersion == nil) || tactics else {
             throw ManagerMatchError.invalidRecord
         }
     }
@@ -197,6 +201,7 @@ struct ManagerMatchEvent: Codable, Equatable {
     var thirdOut: ManagerThirdOut = .none
     var batterSafeBase: Int = 0
     var presentation: ManagerMatchScene? = nil
+    var tactics: ManagerEventTactics? = nil
 
     static func expectedRNGAfter(before: UInt64, pitches: [ManagerMatchPitch], outcome: ManagerMatchOutcome) -> UInt64 {
         let pitchDraws = pitches.reduce(0) { count, pitch in
@@ -250,6 +255,7 @@ struct ManagerMatchGame: Codable, Equatable {
     var events: [ManagerMatchEvent] = []
     var complete = false
     var pitching: ManagerMatchPitching? = nil
+    var tactics: ManagerMatchTactics? = nil
 
     var battingTeam: ManagerMatchTeam { half.isMultiple(of: 2) ? away : home }
     var defendingTeam: ManagerMatchTeam { half.isMultiple(of: 2) ? home : away }
@@ -267,12 +273,21 @@ struct ManagerMatchGame: Codable, Equatable {
                   pitching.managedTeamID.map({ $0 == home.teamID || $0 == away.teamID }) ?? true,
                   pitching.changes.count <= 14 else { throw ManagerMatchError.invalidRecord }
         } else if pitching != nil { throw ManagerMatchError.invalidRecord }
+        if rules.tacticsVersion == 1 {
+            guard let tactics, tactics.version == 1,
+                  tactics.managedTeamID == pitching?.managedTeamID else { throw ManagerMatchError.invalidRecord }
+        } else if tactics != nil { throw ManagerMatchError.invalidRecord }
         var replay = ManagerMatchGame(fixture: fixture, seed: seed, rngState: seed, rules: rules,
                                      home: home, away: away, inningRuns: Self.emptyInnings(rules))
         replay.pitching = pitching.map { ManagerMatchPitching(managedTeamID: $0.managedTeamID) }
+        replay.tactics = tactics.map { ManagerMatchTactics(managedTeamID: $0.managedTeamID) }
         let changes = pitching?.changes ?? []
-        var changeIndex = 0
+        let instructions = tactics?.changes ?? []
+        var changeIndex = 0, instructionIndex = 0
         for event in events {
+            while instructions.indices.contains(instructionIndex), instructions[instructionIndex].eventCount == replay.events.count {
+                try replay.recordTacticsChange(instructions[instructionIndex]); instructionIndex += 1
+            }
             while changes.indices.contains(changeIndex), changes[changeIndex].eventCount == replay.events.count {
                 try replay.recordPitcherChange(changes[changeIndex]); changeIndex += 1
             }
@@ -283,7 +298,10 @@ struct ManagerMatchGame: Codable, Equatable {
         while changes.indices.contains(changeIndex), changes[changeIndex].eventCount == replay.events.count {
             try replay.recordPitcherChange(changes[changeIndex]); changeIndex += 1
         }
-        guard changeIndex == changes.count else { throw ManagerMatchError.invalidRecord }
+        while instructions.indices.contains(instructionIndex), instructions[instructionIndex].eventCount == replay.events.count {
+            try replay.recordTacticsChange(instructions[instructionIndex]); instructionIndex += 1
+        }
+        guard changeIndex == changes.count, instructionIndex == instructions.count else { throw ManagerMatchError.invalidRecord }
         guard self == replay else { throw ManagerMatchError.invalidRecord }
     }
 
@@ -312,7 +330,8 @@ struct ManagerMatchGame: Codable, Equatable {
         guard !complete, inningRuns.indices.contains(half), inningRuns[half] != nil,
               event.number == events.count, event.half == half, event.outsBefore == outs,
               event.basesBefore == bases, event.basesAfter.count == 3,
-              event.rngBefore == rngState,
+              event.rngBefore == rngState, event.tactics == activeTactics,
+              (rules.tacticsVersion == 1) == (event.tactics != nil),
               event.rngAfter == ManagerMatchEvent.expectedRNGAfter(before: rngState, pitches: event.pitches, outcome: event.outcome),
               battingTeam.lineup.battingOrder.indices.contains(nextOrder),
               event.batterID == battingTeam.lineup.battingOrder[nextOrder], event.pitcherID == currentPitcherID(for: defendingTeam),
