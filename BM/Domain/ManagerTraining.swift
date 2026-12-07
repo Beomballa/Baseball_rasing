@@ -321,7 +321,8 @@ enum ManagerTrainingError: LocalizedError {
         var plateAppearances = 0
         var pitches = 0
         var stamina: Double?
-        var participated: Bool { plateAppearances > 0 || pitches > 0 }
+        var fielded = false
+        var participated: Bool { plateAppearances > 0 || pitches > 0 || fielded }
         var amount: Double {
             Double(plateAppearances) + Double(pitches) * (0.3 + 0.002 * (100 - (stamina ?? 100)))
         }
@@ -333,6 +334,11 @@ enum ManagerTrainingError: LocalizedError {
         for match in world.play?.matches ?? [] where match.completedRevision != nil && match.game.fixture.date == date {
             let game = match.game
             guard game.complete else { throw ManagerTrainingError.invalidState }
+            for team in [game.home, game.away] {
+                if let ids = game.appearedBatterIDs(teamID: team.teamID) {
+                    for id in ids { workload[id, default: Workload()].fielded = true }
+                }
+            }
             let snapshots = game.home.players + game.away.players
             guard Set(snapshots.map(\.id)).count == snapshots.count else { throw ManagerTrainingError.invalidState }
             let players = Dictionary(uniqueKeysWithValues: snapshots.map { ($0.id, $0) })

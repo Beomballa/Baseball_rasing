@@ -19,6 +19,7 @@ struct ManagerMatchProjection: Equatable {
                                    home: home, away: away, inningRuns: ManagerMatchGame.emptyInnings(rules))
         if rules.pitchingVersion == 1 { game.pitching = ManagerMatchPitching(managedTeamID: managedTeamID) }
         if rules.tacticsVersion == 1 { game.tactics = ManagerMatchTactics(managedTeamID: managedTeamID) }
+        if rules.battingChangeVersion == 1 { game.battingChanges = ManagerMatchBattingChanges(managedTeamID: managedTeamID) }
         try game.validate()
         return game
     }
@@ -64,6 +65,19 @@ struct ManagerMatchProjection: Equatable {
         var next = game
         try next.recordTacticsChange(ManagerTacticsChange(eventCount: game.events.count,
             commandID: commandID, batting: batting, pitching: pitching))
+        try next.validate()
+        game = next
+    }
+
+    static func applyBatterChange(_ game: inout ManagerMatchGame, commandID: UUID, incomingID: UUID) throws {
+        try game.validate()
+        guard let outgoingID = game.nextBatterID, let position = game.pinchHitPosition(teamID: game.battingTeam.teamID) else {
+            throw ManagerMatchError.invalidRecord
+        }
+        var next = game
+        try next.recordBattingChange(ManagerBattingChange(eventCount: game.events.count, commandID: commandID,
+            teamID: game.battingTeam.teamID, orderIndex: game.nextOrder, outgoingID: outgoingID,
+            incomingID: incomingID, position: position))
         try next.validate()
         game = next
     }

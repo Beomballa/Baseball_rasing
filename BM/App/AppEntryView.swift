@@ -623,6 +623,14 @@ struct AppEntryVerification: View {
                         managerFailureRemaining = false
                         throw CocoaError(.fileWriteOutOfSpace)
                     }
+                    if managerScenario == "batting-change-failure", managerFailureRemaining,
+                       let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                       let play = object["play"] as? [String: Any],
+                       let receipts = play["receipts"] as? [[String: Any]],
+                       receipts.last.map({ ($0["command"] as? [String: Any])?["changeBatter"] != nil }) == true {
+                        managerFailureRemaining = false
+                        throw CocoaError(.fileWriteOutOfSpace)
+                    }
                     if managerScenario == "tactics-failure", managerFailureRemaining,
                        let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                        let play = object["play"] as? [String: Any],
@@ -829,6 +837,19 @@ struct AppEntryVerification: View {
         throw ManagerMatchError.plateAppearanceLimit
     }
 
+    /// Stop at an actual own-team boundary with a legal bench alternative, without changing a result.
+    @MainActor private func prepareBatterChangeWorld(_ career: ManagerCareer, profileURL: URL) throws {
+        let store = ManagerWorldStore(profileURL: profileURL)
+        guard var world = try store.load(for: career) else { throw ManagerPlayError.invalidTransition }
+        for _ in 0..<90 {
+            guard let game = world.play?.activeMatch?.game else { throw ManagerPlayError.invalidTransition }
+            if game.canChangeBatter(teamID: career.teamID) { return }
+            world = try store.advancePlateAppearance(ManagerAdvanceMatchCommand(id: UUID(), expectedRevision: world.revision,
+                expectedGameDate: world.gameDate, fixtureID: game.fixture.id, expectedEventCount: game.events.count), for: career)
+        }
+        throw ManagerMatchError.plateAppearanceLimit
+    }
+
     @MainActor private func prepare() {
         do {
             let args = ProcessInfo.processInfo.arguments
@@ -840,10 +861,10 @@ struct AppEntryVerification: View {
             if managerScenario == "failure", !FileManager.default.fileExists(atPath: managerFile.path) {
                 try Data("invalid QA manager profile".utf8).write(to: managerFile, options: .atomic)
             }
-            if ["list", "world-write-failure", "world-corrupt", "world-rest-day", "lineup-write-failure", "match-ready", "match-write-failure", "season-records", "season-leaders", "season-empty", "season-partial", "season-legacy", "training-ready", "training-write-failure", "training-active", "club-ai-ready", "club-ai-active", "pitching", "pitching-failure", "inplay", "inplay-failure", "inplay-half-failure", "inplay-ending", "tactics", "tactics-failure"].contains(managerScenario), !FileManager.default.fileExists(atPath: managerFile.path) {
+            if ["list", "world-write-failure", "world-corrupt", "world-rest-day", "lineup-write-failure", "match-ready", "match-write-failure", "season-records", "season-leaders", "season-empty", "season-partial", "season-legacy", "training-ready", "training-write-failure", "training-active", "club-ai-ready", "club-ai-active", "pitching", "pitching-failure", "inplay", "inplay-failure", "inplay-half-failure", "inplay-ending", "tactics", "tactics-failure", "batting-change", "batting-change-failure"].contains(managerScenario), !FileManager.default.fileExists(atPath: managerFile.path) {
                 let managers = ManagerCareerStore(url: managerFile)
                 for teamID in ["pro-stars", "pro-gears"] {
-                    var draft = (managerScenario.hasPrefix("inplay") || managerScenario.hasPrefix("tactics"))
+                    var draft = (managerScenario.hasPrefix("inplay") || managerScenario.hasPrefix("tactics") || managerScenario.hasPrefix("batting-change"))
                         ? ManagerDraft(id: ManagerWorldGeneration.identity("manager-inplay-qa/" + teamID)) : ManagerDraft()
                     draft.name = "한지훈"; draft.teamID = teamID
                     _ = try managers.create(draft)
@@ -871,9 +892,10 @@ struct AppEntryVerification: View {
                         try prepareSeasonWorld(career, profileURL: managerFile, sample: sample)
                     }
                 }
-                if managerScenario.hasPrefix("inplay") || managerScenario.hasPrefix("tactics") {
+                if managerScenario.hasPrefix("inplay") || managerScenario.hasPrefix("tactics") || managerScenario.hasPrefix("batting-change") {
                     for career in try managers.load() {
                         try prepareInplayWorld(career, profileURL: managerFile, ending: managerScenario == "inplay-ending")
+                        if managerScenario.hasPrefix("batting-change") { try prepareBatterChangeWorld(career, profileURL: managerFile) }
                     }
                 }
                 if managerScenario == "pitching" || managerScenario == "pitching-failure" {

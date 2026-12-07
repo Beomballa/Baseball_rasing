@@ -13,6 +13,10 @@ import QuartzCore
     @State private var pending: ManagerAdvanceMatchCommand?
     @State private var pendingHalf: ManagerAdvanceMatchCommand?
     @State private var pendingChange: ManagerChangePitcherCommand?
+    @State private var pendingBatter: ManagerChangeBatterCommand?
+    @State private var selectedBatterID: UUID?
+    @State private var batterChangeTab = false
+    @State private var batterChangeFailure: String?
     @State private var pendingTactics: ManagerSetTacticsCommand?
     @State private var tacticsDraft = ManagerTacticsPlan.balanced
     @State private var tacticsOpen = false
@@ -462,11 +466,11 @@ import QuartzCore
     }
 
     private func pitchingButton(_ game: ManagerMatchGame) -> some View {
-        dockButton(pendingChange == nil ? (typeSize.isAccessibilitySize ? "투수" : "투수·불펜") : "교체 재시도") {
+        dockButton(pendingChange == nil && pendingBatter == nil ? (typeSize.isAccessibilitySize ? "교체" : "선수 교체") : "교체 재시도") {
             guard !tacticsOpen, pendingTactics == nil else { return }
-            pause(); selectedPitcherID = pendingChange?.incomingPitcherID; pitchingOpen = true
-        }.disabled(saving || pending != nil || pendingHalf != nil || pendingTactics != nil || !atCurrentPosition)
-            .accessibilityLabel(pendingChange == nil ? "투수·불펜" : "교체 재시도").accessibilityIdentifier("managerPitchingOpen")
+            pause(); selectedPitcherID = pendingChange?.incomingPitcherID; selectedBatterID = pendingBatter?.incomingBatterID; batterChangeTab = pendingBatter != nil; pitchingOpen = true
+        }.disabled(saving || pending != nil || pendingHalf != nil || pendingTactics != nil)
+            .accessibilityLabel(pendingChange == nil && pendingBatter == nil ? "선수 교체 · 투수·불펜 또는 대타" : "교체 재시도").accessibilityIdentifier("managerPitchingOpen")
     }
 
     private var informationButton: some View {
@@ -504,16 +508,16 @@ import QuartzCore
             }
             HStack(spacing: 6) {
                 dockButton("이전 플레이", action: previousPlay)
-                    .disabled(saving || pending != nil || pendingHalf != nil || pendingTactics != nil || game.events.isEmpty || (replaying && displayedEvent == 0))
+                    .disabled(saving || pending != nil || pendingHalf != nil || pendingTactics != nil || pendingBatter != nil || game.events.isEmpty || (replaying && displayedEvent == 0))
                     .accessibilityIdentifier("managerSpectatorPrevious")
                 dockButton(saving ? "저장 중" : pending != nil ? "다시 시도" : playing ? "일시정지"
                            : game.complete && sceneFinished && !replaying ? "경기 종료" : "재생", primary: true, action: togglePlayback)
-                    .disabled(saving || pendingHalf != nil || pendingChange != nil || pendingTactics != nil || (game.complete && (selectedEvent == nil || (sceneFinished && !replaying))))
+                    .disabled(saving || pendingHalf != nil || pendingChange != nil || pendingTactics != nil || pendingBatter != nil || (game.complete && (selectedEvent == nil || (sceneFinished && !replaying))))
                     .accessibilityLabel(playLabel(game)).accessibilityIdentifier("managerSpectatorPlayPause")
                 dockButton(replaying ? "최신으로" : pendingHalf != nil ? "재시도" : typeSize.isAccessibilitySize ? "공격 넘김" : "이번 공격 넘기기") {
                     advanceToNextHalf(expectedHalf: visibleHalf, latestOnly: latestOnly)
                 }
-                    .disabled(saving || pending != nil || pendingChange != nil || pendingTactics != nil || (game.complete && atCurrentPosition))
+                    .disabled(saving || pending != nil || pendingChange != nil || pendingTactics != nil || pendingBatter != nil || (game.complete && atCurrentPosition))
                     .accessibilityLabel(replaying ? "최신으로" : pendingHalf != nil ? "이번 공격 넘기기 저장 재시도" : "이번 공격 넘기기")
                     .accessibilityIdentifier("managerSpectatorNextHalf")
             }
@@ -525,13 +529,13 @@ import QuartzCore
     private func tacticsButton(_ game: ManagerMatchGame) -> some View {
         dockButton(pendingTactics == nil ? "전술" : typeSize.isAccessibilitySize ? "재시도" : "전술 재시도",
                    primary: game.currentTactics(for: career.teamID) != .balanced) {
-            guard !pitchingOpen, !saving, pendingChange == nil, pending == nil, pendingHalf == nil,
+            guard !pitchingOpen, !saving, pendingChange == nil, pendingBatter == nil, pending == nil, pendingHalf == nil,
                   !replaying, let live = self.game, !live.complete, live.rules.tacticsVersion == 1 else { return }
             pause()
             tacticsDraft = pendingTactics.map { ManagerTacticsPlan(batting: $0.batting, pitching: $0.pitching) }
                 ?? game.currentTactics(for: career.teamID)
             tacticsOpen = true
-        }.disabled(saving || pending != nil || pendingHalf != nil || pendingChange != nil || replaying
+        }.disabled(saving || pending != nil || pendingHalf != nil || pendingChange != nil || pendingBatter != nil || replaying
                    || game.complete || game.rules.tacticsVersion != 1)
             .accessibilityLabel(pendingTactics == nil ? "전술 설정" : "전술 저장 재시도")
             .accessibilityValue(game.currentTactics(for: career.teamID).batting.label + ", "
@@ -608,12 +612,12 @@ import QuartzCore
             }.padding(12).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).background(panel)
                 .overlay(Rectangle().strokeBorder(selected ? gold : ManagerInfoPalette.rule, lineWidth: selected ? 2 : 1))
                 .contentShape(Rectangle())
-        }.buttonStyle(.plain).disabled(saving || pendingTactics != nil)
+        }.buttonStyle(.plain).disabled(saving || pendingTactics != nil || pendingBatter != nil)
             .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private var canConfirmTactics: Bool {
-        guard !saving, !replaying, let game, !game.complete, game.rules.tacticsVersion == 1,
+        guard !saving, pendingBatter == nil, !replaying, let game, !game.complete, game.rules.tacticsVersion == 1,
               game.tactics?.managedTeamID == career.teamID else { return false }
         return pendingTactics != nil || game.currentTactics(for: career.teamID) != tacticsDraft
     }
@@ -839,7 +843,7 @@ import QuartzCore
             Color.black.opacity(0.58).ignoresSafeArea().accessibilityHidden(true)
             VStack(spacing: 0) {
                 headerLayout {
-                    Text("불펜·투수 교체")
+                    Text(batterChangeTab ? "다음 타자 교체" : "불펜·투수 교체")
                         .managementFont(typeSize.isAccessibilitySize ? .label : .sectionTitle).foregroundStyle(gold)
                         .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -848,6 +852,16 @@ import QuartzCore
                         .accessibilityFocused($pitchingTitleFocused)
                     Text("관전 정지").managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
                 }.padding(12).frame(width: width, alignment: .leading).background(panel)
+                HStack(spacing: 8) {
+                    substitutionTab("투수", selected: !batterChangeTab) { batterChangeTab = false }
+                        .accessibilityIdentifier("managerSubstitutionPitcherTab")
+                    substitutionTab("대타", selected: batterChangeTab) { batterChangeTab = true }
+                        .accessibilityIdentifier("managerSubstitutionBatterTab")
+                }.padding(.horizontal, 12).padding(.vertical, 6).background(panel)
+                if batterChangeTab {
+                    pinchHitterBody(width: width)
+                    pinchHitterFooter(width: width)
+                } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
                         if let game {
@@ -898,6 +912,7 @@ import QuartzCore
                         .accessibilityIdentifier("managerPitchingCancel")
                 }.padding(12).frame(width: width).fixedSize(horizontal: false, vertical: true)
                     .layoutPriority(1).background(panel)
+                }
             }.frame(width: width, height: height)
                 .background(ManagerInfoPalette.canvas, in: ManagementStepFrame())
                 .clipShape(ManagementStepFrame())
@@ -908,6 +923,141 @@ import QuartzCore
                 .accessibilityAction(.escape) { if !saving { cancelPitching() } }
                 .task { await Task.yield(); pitchingTitleFocused = true }
         }.frame(width: size.width, height: size.height)
+    }
+
+    private func substitutionTab(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).managementFont(.label).fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, minHeight: 44).foregroundStyle(selected ? panel : ink)
+                .background(selected ? gold : panel)
+                .overlay(Rectangle().strokeBorder(gold, lineWidth: 1))
+        }.buttonStyle(.plain).disabled(saving || pendingChange != nil || pendingBatter != nil)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func pinchHitterBody(width: CGFloat) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("대타 계획").managementFont(.label).foregroundStyle(gold)
+                    .accessibilityIdentifier("managerBatterChangeState").accessibilityValue(qaValue(batterChangeMetadata()))
+                Text("다음 타석 직전에만 교체합니다. 현재 저장한 타석은 바뀌지 않습니다.")
+                    .managementFont(.helper).fixedSize(horizontal: false, vertical: true)
+                if let batterChangeFailure {
+                    Text(batterChangeFailure).managementFont(.helper).foregroundStyle(gold)
+                        .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("managerBatterChangeFailure")
+                }
+                if let game {
+                    if !atCurrentPosition {
+                        Text("현재 플레이를 마친 뒤 실제 다음 타자와 후보를 확인할 수 있습니다.")
+                            .managementFont(.body).fixedSize(horizontal: false, vertical: true)
+                        Button("현재 플레이 마치고 교체") {
+                            guard !saving, pendingBatter == nil else { return }
+                            showLatest(game)
+                        }.buttonStyle(ManagementButtonStyle(variant: .secondary))
+                            .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("managerBatterChangeFinishScene")
+                    } else if game.complete {
+                        Text("경기가 끝났습니다. 저장한 출전 기록을 확인해 주세요.").managementFont(.body)
+                    } else if game.rules.battingChangeVersion != 1 {
+                        Text("이전 규칙의 경기를 유지합니다. 대타는 다음 새 경기부터 지원합니다.").managementFont(.body)
+                    } else if game.battingTeam.teamID != career.teamID {
+                        Text("우리 공격의 다음 타석 시작 전에 대타를 선택할 수 있습니다.").managementFont(.body)
+                    } else if let id = game.nextBatterID, let current = game.battingTeam.player(id) {
+                        Text("다음 타자 · \(game.nextOrder + 1)번 · \(game.pinchHitPosition(teamID: career.teamID) ?? "")")
+                            .managementFont(.label).foregroundStyle(gold)
+                        ManagerInfoPlayerIdentity(player: current, gameDate: world.gameDate)
+                            .accessibilityIdentifier("managerBatterChangeOutgoing")
+                        batterComparison(current)
+                        let candidates = game.availablePinchHitters(teamID: career.teamID)
+                        Text("교체 후보 \(candidates.count)명").managementFont(.label).foregroundStyle(gold)
+                        if candidates.isEmpty {
+                            Text("투입할 수 있는 미사용 야수가 없습니다.").managementFont(.helper)
+                        }
+                        ForEach(candidates) { player in
+                            Button { selectedBatterID = player.id } label: {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    HStack(spacing: 8) {
+                                        Text("#\(player.number)").managementFont(.label).foregroundStyle(gold)
+                                        Text(player.name).managementFont(.label).fixedSize(horizontal: false, vertical: true)
+                                        Spacer(minLength: 0)
+                                        if selectedBatterID == player.id { Image(systemName: "checkmark.circle.fill").accessibilityHidden(true) }
+                                    }
+                                    batterComparison(player)
+                                }.padding(12).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                    .foregroundStyle(ink).background(panel)
+                                    .overlay(Rectangle().strokeBorder(selectedBatterID == player.id ? gold : ManagerInfoPalette.rule, lineWidth: 1))
+                                    .contentShape(Rectangle())
+                            }.buttonStyle(.plain).disabled(saving || pendingBatter != nil)
+                                .accessibilityAddTraits(selectedBatterID == player.id ? .isSelected : [])
+                                .accessibilityIdentifier("managerBatterChangeOption-" + player.id.uuidString)
+                        }
+                    }
+                    gameDetails("대타 규칙·교체 내역", identifier: "managerBatterChangeDetailsToggle") {
+                        Text("같은 타순과 수비 위치를 승계합니다. DH에는 야수를 투입할 수 있습니다. 내려간 선수는 다시 출전할 수 없으며 대주자·별도 수비 교체는 지원하지 않습니다.")
+                            .managementFont(.helper).fixedSize(horizontal: false, vertical: true)
+                        ForEach(Array((game.battingChanges?.changes ?? []).enumerated()), id: \.offset) { _, change in
+                            Text("\(change.orderIndex + 1)번 · " + playerName(change.outgoingID, game: game) + " → " + playerName(change.incomingID, game: game))
+                                .managementFont(.helper).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+            }.padding(12).frame(width: width, alignment: .leading)
+        }.frame(width: width).accessibilityIdentifier("managerBatterChangeScroll")
+    }
+
+    private func batterComparison(_ player: ManagerWorldPlayer) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            pitchingNumber("컨택", value: ManagerInfoDisplay.number(player.abilities.contact))
+            pitchingNumber("파워", value: ManagerInfoDisplay.number(player.abilities.power))
+            pitchingNumber("피로", value: String(player.fatigue))
+        }
+    }
+
+    private func pinchHitterFooter(width: CGFloat) -> some View {
+        VStack(spacing: 8) {
+            if let game, let selectedBatterID {
+                Text(playerName(selectedBatterID, game: game) + " 투입")
+                    .managementFont(.helper).fixedSize(horizontal: false, vertical: true)
+            }
+            Button(pendingBatter == nil ? "대타 확정" : "저장 재시도", action: confirmBatterChange)
+                .buttonStyle(ManagementButtonStyle(compact: typeSize.isAccessibilitySize))
+                .fixedSize(horizontal: false, vertical: true).disabled(!canConfirmBatterChange)
+                .accessibilityIdentifier("managerBatterChangeConfirm")
+            Button(pendingBatter == nil ? "교체 취소" : "인플레이로 돌아가기", action: cancelPitching)
+                .buttonStyle(ManagementButtonStyle(variant: .secondary, compact: typeSize.isAccessibilitySize))
+                .fixedSize(horizontal: false, vertical: true).disabled(saving)
+                .accessibilityIdentifier("managerBatterChangeCancel")
+        }.padding(12).frame(width: width).fixedSize(horizontal: false, vertical: true).layoutPriority(1).background(panel)
+    }
+
+    private var canConfirmBatterChange: Bool {
+        guard !saving, pendingChange == nil, pendingTactics == nil, atCurrentPosition, let game,
+              game.canChangeBatter(teamID: career.teamID), let selectedBatterID else { return false }
+        return game.availablePinchHitters(teamID: career.teamID).contains { $0.id == selectedBatterID }
+    }
+
+    private func confirmBatterChange() {
+        guard canConfirmBatterChange, let game, let outgoing = game.nextBatterID, let selectedBatterID else { return }
+        let command = pendingBatter ?? ManagerChangeBatterCommand(id: UUID(), expectedRevision: world.revision,
+            expectedGameDate: world.gameDate, fixtureID: fixtureID, expectedEventCount: game.events.count,
+            expectedOrderIndex: game.nextOrder, outgoingBatterID: outgoing, incomingBatterID: selectedBatterID)
+        pendingBatter = command; saving = true
+        defer { saving = false }
+        do {
+            let saved = try ManagerWorldStore(profileURL: profileURL, write: write).changeBatter(command, for: career)
+            world = saved; pendingBatter = nil; self.selectedBatterID = nil; batterChangeFailure = nil
+            pitchingOpen = false; onChange(saved)
+        } catch {
+            batterChangeFailure = "대타 저장에 실패했습니다. 선택과 같은 요청을 유지했습니다. 다시 시도하거나 경기 정보에서 최신 저장을 불러와 주세요.\n" + error.localizedDescription
+        }
+    }
+
+    private func batterChangeMetadata() -> String {
+        let values = ["revision": String(world.revision), "events": String(game?.events.count ?? 0),
+                      "pendingCommandID": pendingBatter?.id.uuidString ?? "", "selected": selectedBatterID?.uuidString ?? "",
+                      "nextBatterID": atCurrentPosition ? game?.nextBatterID?.uuidString ?? "" : "",
+                      "changeCount": String(game?.battingChanges?.changes.count ?? 0)]
+        guard let data = try? JSONSerialization.data(withJSONObject: values, options: [.sortedKeys]) else { return "" }
+        return String(data: data, encoding: .utf8) ?? ""
     }
 
     private func pitcherMetrics(_ player: ManagerWorldPlayer, in game: ManagerMatchGame) -> some View {
@@ -965,13 +1115,14 @@ import QuartzCore
     }
 
     private var canConfirmPitcher: Bool {
-        guard !saving, atCurrentPosition, let game, let selectedPitcherID, game.canChangePitcher(teamID: career.teamID) else { return false }
+        guard !saving, pendingBatter == nil, atCurrentPosition, let game, let selectedPitcherID, game.canChangePitcher(teamID: career.teamID) else { return false }
         return game.availableRelievers(teamID: career.teamID).contains { $0.id == selectedPitcherID }
     }
 
     private func cancelPitching() {
         pitchingOpen = false
         if pendingChange == nil { selectedPitcherID = nil; changeFailure = nil }
+        if pendingBatter == nil { selectedBatterID = nil; batterChangeFailure = nil }
     }
 
     private func confirmPitcher() {
@@ -1047,7 +1198,9 @@ import QuartzCore
     }
 
     private func batterRows(_ team: ManagerMatchTeam, game: ManagerMatchGame) -> [RecordRow] {
-        team.lineup.battingOrder.map { id in
+        let replacements = (game.battingChanges?.changes ?? []).filter { $0.teamID == team.teamID }.map(\.incomingID)
+        let ids = team.lineup.battingOrder + replacements.filter { !team.lineup.battingOrder.contains($0) }
+        return ids.map { id in
             let counts = game.battingStats(for: id)
             let values = [String(counts.plateAppearances), String(counts.atBats), String(counts.hits), String(counts.homeRuns),
                           String(counts.rbi), String(counts.runs), String(counts.walks), String(counts.strikeouts),
@@ -1148,7 +1301,7 @@ import QuartzCore
     }
 
     private func togglePlayback() {
-        guard !saving, !pitchingOpen, !informationOpen, pendingHalf == nil, pendingChange == nil, pendingTactics == nil, !tacticsOpen, let game else { return }
+        guard !saving, !pitchingOpen, !informationOpen, pendingHalf == nil, pendingChange == nil, pendingTactics == nil, pendingBatter == nil, !tacticsOpen, let game else { return }
         if playing { pause(); return }
         guard !game.complete || !sceneFinished || replaying else { return }
         if replaying && sceneFinished { elapsed = 0; resetCues() }
@@ -1161,7 +1314,7 @@ import QuartzCore
     }
 
     private func previousPlay() {
-        guard !saving, !tacticsOpen, pendingTactics == nil, pending == nil, pendingHalf == nil, let game, !game.events.isEmpty else { return }
+        guard !saving, !tacticsOpen, pendingTactics == nil, pendingBatter == nil, pending == nil, pendingHalf == nil, let game, !game.events.isEmpty else { return }
         pause()
         if replaying || !sceneFinished { displayedEvent = max(0, (displayedEvent ?? game.events.count) - 1) }
         else { displayedEvent = game.events.last?.number }
@@ -1184,7 +1337,7 @@ import QuartzCore
     }
 
     private func skipScene() {
-        guard !tacticsOpen, pendingTactics == nil, selectedEvent != nil, !sceneFinished else { return }
+        guard !tacticsOpen, pendingTactics == nil, pendingBatter == nil, selectedEvent != nil, !sceneFinished else { return }
         GameSound.shared.stop()
         terminalVoiceUntil = .distantPast
         scoreboardOverride = nil
@@ -1192,7 +1345,7 @@ import QuartzCore
     }
 
     private func advanceToNextHalf(expectedHalf: Int, latestOnly: Bool) {
-        guard !saving, !pitchingOpen, !informationOpen, pending == nil, pendingChange == nil, pendingTactics == nil, !tacticsOpen, let game else { return }
+        guard !saving, !pitchingOpen, !informationOpen, pending == nil, pendingChange == nil, pendingTactics == nil, pendingBatter == nil, !tacticsOpen, let game else { return }
         pause()
         if latestOnly || replaying { returnToCurrent(); return }
         // An action already queued by the old button cannot advance the next attack as well.
@@ -1262,7 +1415,7 @@ import QuartzCore
             do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
         }
         var previousTick = Date()
-        while !Task.isCancelled, playing, !pitchingOpen, !informationOpen, scenePhase == .active {
+        while !Task.isCancelled, playing, !pitchingOpen, !tacticsOpen, !informationOpen, scenePhase == .active {
             guard let game else { pause(); return }
             if let event = selectedEvent, elapsed < pitchOffset, preparedPitchEvent != event.number {
                 do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
@@ -1299,7 +1452,7 @@ import QuartzCore
     }
 
     private func advancePlateAppearance() {
-        guard !saving, !replaying, pendingHalf == nil, pendingChange == nil, pendingTactics == nil, !tacticsOpen, let game, !game.complete else { pause(); return }
+        guard !saving, !replaying, pendingHalf == nil, pendingChange == nil, pendingTactics == nil, pendingBatter == nil, !tacticsOpen, let game, !game.complete else { pause(); return }
         let command = pending ?? ManagerAdvanceMatchCommand(id: UUID(), expectedRevision: world.revision,
             expectedGameDate: world.gameDate, fixtureID: fixtureID, expectedEventCount: game.events.count)
         pending = command; saving = true
@@ -1323,7 +1476,7 @@ import QuartzCore
         defer { prepareProjection() }
         do {
             guard let saved = try ManagerWorldStore(profileURL: profileURL, write: write).load(for: career) else { throw ManagerWorldError.missingWorld }
-            world = saved; pending = nil; pendingHalf = nil; pendingChange = nil; pendingTactics = nil; tacticsFailure = nil; selectedPitcherID = nil; scoreboardOverride = nil
+            world = saved; pending = nil; pendingHalf = nil; pendingChange = nil; pendingTactics = nil; tacticsFailure = nil; pendingBatter = nil; selectedBatterID = nil; batterChangeFailure = nil; selectedPitcherID = nil; scoreboardOverride = nil
             pitchingOpen = false; failure = nil; changeFailure = nil; replaying = false; segmentHalf = nil
             if let savedGame = saved.play?.match(fixtureID: fixtureID)?.game,
                let event = savedGame.events.last, event.presentation != nil {
@@ -1423,6 +1576,12 @@ import QuartzCore
             "canChangePitcher": String(game.canChangePitcher(teamID: career.teamID)),
             "controlledRotation": controlled.lineup.rotation.map(\.uuidString).joined(separator: ",")]
         values["controlledTeamID"] = career.teamID
+        values["battingChangePolicy"] = game.rules.battingChangeVersion.map(String.init) ?? ""
+        values["battingChangeCount"] = String(game.battingChanges?.changes.count ?? 0)
+        values["lastBattingChangeCommandID"] = game.battingChanges?.changes.last?.commandID.uuidString ?? ""
+        values["lastBattingChangeIncoming"] = game.battingChanges?.changes.last?.incomingID.uuidString ?? ""
+        values["lastBattingChangeOutgoing"] = game.battingChanges?.changes.last?.outgoingID.uuidString ?? ""
+        values["lastEventBatterID"] = game.events.last?.batterID.uuidString ?? ""
         values["tacticsPolicy"] = game.rules.tacticsVersion.map(String.init) ?? ""
         values["tacticsChangeCount"] = String(game.tactics?.changes.count ?? 0)
         values["lastTacticsCommandID"] = game.tactics?.changes.last?.commandID.uuidString ?? ""

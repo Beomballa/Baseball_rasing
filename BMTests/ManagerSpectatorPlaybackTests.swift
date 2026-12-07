@@ -37,6 +37,30 @@ import XCTest
             rules: ManagerMatchRules(maximumInnings: 9), seed: 17)
     }
 
+    private func gameBeforePinchHit() throws -> (game: ManagerMatchGame, incoming: UUID, outgoing: UUID, position: String) {
+        let source = try preparedGame()
+        let active = Set(source.away.lineup.battingOrder)
+        let incoming = try XCTUnwrap(source.away.players.first { player in
+            guard player.role == .batter, !active.contains(player.id),
+                  let defenderID = source.away.lineup.defense[player.position], let defender = source.away.player(defenderID) else { return false }
+            return defender.abilities.speed != player.abilities.speed
+        })
+        let outgoing = try XCTUnwrap(source.away.lineup.defense[incoming.position])
+        let first = try XCTUnwrap(source.away.lineup.battingOrder.first { $0 != outgoing })
+        var lineup = source.away.lineup
+        lineup.battingOrder = [first, outgoing] + lineup.battingOrder.filter { $0 != first && $0 != outgoing }
+        let away = ManagerMatchTeam(teamID: source.away.teamID, players: source.away.players, lineup: lineup,
+            starterID: source.away.starterID, battingSides: source.away.battingSides)
+        var game = try ManagerMatchEngine.make(fixture: source.fixture, home: source.home, away: away,
+            rules: ManagerMatchRules(version: 5, maximumInnings: 9, pitchingVersion: 1,
+                                     tacticsVersion: 1, battingChangeVersion: 1),
+            seed: source.seed, managedTeamID: source.away.teamID)
+        try recordTerminalPitch(.homeRun, in: &game)
+        XCTAssertEqual(game.nextBatterID, outgoing)
+        XCTAssertTrue(game.availablePinchHitters(teamID: away.teamID).contains { $0.id == incoming.id })
+        return (game, incoming.id, outgoing, incoming.position)
+    }
+
     private func finishedGame() throws -> ManagerMatchGame {
         var game = try preparedGame()
         while !game.complete { try ManagerMatchEngine.advancePlateAppearance(&game, capturePresentation: true) }
@@ -61,6 +85,7 @@ import XCTest
             rngAfter: ManagerMatchEvent.expectedRNGAfter(before: game.rngState, pitches: pitches, outcome: outcome),
             presentation: ManagerMatchScene(play: nil, stopAt: ManagerMatchScene.terminalDuration(for: outcome)))
         if strikeout && game.outs == 2 { event.thirdOut = .strikeout }
+        event.tactics = game.activeTactics
         try game.record(event)
     }
 
@@ -570,6 +595,78 @@ import XCTest
             assertPreparedProjection(sample, eventNumber: event.number, times: times)
         }
         XCTAssertEqual(game, original)
+    }
+
+    func testFinishedLastSceneHidesThePendingPinchHitterForTheNextPlateAppearance() throws {
+        let prepared = try gameBeforePinchHit(), before = prepared.game
+        var official = before
+        try ManagerMatchEngine.applyBatterChange(&official, commandID: UUID(), incomingID: prepared.incoming)
+        let snapshot = official, event = try XCTUnwrap(official.events.last)
+        XCTAssertEqual(official.battingChanges?.changes.last?.eventCount, event.number + 1)
+        let shown = ManagerSpectatorPlayback.displayedGame(official, eventNumber: event.number, finished: true)
+        XCTAssertEqual(shown, before, "최신 완료 장면에도 다음 타석용 대타를 미리 노출하지 않습니다.")
+        let projection = ManagerSpectatorPlayback.PreparedProjection(game: official, eventNumber: event.number)
+        XCTAssertEqual(projection.displayed(finished: true), before)
+        XCTAssertEqual(projection.displayed(finished: false).battingChanges?.changes, [])
+        XCTAssertEqual(official, snapshot)
+    }
+
+    func testPinchHitterSceneAndLaterHomeRunDefenseUseTheLineupAtTheirOwnEventBoundary() throws {
+        let prepared = try gameBeforePinchHit()
+        var official = prepared.game
+        let initialAway = official.away
+        try ManagerMatchEngine.applyBatterChange(&official, commandID: UUID(), incomingID: prepared.incoming)
+        try ManagerMatchEngine.advancePlateAppearance(&official, capturePresentation: true)
+        let played = try XCTUnwrap(official.events.last)
+        XCTAssertEqual(played.batterID, prepared.incoming)
+        let shown = ManagerSpectatorPlayback.displayedGame(official, eventNumber: played.number, finished: true)
+        XCTAssertEqual(shown.events.last?.batterID, prepared.incoming)
+        XCTAssertEqual(shown.effectiveTeam(teamID: initialAway.teamID)?.lineup.defense[prepared.position], prepared.incoming)
+        let projection = ManagerSpectatorPlayback.PreparedProjection(game: official, eventNumber: played.number)
+        XCTAssertEqual(projection.displayed(finished: false).nextBatterID, prepared.incoming)
+        XCTAssertEqual(official.away, initialAway, "최초 편성 snapshot은 교체로 덮어쓰지 않습니다.")
+        if official.half == 0 { try ManagerMatchEngine.advanceHalfInning(&official) }
+        XCTAssertEqual(official.half, 1)
+        try recordTerminalPitch(.homeRun, in: &official)
+        let homeRun = try XCTUnwrap(official.events.last)
+        let visual = ManagerSpectatorPlayback.homeRunVisual(in: official, event: homeRun)
+        let defense = try XCTUnwrap(official.effectiveTeam(teamID: initialAway.teamID, atEventCount: homeRun.number))
+        let expected = DetailedFieldRules.names.map { position -> Double in
+            let id = position == "P" ? homeRun.pitcherID : defense.lineup.defense[position]
+            return id.flatMap { defense.player($0)?.abilities.speed } ?? 60
+        }
+        XCTAssertEqual(visual.defenderSpeeds, expected)
+        XCTAssertEqual(defense.lineup.defense[prepared.position], prepared.incoming)
+        let oldDefense = try XCTUnwrap(official.effectiveTeam(teamID: initialAway.teamID, atEventCount: 0))
+        XCTAssertEqual(oldDefense.lineup.defense[prepared.position], prepared.outgoing)
+    }
+
+    func testNoSubstitutionKeepsLegacyScoreCountAndRNGProjectionUnderTheNewPolicy() throws {
+        var legacy = try preparedGame()
+        var modern = try ManagerMatchEngine.make(fixture: legacy.fixture, home: legacy.home, away: legacy.away,
+            rules: ManagerMatchRules(version: 5, maximumInnings: 9, pitchingVersion: 1,
+                                     tacticsVersion: 1, battingChangeVersion: 1),
+            seed: legacy.seed, managedTeamID: legacy.away.teamID)
+        for _ in 0..<10 {
+            try ManagerMatchEngine.advancePlateAppearance(&legacy, capturePresentation: true)
+            try ManagerMatchEngine.advancePlateAppearance(&modern, capturePresentation: true)
+        }
+        XCTAssertTrue(modern.battingChanges?.changes.isEmpty == true)
+        let originalLegacy = legacy, originalModern = modern
+        for event in legacy.events {
+            for finished in [false, true] {
+                let old = ManagerSpectatorPlayback.displayedGame(legacy, eventNumber: event.number, finished: finished)
+                let new = ManagerSpectatorPlayback.displayedGame(modern, eventNumber: event.number, finished: finished)
+                XCTAssertEqual(old.homeScore, new.homeScore); XCTAssertEqual(old.awayScore, new.awayScore)
+                XCTAssertEqual(old.inningRuns, new.inningRuns); XCTAssertEqual(old.rngState, new.rngState)
+                XCTAssertEqual(old.half, new.half); XCTAssertEqual(old.outs, new.outs); XCTAssertEqual(old.bases, new.bases)
+                XCTAssertEqual(old.homeOrder, new.homeOrder); XCTAssertEqual(old.awayOrder, new.awayOrder)
+                XCTAssertEqual(old.complete, new.complete)
+                XCTAssertEqual(old.events.map(\.batterID), new.events.map(\.batterID))
+                XCTAssertNil(old.battingChanges)
+            }
+        }
+        XCTAssertEqual(legacy, originalLegacy); XCTAssertEqual(modern, originalModern)
     }
 
 }

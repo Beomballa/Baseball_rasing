@@ -53,7 +53,7 @@ import XCTest
         var matches = try XCTUnwrap(play["matches"] as? [[String: Any]])
         var game = try XCTUnwrap(matches[0]["game"] as? [String: Any])
         var rules = try XCTUnwrap(game["rules"] as? [String: Any])
-        rules["version"] = 3; rules.removeValue(forKey: "tacticsVersion"); game["rules"] = rules
+        rules["version"] = 3; rules.removeValue(forKey: "battingChangeVersion"); game.removeValue(forKey: "battingChanges"); rules.removeValue(forKey: "tacticsVersion"); game["rules"] = rules
         game.removeValue(forKey: "tactics")
         for key in ["home", "away"] {
             var team = try XCTUnwrap(game[key] as? [String: Any]); team.removeValue(forKey: "battingSides"); game[key] = team
@@ -139,7 +139,7 @@ import XCTest
             expectedGameDate: done.gameDate, kind: .nextGameDate), for: career)
         let (_, start) = try ready(store, career), next = try store.startMatch(start, for: career)
         XCTAssertEqual(next.gameDate, moved.gameDate)
-        XCTAssertEqual(next.play?.activeMatch?.game.rules.version, 4)
+        XCTAssertEqual(next.play?.activeMatch?.game.rules.version, 5)
         XCTAssertNotNil(next.play?.activeMatch?.game.tactics)
         XCTAssertEqual(Array(try XCTUnwrap(next.play?.matches).prefix(5)), matches)
     }

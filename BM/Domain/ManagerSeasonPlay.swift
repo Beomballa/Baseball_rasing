@@ -40,14 +40,15 @@ enum ManagerPlayCommand: Codable, Equatable {
     case plateAppearance(ManagerAdvanceMatchCommand)
     case changePitcher(ManagerChangePitcherCommand)
     case setTactics(ManagerSetTacticsCommand)
+    case changeBatter(ManagerChangeBatterCommand)
     var id: UUID {
-        switch self { case .start(let value): value.id; case .advance(let value), .plateAppearance(let value): value.id; case .date(let value): value.id; case .changePitcher(let value): value.id; case .setTactics(let value): value.id }
+        switch self { case .start(let value): value.id; case .advance(let value), .plateAppearance(let value): value.id; case .date(let value): value.id; case .changePitcher(let value): value.id; case .setTactics(let value): value.id; case .changeBatter(let value): value.id }
     }
     var expectedRevision: Int {
-        switch self { case .start(let value): value.expectedRevision; case .advance(let value), .plateAppearance(let value): value.expectedRevision; case .date(let value): value.expectedRevision; case .changePitcher(let value): value.expectedRevision; case .setTactics(let value): value.expectedRevision }
+        switch self { case .start(let value): value.expectedRevision; case .advance(let value), .plateAppearance(let value): value.expectedRevision; case .date(let value): value.expectedRevision; case .changePitcher(let value): value.expectedRevision; case .setTactics(let value): value.expectedRevision; case .changeBatter(let value): value.expectedRevision }
     }
     var expectedGameDate: String {
-        switch self { case .start(let value): value.expectedGameDate; case .advance(let value), .plateAppearance(let value): value.expectedGameDate; case .date(let value): value.expectedGameDate; case .changePitcher(let value): value.expectedGameDate; case .setTactics(let value): value.expectedGameDate }
+        switch self { case .start(let value): value.expectedGameDate; case .advance(let value), .plateAppearance(let value): value.expectedGameDate; case .date(let value): value.expectedGameDate; case .changePitcher(let value): value.expectedGameDate; case .setTactics(let value): value.expectedGameDate; case .changeBatter(let value): value.expectedGameDate }
     }
 }
 
@@ -129,6 +130,9 @@ struct ManagerSeasonPlay: Codable, Equatable {
             }
             if let tactics = game.tactics {
                 try require(tactics.managedTeamID == (game.fixture.includes(world.controlledClubID) ? world.controlledClubID : nil))
+            }
+            if let battingChanges = game.battingChanges {
+                try require(battingChanges.managedTeamID == (game.fixture.includes(world.controlledClubID) ? world.controlledClubID : nil))
             }
             try game.home.validateRoster(in: world, historical: match.completedRevision != nil)
             try game.away.validateRoster(in: world, historical: match.completedRevision != nil)
@@ -261,6 +265,20 @@ struct ManagerSeasonPlay: Codable, Equatable {
                     $0.commandID == value.id && $0.eventCount == count
                         && $0.batting == value.batting && $0.pitching == value.pitching
                 }.count == 1)
+            case .changeBatter(let value):
+                guard let match = match(fixtureID: value.fixtureID), started.contains(value.fixtureID),
+                      let count = progress[value.fixtureID], count == value.expectedEventCount,
+                      let changes = match.game.battingChanges, changes.managedTeamID == world.controlledClubID else {
+                    throw ManagerWorldError.invalidFile
+                }
+                try require(match.game.fixture.date == expectedDate && match.startedRevision <= value.expectedRevision)
+                try require(match.completedRevision.map { value.expectedRevision < $0 } ?? true)
+                try require(receipt.resultingGameDate == expectedDate && receipt.resultEventCount == count)
+                try require(receipt.closedDates.isEmpty && receipt.closedFixtureIDs.isEmpty)
+                try require(changes.changes.filter {
+                    $0.commandID == value.id && $0.eventCount == count && $0.orderIndex == value.expectedOrderIndex
+                        && $0.outgoingID == value.outgoingBatterID && $0.incomingID == value.incomingBatterID
+                }.count == 1)
             case .date(let value):
                 let plan = try datePlan(in: world, kind: value.kind, from: value.expectedGameDate, revision: value.expectedRevision)
                 try require(receipt.resultingGameDate == plan.target && receipt.closedDates == plan.dates && receipt.closedFixtureIDs == plan.fixtures)
@@ -292,6 +310,19 @@ struct ManagerSeasonPlay: Codable, Equatable {
             for (instruction, command) in zip(instructions, commands) {
                 try require(instruction.commandID == command.id && instruction.eventCount == command.expectedEventCount
                     && instruction.batting == command.batting && instruction.pitching == command.pitching)
+            }
+        }
+        for match in matches where match.game.fixture.includes(world.controlledClubID) {
+            let changes = match.game.battingChanges?.changes ?? []
+            let commands: [ManagerChangeBatterCommand] = receipts.compactMap {
+                if case .changeBatter(let value) = $0.command, value.fixtureID == match.game.fixture.id { return value }
+                return nil
+            }
+            try require(changes.count == commands.count)
+            for (change, command) in zip(changes, commands) {
+                try require(change.commandID == command.id && change.eventCount == command.expectedEventCount
+                    && change.orderIndex == command.expectedOrderIndex && change.outgoingID == command.outgoingBatterID
+                    && change.incomingID == command.incomingBatterID && change.teamID == world.controlledClubID)
             }
         }
         for match in matches where !match.game.fixture.includes(world.controlledClubID) {

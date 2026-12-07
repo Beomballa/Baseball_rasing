@@ -42,7 +42,7 @@ final class ManagerSpectatorFlowTests: XCTestCase {
         // The board is a read-only group; its separate toggle retains 44pt/hit checks.
         let displayOnly = fieldDisplay || target.identifier == "managerSpectatorStadiumScoreboard"
             || target.identifier == "managerSpectatorPitchReceipt" || target.identifier == "managerBatterSpriteBounds"
-        let names = ["managerTacticsScroll", "managerPitchingScroll", "managerGameInformationScroll", "managerGameScroll", "managerWorldScroll"]
+        let names = ["managerBatterChangeScroll", "managerTacticsScroll", "managerPitchingScroll", "managerGameInformationScroll", "managerGameScroll", "managerWorldScroll"]
         let preferred = names.map { app.scrollViews[$0] }.first {
             $0.exists && $0.frame.intersection(app.frame).height > 44
                 && $0.descendants(matching: .any).matching(identifier: target.identifier).firstMatch.exists
@@ -76,7 +76,7 @@ final class ManagerSpectatorFlowTests: XCTestCase {
         for index in 0..<40 {
             if visible() { return }
             let area = scroll.frame.intersection(app.frame).insetBy(dx: 5, dy: 5), before = target.frame
-            let batterDisplay = target.identifier == "managerBatterSpriteBounds"
+            let batterDisplay = target.identifier == "managerBatterSpriteBounds" || target.identifier.hasPrefix("managerBatterChangeOption-")
             let maximum: CGFloat = batterDisplay ? 90 : 220
             let distance = max(-maximum, min(maximum, area.midY - before.midY))
             let start = app.coordinate(withNormalizedOffset: .zero)
@@ -1130,6 +1130,146 @@ final class ManagerSpectatorFlowTests: XCTestCase {
         dockBounds(app); bounds(app.buttons["managerTacticsOpen"], app)
         shot(app, "manager-tactics-largest-returned-inplay-dock")
         attach(["session": session.uuidString, "before": before, "saved": saved], "largest-tactics-plan-actual-values")
+    }
+
+    @MainActor private func openBatterChange(_ app: XCUIApplication, finishCurrent: Bool = true) -> [String: String] {
+        tap(app.buttons["managerPitchingOpen"], app, content: false)
+        tap(app.buttons["managerSubstitutionBatterTab"], app, content: false)
+        XCTAssertTrue(app.scrollViews["managerBatterChangeScroll"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["managerSpectatorPlayPause"].isHittable)
+        if finishCurrent && app.buttons["managerBatterChangeFinishScene"].exists {
+            let before = official(app)
+            tap(app.buttons["managerBatterChangeFinishScene"], app)
+            wait("표시만 최신 플레이 끝으로 이동") { !self.appHasBatterFinish(app) }
+            XCTAssertEqual(official(app), before)
+        }
+        return read("managerBatterChangeState", app)
+    }
+
+    @MainActor private func appHasBatterFinish(_ app: XCUIApplication) -> Bool {
+        app.buttons["managerBatterChangeFinishScene"].exists
+    }
+
+    @MainActor private func firstBatterOption(_ app: XCUIApplication) -> XCUIElement {
+        let option = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'managerBatterChangeOption-'" )).firstMatch
+        XCTAssertTrue(option.waitForExistence(timeout: 10))
+        return option
+    }
+
+    @MainActor private func assertBatterChangeKeepsPA(_ before: [String: String], _ after: [String: String]) {
+        for key in ["worldID", "fixtureID", "gameDate", "half", "outs", "homeScore", "awayScore", "events", "rngState",
+                    "resultCount", "matchCount", "controlledStarterID", "controlledPitcherID", "controlledRotation",
+                    "homeSideCount", "awaySideCount", "battingSideCount", "tacticsChangeCount"] {
+            XCTAssertEqual(after[key], before[key], "대타는 이미 저장된 경기·투수·전술을 바꾸지 않습니다: " + key)
+        }
+    }
+
+    @MainActor func testPinchHitterFinishesDisplayThenCancelCommitActualPAReplayAndReopen() {
+        let session = UUID(), app = launch("batting-change", session: session); defer { app.terminate() }
+        let manager = open(app), before = official(app)
+        XCTAssertEqual(before["battingChangePolicy"], "1")
+        let unopened = openBatterChange(app, finishCurrent: false)
+        XCTAssertEqual(unopened["nextBatterID"], "", "현재 장면이 끝나기 전 다음 타자 이름을 노출하지 않습니다.")
+        XCTAssertTrue(app.buttons["managerBatterChangeFinishScene"].exists)
+        XCTAssertFalse(element("managerBatterChangeOutgoing", app).exists)
+        shot(app, "manager-pinch-hitter-before-current-play-finished")
+        tap(app.buttons["managerBatterChangeFinishScene"], app)
+        wait("교체할 실제 다음 타석 확인") { !self.appHasBatterFinish(app) }
+        XCTAssertEqual(official(app), before)
+        let state = read("managerBatterChangeState", app), outgoing = state["nextBatterID"] ?? ""
+        XCTAssertNotNil(UUID(uuidString: outgoing))
+        let candidate = firstBatterOption(app), optionID = candidate.identifier
+        let incoming = String(optionID.dropFirst("managerBatterChangeOption-".count))
+        XCTAssertNotNil(UUID(uuidString: incoming)); XCTAssertNotEqual(incoming, outgoing)
+        tap(candidate, app)
+        tap(app.buttons["managerBatterChangeCancel"], app, content: false)
+        wait("대타 취소 후 인플레이 복귀") { !app.scrollViews["managerBatterChangeScroll"].exists }
+        XCTAssertEqual(official(app), before)
+        _ = openBatterChange(app)
+        XCTAssertEqual(read("managerBatterChangeState", app)["selected"], "")
+        tap(app.buttons[optionID], app)
+        shot(app, "manager-pinch-hitter-candidate-comparison")
+        tap(app.buttons["managerBatterChangeConfirm"], app, content: false)
+        wait("대타 저장 후 인플레이 복귀") { !app.scrollViews["managerBatterChangeScroll"].exists }
+        let saved = official(app)
+        assertBatterChangeKeepsPA(before, saved)
+        XCTAssertEqual(number("revision", saved), number("revision", before) + 1)
+        XCTAssertEqual(number("receiptCount", saved), number("receiptCount", before) + 1)
+        XCTAssertEqual(saved["lastBattingChangeIncoming"], incoming); XCTAssertEqual(saved["lastBattingChangeOutgoing"], outgoing)
+        XCTAssertEqual(number("battingChangeCount", saved), 1)
+        tap(app.buttons["managerSpectatorPlayPause"], app, content: false)
+        wait("투입 선수의 실제 다음 타석 저장", seconds: 30) { self.number("events", self.official(app)) > self.number("events", saved) }
+        if spectator(app)["playing"] == "true" { tap(app.buttons["managerSpectatorPlayPause"], app, content: false) }
+        let advanced = official(app)
+        XCTAssertEqual(advanced["lastEventBatterID"], incoming)
+        XCTAssertEqual(number("battingChangeCount", advanced), 1)
+        wait("실제 대타 선수의 원화 준비") {
+            let value = self.read("managerBatterPresentation", app)
+            return value["batterID"] == incoming && value["preparedKey"] == value["preparationKey"]
+        }
+        let sprite = element("managerBatterSpriteBounds", app)
+        reveal(sprite, app)
+        shot(app, "manager-pinch-hitter-actual-incoming-on-field")
+        tap(app.buttons["managerSpectatorPrevious"], app, content: false)
+        let selected = spectator(app)
+        wait("과거 장면의 실제 타자 원화 준비") {
+            let value = self.read("managerBatterPresentation", app)
+            return value["eventNumber"] == selected["displayedEvent"] && value["preparedKey"] == value["preparationKey"]
+        }
+        XCTAssertNotEqual(read("managerBatterPresentation", app)["batterID"], incoming)
+        XCTAssertEqual(official(app), advanced)
+        tap(app.buttons["managerGameInformationOpen"], app, content: false)
+        tap(app.buttons["managerGameReload"], app)
+        tap(app.buttons["managerGameInformationClose"], app, content: false)
+        XCTAssertEqual(official(app), advanced)
+        app.terminate(); app.launch(); _ = open(app)
+        XCTAssertEqual(official(app), advanced)
+        attach(["session": session.uuidString, "manager": manager, "before": before, "boundary": state,
+                "saved": saved, "actualIncomingPA": advanced, "reopened": official(app)], "actual-pinch-hitter-next-pa-prefix-and-reopen")
+    }
+
+    @MainActor func testPinchHitterFailedSaveRetainsSameIntentAndOneReceipt() {
+        let session = UUID(), app = launch("batting-change-failure", session: session); defer { app.terminate() }
+        _ = open(app); let before = official(app)
+        _ = openBatterChange(app)
+        let candidate = firstBatterOption(app), optionID = candidate.identifier
+        tap(candidate, app); tap(app.buttons["managerBatterChangeConfirm"], app, content: false)
+        XCTAssertTrue(element("managerBatterChangeFailure", app).waitForExistence(timeout: 10))
+        let failed = read("managerBatterChangeState", app), commandID = failed["pendingCommandID"] ?? ""
+        XCTAssertNotNil(UUID(uuidString: commandID))
+        XCTAssertEqual(failed["selected"], String(optionID.dropFirst("managerBatterChangeOption-".count)))
+        XCTAssertFalse(app.buttons[optionID].isEnabled)
+        XCTAssertFalse(app.buttons["managerSubstitutionPitcherTab"].isEnabled)
+        XCTAssertEqual(official(app), before)
+        shot(app, "manager-pinch-hitter-write-failure-preserved-selection")
+        tap(app.buttons["managerBatterChangeConfirm"], app, content: false)
+        wait("같은 대타 요청 재시도 성공") { !app.scrollViews["managerBatterChangeScroll"].exists }
+        let saved = official(app)
+        assertBatterChangeKeepsPA(before, saved)
+        XCTAssertEqual(saved["lastBattingChangeCommandID"], commandID)
+        XCTAssertEqual(number("battingChangeCount", saved), 1)
+        XCTAssertEqual(number("receiptCount", saved), number("receiptCount", before) + 1)
+        XCTAssertEqual(number("revision", saved), number("revision", before) + 1)
+        attach(["session": session.uuidString, "before": before, "failed": failed, "saved": saved], "pinch-hitter-same-intent-single-save")
+    }
+
+    @MainActor func testLargestPinchHitterComparisonConfirmCancelAndReturnedDockBounds() {
+        let session = UUID(), app = launch("batting-change", session: session, large: true); defer { app.terminate() }
+        _ = open(app); let before = official(app)
+        bounds(app.buttons["managerPitchingOpen"], app)
+        _ = openBatterChange(app)
+        let candidate = firstBatterOption(app)
+        tap(candidate, app)
+        for id in ["managerBatterChangeConfirm", "managerBatterChangeCancel"] { bounds(app.buttons[id], app) }
+        shot(app, "manager-pinch-hitter-largest-comparison-and-footer")
+        tap(app.buttons["managerBatterChangeConfirm"], app, content: false)
+        wait("큰 글자 대타 저장 후 복귀") { !app.scrollViews["managerBatterChangeScroll"].exists }
+        let saved = official(app)
+        assertBatterChangeKeepsPA(before, saved)
+        XCTAssertEqual(number("battingChangeCount", saved), 1)
+        dockBounds(app); bounds(app.buttons["managerPitchingOpen"], app)
+        shot(app, "manager-pinch-hitter-largest-returned-dock")
+        attach(["session": session.uuidString, "before": before, "saved": saved], "largest-pinch-hitter-controls-and-single-commit")
     }
 
 }

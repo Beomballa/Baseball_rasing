@@ -826,6 +826,9 @@ fileprivate struct ManagerRecoveryJournal: Codable, Equatable {
                         if let tactics = match.game.tactics {
                             guard updatedMatch.game.tactics?.preservesPrefix(of: tactics) == true else { throw ManagerBackupError.invalidArchive }
                         } else if updatedMatch.game.tactics != nil { throw ManagerBackupError.invalidArchive }
+                        if let changes = match.game.battingChanges {
+                            guard updatedMatch.game.battingChanges?.preservesPrefix(of: changes) == true else { throw ManagerBackupError.invalidArchive }
+                        } else if updatedMatch.game.battingChanges != nil { throw ManagerBackupError.invalidArchive }
                     }
                 }
                 if let training = old.training {

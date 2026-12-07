@@ -25,9 +25,9 @@ import Foundation
         let home = try playTeam(fixture.homeID, in: starting, play: play, confirmation: confirmation, decisions: &decisions)
         let away = try playTeam(fixture.awayID, in: starting, play: play, confirmation: confirmation, decisions: &decisions)
         let game = try ManagerMatchEngine.make(fixture: fixture, home: home, away: away,
-            rules: ManagerMatchRules(version: 4, maximumInnings: 9,
+            rules: ManagerMatchRules(version: 5, maximumInnings: 9,
                                      battingFatigueVersion: current.training == nil ? nil : 1,
-                                     pitchingVersion: 1, tacticsVersion: 1),
+                                     pitchingVersion: 1, tacticsVersion: 1, battingChangeVersion: 1),
             seed: ManagerSeasonPlay.seed(world: current, fixture: fixture), managedTeamID: current.controlledClubID)
         let resultRevision = current.revision + 1
         play.matches.append(ManagerPlayedMatch(game: game, startCommand: command, confirmation: confirmation,
@@ -165,6 +165,36 @@ import Foundation
         guard game.currentTactics(for: current.controlledClubID) != plan else { return current }
         try ManagerMatchEngine.applyTacticsChange(&game, commandID: command.id,
             batting: command.batting, pitching: command.pitching)
+        let revision = current.revision + 1
+        play.matches[index].game = game
+        play.receipts.append(ManagerPlayReceipt(command: payload, resultRevision: revision,
+            resultingGameDate: current.gameDate, resultEventCount: game.events.count,
+            closedDates: [], closedFixtureIDs: []))
+        var next = current; next.play = play; next.revision = revision
+        try commit(next, for: career, expectedRevision: command.expectedRevision)
+        return next
+    }
+
+    func changeBatter(_ command: ManagerChangeBatterCommand, for career: ManagerCareer) throws -> ManagerWorld {
+        let current = try playWorld(for: career)
+        let payload = ManagerPlayCommand.changeBatter(command)
+        if try isPlayRetry(payload, in: current) { return current }
+        try requirePlayCurrent(payload, in: current)
+        guard var play = current.play,
+              let index = play.matches.firstIndex(where: { $0.game.fixture.id == command.fixtureID }),
+              !play.matches[index].game.complete,
+              play.matches[index].game.fixture.includes(current.controlledClubID),
+              play.matches[index].game.fixture.date == current.gameDate,
+              play.matches[index].game.events.count == command.expectedEventCount else {
+            throw ManagerPlayError.invalidTransition
+        }
+        var game = play.matches[index].game
+        guard game.canChangeBatter(teamID: current.controlledClubID),
+              game.nextOrder == command.expectedOrderIndex,
+              game.battingTeam.lineup.battingOrder[game.nextOrder] == command.outgoingBatterID else {
+            throw ManagerPlayError.invalidTransition
+        }
+        try ManagerMatchEngine.applyBatterChange(&game, commandID: command.id, incomingID: command.incomingBatterID)
         let revision = current.revision + 1
         play.matches[index].game = game
         play.receipts.append(ManagerPlayReceipt(command: payload, resultRevision: revision,

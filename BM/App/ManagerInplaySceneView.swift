@@ -4,8 +4,9 @@ import SwiftUI
 @MainActor enum ManagerBatterPresentation {
     static func side(in game: ManagerMatchGame, event: ManagerMatchEvent?) -> ManagerBattingSide? {
         let half = event?.half ?? game.half
-        let team = half.isMultiple(of: 2) ? game.away : game.home
-        let batter = event?.batterID ?? team.lineup.battingOrder[game.nextOrder]
+        let initial = half.isMultiple(of: 2) ? game.away : game.home
+        let team = game.effectiveTeam(teamID: initial.teamID, atEventCount: event?.number ?? game.events.count) ?? initial
+        let batter = event?.batterID ?? game.nextBatterID ?? team.lineup.battingOrder[game.nextOrder]
         return team.battingSides?[batter.uuidString]
     }
 
@@ -46,9 +47,15 @@ import SwiftUI
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private var half: Int { event?.half ?? game.half }
-    private var batting: ManagerMatchTeam { half.isMultiple(of: 2) ? game.away : game.home }
-    private var defending: ManagerMatchTeam { half.isMultiple(of: 2) ? game.home : game.away }
-    private var ownFielding: Bool { defending.teamID == managedTeamID }
+    private var batting: ManagerMatchTeam {
+        let initial = half.isMultiple(of: 2) ? game.away : game.home
+        return game.effectiveTeam(teamID: initial.teamID, atEventCount: event?.number ?? game.events.count) ?? initial
+    }
+    private var defending: ManagerMatchTeam {
+        let initial = half.isMultiple(of: 2) ? game.home : game.away
+        return game.effectiveTeam(teamID: initial.teamID, atEventCount: event?.number ?? game.events.count) ?? initial
+    }
+    private var ownFielding: Bool { (half.isMultiple(of: 2) ? game.home.teamID : game.away.teamID) == managedTeamID }
     private var stadium: StadiumIdentity { StadiumIdentity(homeTeamID: game.home.teamID) }
     private var fieldLayout: InplayFieldLayout { InplayStadiumArt.layout(for: stadium, requested: .portrait) }
     private var appearance: PlayerAppearance {
@@ -140,6 +147,7 @@ import SwiftUI
 
     private var preparedField: some View {
         Canvas { context, size in
+            let batting = self.batting, defending = self.defending
             let board = InplayStadiumArt.draw(in: context, size: size, stadium: stadium)
             InplayStadiumArt.drawScore("PLAY BALL", in: context, size: size, board: board, homeRun: false)
             for index in DetailedFieldRules.positions.indices {
@@ -164,7 +172,7 @@ import SwiftUI
     }
 
     private var batterNumber: Int {
-        let id = event?.batterID ?? batting.lineup.battingOrder[game.nextOrder]
+        let id = event?.batterID ?? game.nextBatterID ?? batting.lineup.battingOrder[game.nextOrder]
         return batting.player(id)?.number ?? 1
     }
 
@@ -188,7 +196,11 @@ import SwiftUI
     }
 
     private var preparationKey: String {
-        "\(game.fixture.id):\(event?.number ?? -1):\(managedTeamID):\(batterKey)"
+        let defending = self.defending
+        let fielders = DetailedFieldRules.names.map { position in
+            (position == "P" ? (event?.pitcherID ?? game.currentPitcherID(for: defending)) : defending.lineup.defense[position])?.uuidString ?? ""
+        }.joined(separator: ",")
+        return "\(game.fixture.id):\(event?.number ?? -1):\(managedTeamID):\(batterKey):\(fielders)"
     }
 
     private func preparationMotion(_ index: Int) -> FieldSpriteMotion {
@@ -278,6 +290,7 @@ import SwiftUI
 
     private func preparePitchArt() async {
         let key = preparationKey
+        let batting = self.batting, defending = self.defending
         let size = CGSize(width: max(1, width), height: max(1, width) / fieldLayout.aspectRatio)
         var requests: [String: FieldRasterArt.Request] = [:]
         func collect(point: FieldPoint, motion: FieldSpriteMotion, teamOwn: Bool, own: Bool, number: Int, kind: String) {

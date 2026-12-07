@@ -82,7 +82,9 @@ final class ManagerPitchingFlowTests: XCTestCase {
     private func number(_ key: String, _ values: [String: String]) -> Int { Int(values[key] ?? "") ?? -1 }
 
     @MainActor @discardableResult private func openGame(_ app: XCUIApplication, managerID: String? = nil) -> String {
-        tap(app.buttons["entryManagerMode"], in: app, content: false)
+        let mode = app.buttons["entryManagerMode"]
+        XCTAssertTrue(mode.waitForExistence(timeout: 10))
+        tap(mode.staticTexts["감독 모드"], in: app, content: false)
         let row = managerID.map { app.buttons[$0] }
             ?? app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'managerCareer-'" )).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 10)); let manager = row.identifier

@@ -138,6 +138,9 @@ import Foundation
             if let tactics = match.game.tactics {
                 guard updated.game.tactics?.preservesPrefix(of: tactics) == true else { throw ManagerWorldError.conflict }
             } else if updated.game.tactics != nil { throw ManagerWorldError.conflict }
+            if let changes = match.game.battingChanges {
+                guard updated.game.battingChanges?.preservesPrefix(of: changes) == true else { throw ManagerWorldError.conflict }
+            } else if updated.game.battingChanges != nil { throw ManagerWorldError.conflict }
         }
         try world.validate(for: career)
         try connect(current, for: career)

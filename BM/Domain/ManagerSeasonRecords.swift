@@ -165,11 +165,12 @@ enum ManagerSeasonLeaderRules {
                 else if own < opponent { row.losses += 1 }
                 else { row.draws += 1 }
                 row.contributingFixtureIDs.append(game.fixture.id); table[team.teamID] = row
+                let appeared = game.appearedBatterIDs(teamID: team.teamID)
                 for player in team.players {
                     if player.role == .batter {
                         let counts = game.battingStats(for: player.id)
                         guard var entry = batters[player.id] else { throw ManagerWorldError.invalidFile }
-                        if counts.plateAppearances > 0 {
+                        if appeared?.contains(player.id) ?? (counts.plateAppearances > 0) {
                             entry.games += 1; entry.counts.add(counts); entry.contributingFixtureIDs.append(game.fixture.id)
                         }
                         batters[player.id] = entry

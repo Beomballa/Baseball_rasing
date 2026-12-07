@@ -227,8 +227,10 @@ enum ManagerSpectatorPlayback {
 
     /// Cosmetic HR motion is shared with its score timing; it never advances a match RNG.
     static func homeRunVisual(in game: ManagerMatchGame, event: ManagerMatchEvent, managedTeamID: String? = nil) -> MatchHomeRun {
-        let batting = event.half.isMultiple(of: 2) ? game.away : game.home
-        let defending = event.half.isMultiple(of: 2) ? game.home : game.away
+        let initialBatting = event.half.isMultiple(of: 2) ? game.away : game.home
+        let initialDefending = event.half.isMultiple(of: 2) ? game.home : game.away
+        let batting = game.effectiveTeam(teamID: initialBatting.teamID, atEventCount: event.number) ?? initialBatting
+        let defending = game.effectiveTeam(teamID: initialDefending.teamID, atEventCount: event.number) ?? initialDefending
         let ownFielding = defending.teamID == managedTeamID
         func profile(_ id: UUID) -> FieldRunnerProfile {
             FieldRunnerProfile(speed: batting.player(id)?.abilities.speed ?? 60,
@@ -251,8 +253,13 @@ enum ManagerSpectatorPlayback {
     static func displayedGame(_ game: ManagerMatchGame, eventNumber: Int?, finished: Bool, elapsed: Double = 0) -> ManagerMatchGame {
         guard let eventNumber, game.events.indices.contains(eventNumber) else { return game }
         let count = min(game.events.count, eventNumber + (finished ? 1 : 0))
-        if count == game.events.count { return game }
         var shown = game
+        if var battingChanges = shown.battingChanges {
+            // Finishing PA N includes its result, but never the pending substitution for PA N+1.
+            battingChanges.changes = battingChanges.changes.filter { $0.eventCount <= eventNumber }
+            shown.battingChanges = battingChanges
+        }
+        if count == game.events.count { return shown }
         shown.events = Array(game.events.prefix(count))
         shown.homeScore = shown.events.filter { !$0.half.isMultiple(of: 2) }.reduce(0) { $0 + $1.scored.count }
         shown.awayScore = shown.events.filter { $0.half.isMultiple(of: 2) }.reduce(0) { $0 + $1.scored.count }
