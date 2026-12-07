@@ -274,4 +274,68 @@ enum ManagerSpectatorPlayback {
         }
         return shown
     }
+
+    /// Keep ledger-prefix work outside the playback clock. Only the credited score
+    /// steps depend on elapsed time; these values never become an official save.
+    struct PreparedProjection {
+        let eventNumber: Int?
+        let scoreboardAlert: ScoreboardAlertWindow?
+        let cues: [PitchCue]
+        private let before: ManagerMatchGame
+        private let after: ManagerMatchGame
+        private let half: Int?
+        private let scoreSteps: [(at: Double, runs: Int)]
+
+        init(game: ManagerMatchGame, eventNumber: Int?) {
+            self.eventNumber = eventNumber
+            before = ManagerSpectatorPlayback.displayedGame(game, eventNumber: eventNumber, finished: false, elapsed: -1)
+            after = ManagerSpectatorPlayback.displayedGame(game, eventNumber: eventNumber, finished: true)
+            guard let eventNumber, game.events.indices.contains(eventNumber) else {
+                half = nil; scoreboardAlert = nil; cues = []; scoreSteps = []
+                return
+            }
+            let event = game.events[eventNumber]
+            half = event.half
+            scoreboardAlert = ManagerSpectatorPlayback.scoreboardAlert(in: game, event: event)
+            cues = ManagerSpectatorPlayback.cues(in: game, event: event)
+            guard let scene = event.presentation else { scoreSteps = []; return }
+
+            var boundaries: [Double] = [0, scene.stopAt]
+            if let play = scene.play {
+                boundaries += play.runners.map(\.arrival)
+            } else if event.outcome == .homeRun {
+                let visual = ManagerSpectatorPlayback.homeRunVisual(in: game, event: event)
+                for runner in visual.runners {
+                    var at = runner.arrival / visual.duration * scene.stopAt
+                    guard at.isFinite, at >= 0, at < scene.stopAt else { continue }
+                    // Match visibleRuns' division-then-multiplication at the exact
+                    // representable boundary rather than shifting a touch by one ulp.
+                    while at > 0, at.nextDown / scene.stopAt * visual.duration >= runner.arrival {
+                        at = at.nextDown
+                    }
+                    while at < scene.stopAt, at / scene.stopAt * visual.duration < runner.arrival {
+                        at = at.nextUp
+                    }
+                    boundaries.append(at)
+                }
+            }
+            var steps: [(at: Double, runs: Int)] = []
+            for at in Set(boundaries.filter { $0.isFinite && $0 >= 0 }).sorted() {
+                let runs = ManagerSpectatorPlayback.visibleRuns(in: game, event: event, elapsed: at)
+                if steps.last?.runs != runs { steps.append((at, runs)) }
+            }
+            scoreSteps = steps
+        }
+
+        func displayed(finished: Bool, elapsed: Double = 0) -> ManagerMatchGame {
+            if finished { return after }
+            guard let half else { return before }
+            let runs = elapsed.isFinite && elapsed >= 0
+                ? scoreSteps.last(where: { $0.at <= elapsed })?.runs ?? 0 : 0
+            var shown = before
+            if half.isMultiple(of: 2) { shown.awayScore += runs } else { shown.homeScore += runs }
+            shown.inningRuns[half] = (shown.inningRuns[half] ?? 0) + runs
+            return shown
+        }
+    }
 }

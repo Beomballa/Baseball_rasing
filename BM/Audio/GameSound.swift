@@ -28,7 +28,12 @@ import UIKit
     }
     /// 경기 시작 전에 소리와 진동을 준비하되 메인 스레드에서 음원을 읽지 않는다.
     func prepare() {
-        guard canPlay else { return }
+        guard canPlay else {
+            #if DEBUG
+            profileBlocked(kind: "prepare")
+            #endif
+            return
+        }
         output.prepare()
         impact.prepare()
     }
@@ -47,7 +52,12 @@ import UIKit
     }
     private var volume: Float { Self.volume(UserDefaults.standard.object(forKey: "bm-sound-volume") as? Double) }
     func play(_ cue: GameSoundCue) {
-        guard canPlay else { return }
+        guard canPlay else {
+            #if DEBUG
+            profileBlocked(kind: String(describing: cue))
+            #endif
+            return
+        }
         output.play(cue, volume: volume)
     }
     /// 타격 진동은 소리 설정과 별도로 적용하고, 타격음은 소리 설정을 따른다.
@@ -69,9 +79,38 @@ import UIKit
         output.stopVoice()
         guard canPlay, UserDefaults.standard.object(forKey: "bm-umpire-voice-enabled") as? Bool ?? true,
             !UIAccessibility.isVoiceOverRunning
-        else { return }
+        else {
+            #if DEBUG
+            let reason: String
+            if !canPlay { reason = playbackBlockReason }
+            else if !(UserDefaults.standard.object(forKey: "bm-umpire-voice-enabled") as? Bool ?? true) { reason = "voice-disabled" }
+            else { reason = "voiceover-active" }
+            output.profileBlocked(kind: call.rawValue, reason: reason)
+            #endif
+            return
+        }
         output.announce(call, volume: volume)
     }
     func stopVoice() { output.stopVoice() }
     func stop() { output.stop() }
+
+    #if DEBUG
+    private var playbackBlockReason: String {
+        if !(UserDefaults.standard.object(forKey: "bm-sound-enabled") as? Bool ?? true) { return "sound-disabled" }
+        if UIApplication.shared.applicationState != .active { return "app-inactive" }
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil { return "unit-test-host" }
+        return "guard-rejected"
+    }
+    private func profileBlocked(kind: String) {
+        output.profileBlocked(kind: kind, reason: playbackBlockReason)
+    }
+    /// QA 화면이 명시적으로 요청할 때만 직렬 출력 대기열의 사본을 읽는다.
+    func outputProfileSnapshot() async -> String {
+        let events = await output.profileSnapshot()
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+        guard let data = try? encoder.encode(events) else { return "[]" }
+        return String(decoding: data, as: UTF8.self)
+    }
+    func resetOutputProfile() async { await output.resetProfile() }
+    #endif
 }

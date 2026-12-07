@@ -1,4 +1,5 @@
 import SwiftUI
+import QuartzCore
 
 /// Saved plate appearances drive the existing field renderer; viewing never runs a new judgement.
 @MainActor struct ManagerGameView: View {
@@ -31,9 +32,14 @@ import SwiftUI
     @State private var emittedCueIDs = Set<String>()
     @State private var preparedPitchEvent: Int?
     @State private var terminalVoiceUntil = Date.distantPast
+    @State private var cachedProjection: ManagerSpectatorPlayback.PreparedProjection?
+    @State private var projectionRevision = -1
+    @State private var projectionWorldID: UUID?
     #if DEBUG
     @State private var cueLog: [[String: String]] = []
     @State private var informationMusicTrack = ""
+    @State private var audioOutputProfile = ""
+    @StateObject private var playbackProbe = ManagerPlaybackProbe()
     #endif
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -72,6 +78,9 @@ import SwiftUI
     }
     private var scoreboardAlert: ManagerSpectatorPlayback.ScoreboardAlertWindow? {
         guard let game, let selectedEvent else { return nil }
+        if projectionRevision == world.revision, projectionWorldID == world.id, cachedProjection?.eventNumber == displayedEvent {
+            return cachedProjection?.scoreboardAlert
+        }
         return ManagerSpectatorPlayback.scoreboardAlert(in: game, event: selectedEvent)
     }
     private var scoreboardAutomatic: Bool { elapsed >= pitchOffset && (scoreboardAlert?.contains(elapsed: sceneElapsed) ?? false) }
@@ -80,7 +89,11 @@ import SwiftUI
 
     private var sceneFinished: Bool { selectedEvent == nil || elapsed >= sequenceDuration }
     private var shownGame: ManagerMatchGame? {
-        game.map { ManagerSpectatorPlayback.displayedGame($0, eventNumber: displayedEvent, finished: sceneFinished, elapsed: sceneElapsed) }
+        guard let game else { return nil }
+        if projectionRevision == world.revision, projectionWorldID == world.id, let cachedProjection, cachedProjection.eventNumber == displayedEvent {
+            return cachedProjection.displayed(finished: sceneFinished, elapsed: sceneElapsed)
+        }
+        return ManagerSpectatorPlayback.displayedGame(game, eventNumber: displayedEvent, finished: sceneFinished, elapsed: sceneElapsed)
     }
     private var atCurrentPosition: Bool {
         guard let game else { return false }
@@ -120,9 +133,22 @@ import SwiftUI
         .onAppear { initializePlayback(); GameSound.shared.prepare() }
         .onPreferenceChange(ManagerSpectatorFooterHeight.self) { sceneFooterHeight = $0 }
         .onDisappear(perform: pause)
-        .onChange(of: displayedEvent) { _, _ in scoreboardOverride = nil; resetCues() }
+        .onChange(of: displayedEvent) { _, _ in scoreboardOverride = nil; resetCues(); prepareProjection() }
+        .onChange(of: world.revision) { _, _ in prepareProjection() }
         .onChange(of: scenePhase) { _, phase in if phase != .active { pause() } }
         .task(id: clockID) { await runClock() }
+        .task {
+            #if DEBUG
+            guard Bundle.main.bundleIdentifier == "dev.bm.career.performanceqa",
+                  ProcessInfo.processInfo.arguments.contains("-app-entry-verification"),
+                  ProcessInfo.processInfo.arguments.contains("-manager-audio-output-profile") else { return }
+            await GameSound.shared.resetOutputProfile()
+            while !Task.isCancelled {
+                audioOutputProfile = await GameSound.shared.outputProfileSnapshot()
+                do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+            }
+            #endif
+        }
     }
 
     private func header(width: CGFloat) -> some View {
@@ -833,9 +859,17 @@ import SwiftUI
             .accessibilityIdentifier("managerGameError").accessibilityValue(qaValue(pending?.id.uuidString ?? pendingHalf?.id.uuidString ?? ""))
     }
 
+    private func prepareProjection() {
+        guard let game else { cachedProjection = nil; projectionRevision = -1; return }
+        cachedProjection = ManagerSpectatorPlayback.PreparedProjection(game: game, eventNumber: displayedEvent)
+        projectionRevision = world.revision
+        projectionWorldID = world.id
+    }
+
     private func initializePlayback() {
         guard !initialized else { return }
         initialized = true
+        defer { prepareProjection() }
         if let event = game?.events.last, event.presentation != nil {
             displayedEvent = event.number
             elapsed = game.map { ManagerSpectatorPlayback.initialElapsed(in: $0) } ?? 0
@@ -843,6 +877,9 @@ import SwiftUI
     }
 
     private func pause() {
+        #if DEBUG
+        playbackProbe.stop()
+        #endif
         playing = false
         clockID = UUID()
         GameSound.shared.stop()
@@ -864,6 +901,9 @@ import SwiftUI
         guard !game.complete || !sceneFinished || replaying else { return }
         if replaying && sceneFinished { elapsed = 0; resetCues() }
         segmentHalf = replaying ? nil : sceneFinished ? game.half : selectedEvent?.half
+        #if DEBUG
+        playbackProbe.start()
+        #endif
         playing = true
         clockID = UUID()
     }
@@ -908,6 +948,10 @@ import SwiftUI
         let command = pendingHalf ?? ManagerAdvanceMatchCommand(id: UUID(), expectedRevision: world.revision,
             expectedGameDate: world.gameDate, fixtureID: fixtureID, expectedEventCount: game.events.count)
         pendingHalf = command; saving = true
+        #if DEBUG
+        let profileStarted = playbackProbe.beginCommand()
+        defer { playbackProbe.endCommand("half", started: profileStarted) }
+        #endif
         defer { saving = false }
         do {
             let saved = try ManagerWorldStore(profileURL: profileURL, write: write).advanceMatch(command, for: career)
@@ -930,7 +974,9 @@ import SwiftUI
 
     private func emitCues(previous: Double, current: Double) {
         guard let game, let event = selectedEvent else { return }
-        let cues = ManagerSpectatorPlayback.cuesCrossed(ManagerSpectatorPlayback.cues(in: game, event: event),
+        let preparedCues = projectionRevision == world.revision && projectionWorldID == world.id && cachedProjection?.eventNumber == displayedEvent
+            ? cachedProjection?.cues ?? [] : ManagerSpectatorPlayback.cues(in: game, event: event)
+        let cues = ManagerSpectatorPlayback.cuesCrossed(preparedCues,
             previous: previous, current: current, excluding: emittedCueIDs)
         for cue in cues {
             emittedCueIDs.insert(cue.id)
@@ -988,7 +1034,8 @@ import SwiftUI
                 do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
                 previousTick = Date()
             }
-            do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+            // Follow the saved timetable at a finer display cadence; judging/saving stays per PA.
+            do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
             guard !Task.isCancelled, playing, scenePhase == .active else { return }
             let now = Date()
             let previousElapsed = elapsed
@@ -1004,6 +1051,10 @@ import SwiftUI
         let command = pending ?? ManagerAdvanceMatchCommand(id: UUID(), expectedRevision: world.revision,
             expectedGameDate: world.gameDate, fixtureID: fixtureID, expectedEventCount: game.events.count)
         pending = command; saving = true
+        #if DEBUG
+        let profileStarted = playbackProbe.beginCommand()
+        defer { playbackProbe.endCommand("plateAppearance", started: profileStarted) }
+        #endif
         defer { saving = false }
         do {
             let saved = try ManagerWorldStore(profileURL: profileURL, write: write).advancePlateAppearance(command, for: career)
@@ -1017,6 +1068,7 @@ import SwiftUI
 
     private func reload() {
         pause()
+        defer { prepareProjection() }
         do {
             guard let saved = try ManagerWorldStore(profileURL: profileURL, write: write).load(for: career) else { throw ManagerWorldError.missingWorld }
             world = saved; pending = nil; pendingHalf = nil; pendingChange = nil; selectedPitcherID = nil; scoreboardOverride = nil
@@ -1066,6 +1118,8 @@ import SwiftUI
         values["musicScope"] = "match-silence"
         #if DEBUG
         values["musicTrack"] = GameMusic.shared.verificationTrack
+        values["playbackProfile"] = playbackProbe.snapshot
+        values["audioOutputProfile"] = audioOutputProfile
         if let data = try? JSONSerialization.data(withJSONObject: cueLog, options: [.sortedKeys]) {
             values["cueLog"] = String(data: data, encoding: .utf8) ?? "[]"
         }
@@ -1142,9 +1196,9 @@ import SwiftUI
     private func playerName(_ id: UUID, game: ManagerMatchGame) -> String {
         (game.home.player(id) ?? game.away.player(id)).map { "#\($0.number) \($0.name)" } ?? "선수 자료 미확인"
     }
-    private func qaValue(_ value: String) -> String {
+    private func qaValue(_ value: @autoclosure () -> String) -> String {
         #if DEBUG
-        if Bundle.main.bundleIdentifier == "dev.bm.career.performanceqa", ProcessInfo.processInfo.arguments.contains("-app-entry-verification") { return value }
+        if Bundle.main.bundleIdentifier == "dev.bm.career.performanceqa", ProcessInfo.processInfo.arguments.contains("-app-entry-verification") { return value() }
         #endif
         return ""
     }
@@ -1154,3 +1208,48 @@ private struct ManagerSpectatorFooterHeight: PreferenceKey {
     static let defaultValue: CGFloat = 44
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
 }
+
+#if DEBUG
+/// Main-thread display-link delivery, not rendered GPU FPS. Never writes a game save.
+@MainActor private final class ManagerPlaybackProbe: NSObject, ObservableObject {
+    private let enabled = Bundle.main.bundleIdentifier == "dev.bm.career.performanceqa"
+        && ProcessInfo.processInfo.arguments.contains("-app-entry-verification")
+        && ProcessInfo.processInfo.arguments.contains("-manager-playback-profile")
+    private var link: CADisplayLink?
+    private var previous: Double?
+    private var gaps: [Double] = []
+    private var commands: [[String: Any]] = []
+
+    func start() {
+        guard enabled, link == nil else { return }
+        previous = nil
+        let link = CADisplayLink(target: self, selector: #selector(delivered))
+        link.add(to: .main, forMode: .common)
+        self.link = link
+    }
+    func stop() { link?.invalidate(); link = nil; previous = nil }
+    @objc private func delivered(_ link: CADisplayLink) {
+        let now = ProcessInfo.processInfo.systemUptime
+        if let previous, gaps.count < 4096 { gaps.append((now - previous) * 1000) }
+        previous = now
+    }
+    func beginCommand() -> Double? { enabled ? ProcessInfo.processInfo.systemUptime : nil }
+    func endCommand(_ kind: String, started: Double?) {
+        guard let started, commands.count < 16 else { return }
+        commands.append(["kind": kind, "seconds": ProcessInfo.processInfo.systemUptime - started])
+    }
+    var snapshot: String {
+        guard enabled else { return "" }
+        let sorted = gaps.sorted()
+        func percentile(_ fraction: Double) -> Double {
+            sorted.isEmpty ? 0 : sorted[min(sorted.count - 1, Int(Double(sorted.count - 1) * fraction))]
+        }
+        let values: [String: Any] = ["enabled": true, "callbackCount": gaps.count,
+            "medianGapMs": percentile(0.5), "p95GapMs": percentile(0.95),
+            "maxGapMs": sorted.last ?? 0, "over50ms": gaps.filter { $0 > 50 }.count,
+            "commands": commands, "measurement": "main-thread display-link delivery; not GPU FPS"]
+        guard let data = try? JSONSerialization.data(withJSONObject: values, options: [.sortedKeys]) else { return "" }
+        return String(data: data, encoding: .utf8) ?? ""
+    }
+}
+#endif

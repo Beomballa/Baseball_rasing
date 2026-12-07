@@ -1,12 +1,18 @@
 import XCTest
 
 final class ManagerSpectatorFlowTests: XCTestCase {
-    @MainActor private func launch(_ scenario: String, session: UUID, large: Bool = false) -> XCUIApplication {
+    @MainActor private func launch(_ scenario: String, session: UUID, large: Bool = false,
+                                   profile: Bool = false, audio: Bool = false) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-app-entry-verification", "-entry-session", session.uuidString,
             "-entry-scenario", "empty", "-entry-manager-scenario", scenario,
-            "-bm-music-enabled", "NO", "-bm-sound-enabled", "NO", "-bm-haptics-enabled", "NO", "-bm-umpire-voice-enabled", "NO"]
+            "-bm-music-enabled", audio ? "YES" : "NO", "-bm-sound-enabled", audio ? "YES" : "NO",
+            "-bm-haptics-enabled", "NO", "-bm-umpire-voice-enabled", audio ? "YES" : "NO"]
+        if profile { app.launchArguments += ["-manager-playback-profile"] }
+        if audio {
+            app.launchArguments += ["-manager-audio-output-profile", "-bm-sound-volume", "0.35", "-bm-music-volume", "0"]
+        }
         if large { app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] }
         app.launch(); return app
     }
@@ -86,7 +92,9 @@ final class ManagerSpectatorFlowTests: XCTestCase {
         target.tap()
     }
     @MainActor @discardableResult private func open(_ app: XCUIApplication, manager: String? = nil, completed: Bool = false) -> String {
-        tap(app.buttons["entryManagerMode"], app, content: false)
+        let mode = app.buttons["entryManagerMode"]
+        XCTAssertTrue(mode.waitForExistence(timeout: 10))
+        tap(mode.staticTexts["감독 모드"], app, content: false)
         let row = manager.map { app.buttons[$0] } ?? app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'managerCareer-'" )).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 10)); let id = row.identifier
         tap(row, app); tap(app.buttons["managerContinue"], app)
@@ -775,6 +783,133 @@ final class ManagerSpectatorFlowTests: XCTestCase {
         attach(["session": session.uuidString, "manager": manager, "ready": ready, "latest": latest,
             "before": before, "failed": failed, "intent": intent, "saved": saved,
             "shown": shown, "reopened": official(app), "reopenedViewer": spectator(app)], "next-half-display-only-failure-same-intent-and-reopen")
+    }
+
+    private func playbackProfile(_ value: [String: String]) -> [String: Any] {
+        guard let text = value["playbackProfile"], let data = text.data(using: .utf8),
+              let profile = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }
+        return profile
+    }
+
+    @MainActor private func selectFivePitchReplay(_ app: XCUIApplication) -> [String: String] {
+        tap(app.buttons["managerSpectatorPrevious"], app, content: false)
+        let value = spectator(app)
+        XCTAssertEqual(value["displayedEvent"], "25")
+        XCTAssertEqual(orderedPitches(value), ["foul", "foul", "foul", "ball", "inPlay"])
+        XCTAssertEqual(value["replaying"], "true")
+        return value
+    }
+
+    /// Identical baseline/candidate harness: callback spacing is a main-run-loop diagnostic, not rendered FPS.
+    @MainActor func testPlaybackCadenceAndSinglePAStorageProfile() {
+        let session = UUID(), app = launch("inplay", session: session, profile: true)
+        defer { app.terminate() }
+        let manager = open(app), before = official(app), ready = selectFivePitchReplay(app)
+        tap(app.buttons["managerSpectatorSpeed-1"], app, content: false)
+        tap(app.buttons["managerSpectatorPlayPause"], app, content: false)
+        wait("계측할 저장 투구의 재생 시계 출발", seconds: 20) {
+            let value = self.spectator(app)
+            return value["playing"] == "true" && (Double(value["elapsed"] ?? "") ?? 0) > 0.1
+        }
+        RunLoop.current.run(until: Date().addingTimeInterval(4.5))
+        tap(app.buttons["managerSpectatorPlayPause"], app, content: false)
+        let paused = spectator(app), cadence = playbackProfile(paused)
+        attach(["session": session.uuidString, "manager": manager, "official": before,
+            "ready": ready, "paused": paused, "profile": cadence], "playback-readonly-callback-profile")
+        XCTAssertEqual(paused["playing"], "false"); XCTAssertEqual(official(app), before)
+        XCTAssertEqual(cadence["enabled"] as? Bool, true)
+        XCTAssertGreaterThan((cadence["callbackCount"] as? NSNumber)?.intValue ?? 0, 0)
+        for key in ["medianGapMs", "p95GapMs", "maxGapMs"] {
+            let milliseconds = (cadence[key] as? NSNumber)?.doubleValue ?? -1
+            XCTAssertTrue(milliseconds.isFinite && milliseconds >= 0, key)
+        }
+        XCTAssertEqual((cadence["commands"] as? [[String: Any]])?.count, 0)
+
+        seekLatest(app)
+        tap(app.buttons["managerSpectatorSpeed-4"], app, content: false)
+        tap(app.buttons["managerSpectatorPlayPause"], app, content: false)
+        wait("기존 명령으로 실제 타석 한 번 저장", seconds: 30) {
+            self.number("events", self.official(app)) == self.number("events", before) + 1
+        }
+        if spectator(app)["playing"] == "true" {
+            tap(app.buttons["managerSpectatorPlayPause"], app, content: false)
+        }
+        let saved = official(app), after = spectator(app), storage = playbackProfile(after)
+        let commands = storage["commands"] as? [[String: Any]] ?? []
+        attach(["session": session.uuidString, "manager": manager, "before": before,
+            "saved": saved, "viewer": after, "profile": storage], "playback-one-pa-storage-and-callback-profile")
+        XCTAssertEqual(number("events", saved), number("events", before) + 1)
+        XCTAssertEqual(number("revision", saved), number("revision", before) + 1)
+        XCTAssertEqual(number("receiptCount", saved), number("receiptCount", before) + 1)
+        XCTAssertEqual(saved["gameDate"], before["gameDate"])
+        XCTAssertEqual(after["playing"], "false")
+        XCTAssertEqual(commands.count, 1)
+        XCTAssertEqual(commands.first?["kind"] as? String, "plateAppearance")
+        XCTAssertGreaterThan((commands.first?["seconds"] as? NSNumber)?.doubleValue ?? -1, 0)
+    }
+
+    private func audioOutputProfile(_ value: [String: String]) -> [[String: Any]] {
+        guard let text = value["audioOutputProfile"], let data = text.data(using: .utf8),
+              let rows = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return [] }
+        return rows
+    }
+
+    /// AVAudioPlayer acceptance and progress are output-path evidence, not a speaker-listening verdict.
+    @MainActor func testActualAudioPlayerProgressAndSilentInformationRoute() {
+        let session = UUID(), app = launch("inplay", session: session, profile: true, audio: true)
+        defer { app.terminate() }
+        let manager = open(app), before = official(app), ready = selectFivePitchReplay(app)
+        tap(app.buttons["managerSpectatorSpeed-1"], app, content: false)
+        tap(app.buttons["managerSpectatorPlayPause"], app, content: false)
+        var sounding: [String: String] = [:], rows: [[String: Any]] = []
+        let limit = ProcessInfo.processInfo.systemUptime + 20
+        func ballAdvanced(_ row: [String: Any]) -> Bool {
+            row["kind"] as? String == "볼" && row["status"] as? String == "play-requested"
+                && row["playbackAccepted"] as? Bool == true && row["sampleStatus"] as? String == "sampled"
+                && ((row["currentTime"] as? NSNumber)?.doubleValue ?? 0) > 0
+                && row["isPlaying"] as? Bool == true
+        }
+        while ProcessInfo.processInfo.systemUptime < limit {
+            sounding = spectator(app); rows = audioOutputProfile(sounding)
+            if rows.contains(where: ballAdvanced) { break }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+        }
+        attach(["session": session.uuidString, "manager": manager, "official": before,
+            "ready": ready, "whilePlaying": sounding, "actualOutputRows": rows,
+            "evidenceScope": "AVAudioPlayer acceptance/progress only; no speaker-listening claim"], "actual-audio-player-progress-before-pause")
+        XCTAssertTrue(rows.contains(where: ballAdvanced), "실제 볼 콜 플레이어의 예약 성공과 재생 진행이 필요합니다.")
+        let acceptedBall = rows.filter { $0["kind"] as? String == "볼" && $0["playbackAccepted"] as? Bool == true }
+        XCTAssertEqual(acceptedBall.count, 1)
+        XCTAssertGreaterThanOrEqual(rows.filter { $0["kind"] as? String == "contact" && $0["playbackAccepted"] as? Bool == true }.count, 3)
+        for row in acceptedBall {
+            XCTAssertEqual(row["sessionReady"] as? Bool, true)
+            XCTAssertEqual(row["prepared"] as? Bool, true)
+            XCTAssertGreaterThan((row["volume"] as? NSNumber)?.doubleValue ?? 0, 0)
+            XCTAssertFalse((row["routeTypes"] as? [String] ?? []).isEmpty)
+            XCTAssertGreaterThan((row["duration"] as? NSNumber)?.doubleValue ?? 0, 0)
+        }
+        let cues = cueEntries(sounding)
+        XCTAssertEqual(Set(cues.compactMap { $0["id"] }).count, cues.count)
+        XCTAssertEqual(sounding["musicTrack"], "silence")
+        XCTAssertEqual(sounding["playing"], "true")
+        XCTAssertEqual(official(app), before)
+        tap(app.buttons["managerSpectatorPlayPause"], app, content: false)
+        XCTAssertEqual(spectator(app)["playing"], "false")
+        tap(app.buttons["managerGameInformationOpen"], app)
+        XCTAssertTrue(app.scrollViews["managerGameInformationScroll"].waitForExistence(timeout: 10))
+        wait("음악을 켠 실행에서도 정보창의 실제 경로 무음") {
+            app.buttons["managerGameInformationClose"].value as? String == "silence"
+        }
+        evidence("music-enabled=YES; music-volume=0 argv override\ninformationClose.value="
+            + (app.buttons["managerGameInformationClose"].value as? String ?? "missing"), "actual-audio-information-music-route")
+        tap(app.buttons["managerGameInformationClose"], app, content: false)
+        wait("정보창 닫힘") { !app.scrollViews["managerGameInformationScroll"].exists }
+        let returned = spectator(app)
+        XCTAssertEqual(returned["musicTrack"], "silence")
+        XCTAssertEqual(returned["playing"], "false")
+        XCTAssertEqual(official(app), before)
+        attach(["session": session.uuidString, "manager": manager, "before": before,
+            "returned": returned, "after": official(app)], "actual-audio-pause-information-return-no-save")
     }
 
 }

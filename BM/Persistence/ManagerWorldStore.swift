@@ -8,6 +8,15 @@ import Foundation
     private let connectionWrite: Write
     private let profileURL: URL
     private let checkWorkspace: Bool
+    private struct ValidatedRead {
+        let career: ManagerCareer
+        let data: Data
+        let world: ManagerWorld
+    }
+    private var validatedRead: ValidatedRead?
+    #if DEBUG
+    private(set) var fullReadValidationCount = 0
+    #endif
 
     private struct Connection: Codable, Equatable {
         enum Phase: String, Codable { case initializing, connected }
@@ -32,28 +41,43 @@ import Foundation
     func connectionURL(for managerID: UUID) -> URL { connectionDirectory.appendingPathComponent(managerID.uuidString + ".json") }
 
     func load(for career: ManagerCareer) throws -> ManagerWorld? {
-        if checkWorkspace { try ManagerBackupStore.assertActiveProfile(profileURL) }
-        let connection = try readConnection(for: career)
-        let data: Data
-        do { data = try Data(contentsOf: url(for: career.id)) }
-        catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-            if connection?.phase == .connected { throw ManagerWorldError.missingWorld }
-            return nil
-        }
-        let world: ManagerWorld
         do {
-            world = try JSONDecoder().decode(ManagerWorld.self, from: data)
-            try world.validate(for: career)
-            if let connection {
-                guard connection.worldID == world.id, connection.seed == world.seed,
-                      connection.phase == .connected || (world.revision == 0 && world.preparation == nil && world.play == nil && world.training == nil) else {
+            if checkWorkspace { try ManagerBackupStore.assertActiveProfile(profileURL) }
+            let connection = try readConnection(for: career)
+            let data: Data
+            do { data = try Data(contentsOf: url(for: career.id)) }
+            catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+                validatedRead = nil
+                if connection?.phase == .connected { throw ManagerWorldError.missingWorld }
+                return nil
+            }
+            let world: ManagerWorld
+            do {
+                // Reuse only this store's last validated value; disk and connection checks still run.
+                if let cached = validatedRead, cached.career == career, cached.data == data {
+                    world = cached.world
+                } else {
+                    #if DEBUG
+                    fullReadValidationCount += 1
+                    #endif
+                    world = try JSONDecoder().decode(ManagerWorld.self, from: data)
+                    try world.validate(for: career)
+                }
+                if let connection {
+                    guard connection.worldID == world.id, connection.seed == world.seed,
+                          connection.phase == .connected || (world.revision == 0 && world.preparation == nil && world.play == nil && world.training == nil) else {
+                        throw ManagerWorldError.invalidFile
+                    }
+                } else if world.preparation != nil || world.play != nil || world.training != nil {
                     throw ManagerWorldError.invalidFile
                 }
-            } else if world.preparation != nil || world.play != nil || world.training != nil {
-                throw ManagerWorldError.invalidFile
-            }
-        } catch { throw ManagerWorldError.invalidFile }
-        return world
+            } catch { throw ManagerWorldError.invalidFile }
+            validatedRead = ValidatedRead(career: career, data: data, world: world)
+            return world
+        } catch {
+            validatedRead = nil
+            throw error
+        }
     }
 
     /// Explicit Continue establishes connection proof; an existing world aggregate is never rewritten by open.

@@ -470,4 +470,82 @@ import XCTest
         XCTAssertEqual(game, original)
     }
 
+    private func assertPreparedProjection(_ game: ManagerMatchGame, eventNumber: Int?, times: [Double],
+                                          file: StaticString = #filePath, line: UInt = #line) {
+        let prepared = ManagerSpectatorPlayback.PreparedProjection(game: game, eventNumber: eventNumber)
+        XCTAssertEqual(prepared.eventNumber, eventNumber, file: file, line: line)
+        if let eventNumber, game.events.indices.contains(eventNumber) {
+            let event = game.events[eventNumber]
+            XCTAssertEqual(prepared.scoreboardAlert, ManagerSpectatorPlayback.scoreboardAlert(in: game, event: event), file: file, line: line)
+            XCTAssertEqual(prepared.cues, ManagerSpectatorPlayback.cues(in: game, event: event), file: file, line: line)
+        } else {
+            XCTAssertNil(prepared.scoreboardAlert, file: file, line: line)
+            XCTAssertTrue(prepared.cues.isEmpty, file: file, line: line)
+        }
+        for time in times {
+            for finished in [false, true] {
+                XCTAssertEqual(prepared.displayed(finished: finished, elapsed: time),
+                    ManagerSpectatorPlayback.displayedGame(game, eventNumber: eventNumber, finished: finished, elapsed: time),
+                    "event \(eventNumber.map(String.init) ?? "nil"), elapsed \(time), finished \(finished)", file: file, line: line)
+            }
+        }
+    }
+
+    func testPreparedProjectionKeepsSavedPlayReviewTerminalAndLegacyResultsEquivalent() throws {
+        let game = try finishedGame(), original = game
+        for event in game.events {
+            let end = ManagerSpectatorPlayback.duration(of: event)
+            assertPreparedProjection(game, eventNumber: event.number,
+                times: [-1, .nan, -.infinity, .infinity, 0, end.nextDown, end, end.nextUp, end + 1])
+        }
+        for number in [nil, -1, game.events.count] {
+            assertPreparedProjection(game, eventNumber: number, times: [-1, 0, 1, .nan, .infinity])
+        }
+        var legacy = game
+        for index in legacy.events.indices { legacy.events[index].presentation = nil }
+        for number in [legacy.events.first?.number, legacy.events.last?.number] {
+            assertPreparedProjection(legacy, eventNumber: number, times: [-1, 0, 1, 2, 3, .nan, .infinity])
+        }
+        XCTAssertEqual(game, original)
+    }
+
+    func testPreparedProjectionUsesOnlyCreditedTouchesIncludingThirdOutAndWalkOffBoundaries() throws {
+        let game = try finishedGame(), ids = Array(game.away.lineup.battingOrder.prefix(3)), original = game
+        let runners = [homeRunner(ids[0], start: 1, arrival: 3),
+                       homeRunner(ids[1], start: 2, arrival: 6),
+                       homeRunner(ids[2], start: 3, arrival: 7, outAt: 5)]
+        let scenarios: [(scored: [UUID], stop: Double)] = [(Array(ids.prefix(2)), 7.4), ([ids[0]], 3), ([], 7.4)]
+        for scenario in scenarios {
+            let event = try projectionEvent(in: game, runners: runners, scored: scenario.scored, stopAt: scenario.stop)
+            var sample = game; sample.events[event.number] = event
+            let boundaries = [0.0, 3, 5, 6, 7, scenario.stop]
+            assertPreparedProjection(sample, eventNumber: event.number,
+                times: boundaries.flatMap { [$0.nextDown, $0, $0.nextUp] })
+        }
+        let walk = try projectionEvent(in: game, runners: [], scored: [ids[0]], stopAt: 2, outcome: .walk)
+        var sample = game; sample.events[walk.number] = walk
+        assertPreparedProjection(sample, eventNumber: walk.number, times: [0, 1.999, 2, 2.001])
+        XCTAssertEqual(game, original)
+    }
+
+    func testPreparedProjectionKeepsCompressedHomeRunTouchesAtTheSameDoubleBoundaries() throws {
+        let game = try finishedGame(), source = try XCTUnwrap(game.events.first { $0.presentation?.play != nil })
+        let batting = source.half.isMultiple(of: 2) ? game.away : game.home
+        let others = Array(batting.lineup.battingOrder.filter { $0 != source.batterID }.prefix(3))
+        let original = game
+        for end in [6.0, 6.1, 6.7] {
+            let event = try projectionEvent(in: game, runners: [], scored: others + [source.batterID], stopAt: end,
+                outcome: .homeRun, basesBefore: others.map(Optional.some))
+            var sample = game; sample.events[event.number] = event
+            let visual = ManagerSpectatorPlayback.homeRunVisual(in: sample, event: event)
+            var times = [0.0, end.nextDown, end, end.nextUp]
+            for runner in visual.runners {
+                let at = runner.arrival / visual.duration * end
+                times += [at.nextDown.nextDown, at.nextDown, at, at.nextUp, at.nextUp.nextUp]
+            }
+            assertPreparedProjection(sample, eventNumber: event.number, times: times)
+        }
+        XCTAssertEqual(game, original)
+    }
+
 }
