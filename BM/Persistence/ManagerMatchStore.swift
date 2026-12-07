@@ -34,8 +34,18 @@ import Foundation
     }
 
     func advanceMatch(_ command: ManagerAdvanceMatchCommand, for career: ManagerCareer) throws -> ManagerWorld {
+        try advanceMatch(command, for: career, onePlateAppearance: false)
+    }
+
+    /// A watched PA is committed before its scene is displayed. The existing half-inning command stays unchanged.
+    func advancePlateAppearance(_ command: ManagerAdvanceMatchCommand, for career: ManagerCareer) throws -> ManagerWorld {
+        try advanceMatch(command, for: career, onePlateAppearance: true)
+    }
+
+    private func advanceMatch(_ command: ManagerAdvanceMatchCommand, for career: ManagerCareer,
+                              onePlateAppearance: Bool) throws -> ManagerWorld {
         let current = try playWorld(for: career)
-        let payload = ManagerPlayCommand.advance(command)
+        let payload = onePlateAppearance ? ManagerPlayCommand.plateAppearance(command) : .advance(command)
         if try isPlayRetry(payload, in: current) { return current }
         try requirePlayCurrent(payload, in: current)
         guard var play = current.play,
@@ -44,7 +54,8 @@ import Foundation
               play.matches[index].game.fixture.date == current.gameDate,
               command.expectedEventCount == play.matches[index].game.events.count else { throw ManagerPlayError.invalidTransition }
         var game = play.matches[index].game
-        try ManagerMatchEngine.advanceHalfInning(&game)
+        if onePlateAppearance { try ManagerMatchEngine.advancePlateAppearance(&game, capturePresentation: true) }
+        else { try ManagerMatchEngine.advanceHalfInning(&game) }
         let resultRevision = current.revision + 1
         play.matches[index].game = game
         if game.complete {

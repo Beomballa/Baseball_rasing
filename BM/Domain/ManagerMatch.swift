@@ -92,7 +92,71 @@ enum ManagerMatchOutcome: String, Codable {
 
 enum ManagerThirdOut: String, Codable { case none, strikeout, force, batterBeforeFirst, tag }
 
-/// One compact, resolved PA. Full motion nodes, invented pitch types and season rewards are absent.
+/// Optional presentation captures the same resolved PA; old and unattended games retain only the compact ledger.
+struct ManagerMatchScene: Codable, Equatable {
+    var version = 1
+    let play: MatchDetailedPlay?
+    let stopAt: Double
+
+    static func terminalDuration(for outcome: ManagerMatchOutcome) -> Double {
+        outcome == .homeRun ? 6 : 2
+    }
+
+    static func stopTime(for play: MatchDetailedPlay, event: ManagerMatchEvent, in game: ManagerMatchGame) throws -> Double {
+        if !game.half.isMultiple(of: 2), game.half >= 17,
+           game.homeScore + event.scored.count > game.awayScore {
+            guard let winner = event.scored.last,
+                  let runner = play.runners.first(where: { $0.profile.id == winner.uuidString && !$0.out && $0.destination == 4 }) else {
+                throw ManagerMatchError.invalidRecord
+            }
+            return runner.arrival
+        }
+        return play.duration
+    }
+
+    @MainActor func validate(event: ManagerMatchEvent, in game: ManagerMatchGame) throws {
+        guard version == 1, stopAt.isFinite, stopAt > 0 else { throw ManagerMatchError.invalidRecord }
+        guard let play else {
+            guard [.walk, .strikeout, .homeRun].contains(event.outcome),
+                  stopAt == Self.terminalDuration(for: event.outcome) else { throw ManagerMatchError.invalidRecord }
+            return
+        }
+        guard ![.walk, .strikeout, .homeRun].contains(event.outcome), play.battedBall != nil,
+              play.half == game.half, play.order == game.nextOrder, play.outsBefore == game.outs,
+              !play.ownDefense, !play.ownBatter, play.appliedTraits.isEmpty,
+              play.pitchEvent == nil, play.runningEvent == nil,
+              play.special == nil, play.appeal == nil, play.misplay == nil else {
+            throw ManagerMatchError.invalidRecord
+        }
+        if let review = play.review {
+            guard review.version == 1, review.before == nil, review.after == nil,
+                  review.ruling == nil, review.eventID == nil, review.heldAtSecond != false else {
+                throw ManagerMatchError.invalidRecord
+            }
+        }
+        try play.validate()
+        let defenders = try game.defendingTeam.fielders(pitcherID: event.pitcherID)
+        guard defenders.indices.contains(play.fielder),
+              UUID(uuidString: defenders[play.fielder].id) == event.fielderID else { throw ManagerMatchError.invalidRecord }
+        for runner in play.runners {
+            let expectedID = runner.from == 0 ? event.batterID : game.bases[runner.from - 1]
+            guard let expectedID, runner.profile.id == expectedID.uuidString,
+                  runner.profile.responsiblePitcher == event.pitcherID.uuidString,
+                  runner.profile.speed == game.battingTeam.player(expectedID)?.abilities.speed else {
+                throw ManagerMatchError.invalidRecord
+            }
+        }
+        guard play.runners.count == game.bases.compactMap({ $0 }).count + 1 else { throw ManagerMatchError.invalidRecord }
+        let compact = try ManagerMatchEngine.compact(play, in: game, batter: event.batterID, pitcher: event.pitcherID,
+            pitches: event.pitches, fielder: event.fielderID, rngAfter: event.rngAfter)
+        var recorded = event; recorded.presentation = nil
+        guard recorded == compact, abs(stopAt - (try Self.stopTime(for: play, event: event, in: game))) < 0.000001 else {
+            throw ManagerMatchError.invalidRecord
+        }
+    }
+}
+
+/// One compact, resolved PA. Presentation never supplies a new judgement or consumes match RNG.
 struct ManagerMatchEvent: Codable, Equatable {
     let number: Int
     let half: Int
@@ -112,6 +176,7 @@ struct ManagerMatchEvent: Codable, Equatable {
     let rngAfter: UInt64
     var thirdOut: ManagerThirdOut = .none
     var batterSafeBase: Int = 0
+    var presentation: ManagerMatchScene? = nil
 
     static func expectedRNGAfter(before: UInt64, pitches: [ManagerMatchPitch], outcome: ManagerMatchOutcome) -> UInt64 {
         let pitchDraws = pitches.reduce(0) { count, pitch in
@@ -238,6 +303,7 @@ struct ManagerMatchGame: Codable, Equatable {
             throw ManagerMatchError.invalidRecord
         }
         try event.validatePitches()
+        try event.presentation?.validate(event: event, in: self)
         let participants = Set(bases.compactMap { $0 } + [event.batterID])
         let retired = Set(event.retired), scored = Set(event.scored), after = event.basesAfter.compactMap { $0 }
         let wins = !half.isMultiple(of: 2) && half >= 17 && homeScore + event.scored.count > awayScore

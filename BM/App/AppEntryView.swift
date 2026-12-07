@@ -615,6 +615,14 @@ struct AppEntryVerification: View {
                         managerFailureRemaining = false
                         throw CocoaError(.fileWriteOutOfSpace)
                     }
+                    if managerScenario == "inplay-failure", managerFailureRemaining,
+                       let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                       let play = object["play"] as? [String: Any],
+                       let receipts = play["receipts"] as? [[String: Any]],
+                       receipts.last.map({ ($0["command"] as? [String: Any])?["plateAppearance"] != nil }) == true {
+                        managerFailureRemaining = false
+                        throw CocoaError(.fileWriteOutOfSpace)
+                    }
                     if managerScenario == "pitching-failure", managerFailureRemaining,
                        let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                        let old = try? Data(contentsOf: url),
@@ -764,6 +772,36 @@ struct AppEntryVerification: View {
         throw ManagerPlayError.invalidTransition
     }
 
+    /// Fresh, deterministic QA careers only. Progress is produced by the same public match commands.
+    @MainActor private func prepareInplayWorld(_ career: ManagerCareer, profileURL: URL, ending: Bool) throws {
+        try preparePitchingWorld(career, profileURL: profileURL)
+        let store = ManagerWorldStore(profileURL: profileURL)
+        guard var world = try store.load(for: career), let initial = world.play?.activeMatch?.game else {
+            throw ManagerPlayError.invalidTransition
+        }
+        if ending {
+            while let game = world.play?.activeMatch?.game, game.half < 16 {
+                world = try store.advanceMatch(ManagerAdvanceMatchCommand(id: UUID(), expectedRevision: world.revision,
+                    expectedGameDate: world.gameDate, fixtureID: game.fixture.id,
+                    expectedEventCount: game.events.count), for: career)
+            }
+        }
+        let targetHalf = initial.half + 2
+        for _ in 0..<100 {
+            guard let game = world.play?.activeMatch?.game else { throw ManagerPlayError.invalidTransition }
+            if ending {
+                var forecast = game
+                try ManagerMatchEngine.advancePlateAppearance(&forecast)
+                if forecast.complete { return }
+            } else if game.half >= targetHalf, game.canChangePitcher(teamID: career.teamID),
+                      game.events.contains(where: { $0.presentation?.play != nil }) { return }
+            world = try store.advancePlateAppearance(ManagerAdvanceMatchCommand(id: UUID(), expectedRevision: world.revision,
+                expectedGameDate: world.gameDate, fixtureID: game.fixture.id,
+                expectedEventCount: game.events.count), for: career)
+        }
+        throw ManagerMatchError.plateAppearanceLimit
+    }
+
     @MainActor private func prepare() {
         do {
             let args = ProcessInfo.processInfo.arguments
@@ -775,10 +813,12 @@ struct AppEntryVerification: View {
             if managerScenario == "failure", !FileManager.default.fileExists(atPath: managerFile.path) {
                 try Data("invalid QA manager profile".utf8).write(to: managerFile, options: .atomic)
             }
-            if ["list", "world-write-failure", "world-corrupt", "world-rest-day", "lineup-write-failure", "match-ready", "match-write-failure", "season-records", "season-empty", "season-partial", "season-legacy", "training-ready", "training-write-failure", "training-active", "club-ai-ready", "club-ai-active", "pitching", "pitching-failure"].contains(managerScenario), !FileManager.default.fileExists(atPath: managerFile.path) {
+            if ["list", "world-write-failure", "world-corrupt", "world-rest-day", "lineup-write-failure", "match-ready", "match-write-failure", "season-records", "season-empty", "season-partial", "season-legacy", "training-ready", "training-write-failure", "training-active", "club-ai-ready", "club-ai-active", "pitching", "pitching-failure", "inplay", "inplay-failure", "inplay-ending"].contains(managerScenario), !FileManager.default.fileExists(atPath: managerFile.path) {
                 let managers = ManagerCareerStore(url: managerFile)
                 for teamID in ["pro-stars", "pro-gears"] {
-                    var draft = ManagerDraft(); draft.name = "한지훈"; draft.teamID = teamID
+                    var draft = managerScenario.hasPrefix("inplay")
+                        ? ManagerDraft(id: ManagerWorldGeneration.identity("manager-inplay-qa/" + teamID)) : ManagerDraft()
+                    draft.name = "한지훈"; draft.teamID = teamID
                     _ = try managers.create(draft)
                 }
                 if ["match-ready", "match-write-failure"].contains(managerScenario) {
@@ -802,6 +842,11 @@ struct AppEntryVerification: View {
                     for (index, career) in try managers.load().enumerated() {
                         let sample = index == 0 ? (["training-active", "club-ai-active"].contains(managerScenario) ? "season-records" : "training-ready") : "season-empty"
                         try prepareSeasonWorld(career, profileURL: managerFile, sample: sample)
+                    }
+                }
+                if managerScenario.hasPrefix("inplay") {
+                    for career in try managers.load() {
+                        try prepareInplayWorld(career, profileURL: managerFile, ending: managerScenario == "inplay-ending")
                     }
                 }
                 if managerScenario == "pitching" || managerScenario == "pitching-failure" {

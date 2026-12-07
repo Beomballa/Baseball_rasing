@@ -37,15 +37,16 @@ struct ManagerAdvanceDateCommand: Codable, Equatable {
 
 enum ManagerPlayCommand: Codable, Equatable {
     case start(ManagerStartMatchCommand), advance(ManagerAdvanceMatchCommand), date(ManagerAdvanceDateCommand)
+    case plateAppearance(ManagerAdvanceMatchCommand)
     case changePitcher(ManagerChangePitcherCommand)
     var id: UUID {
-        switch self { case .start(let value): value.id; case .advance(let value): value.id; case .date(let value): value.id; case .changePitcher(let value): value.id }
+        switch self { case .start(let value): value.id; case .advance(let value), .plateAppearance(let value): value.id; case .date(let value): value.id; case .changePitcher(let value): value.id }
     }
     var expectedRevision: Int {
-        switch self { case .start(let value): value.expectedRevision; case .advance(let value): value.expectedRevision; case .date(let value): value.expectedRevision; case .changePitcher(let value): value.expectedRevision }
+        switch self { case .start(let value): value.expectedRevision; case .advance(let value), .plateAppearance(let value): value.expectedRevision; case .date(let value): value.expectedRevision; case .changePitcher(let value): value.expectedRevision }
     }
     var expectedGameDate: String {
-        switch self { case .start(let value): value.expectedGameDate; case .advance(let value): value.expectedGameDate; case .date(let value): value.expectedGameDate; case .changePitcher(let value): value.expectedGameDate }
+        switch self { case .start(let value): value.expectedGameDate; case .advance(let value), .plateAppearance(let value): value.expectedGameDate; case .date(let value): value.expectedGameDate; case .changePitcher(let value): value.expectedGameDate }
     }
 }
 
@@ -211,6 +212,21 @@ struct ManagerSeasonPlay: Codable, Equatable {
                 if end == match.game.events.count {
                     try require(match.game.complete || match.game.half != half)
                     if match.game.complete { try require(match.completedRevision == receipt.resultRevision) }
+                }
+                progress[value.fixtureID] = end
+            case .plateAppearance(let value):
+                guard let match = match(fixtureID: value.fixtureID), started.contains(value.fixtureID),
+                      let count = progress[value.fixtureID], count == value.expectedEventCount,
+                      match.game.events.indices.contains(count), match.game.events[count].presentation != nil else {
+                    throw ManagerWorldError.invalidFile
+                }
+                let end = count + 1
+                try require(receipt.resultEventCount == end && receipt.resultingGameDate == expectedDate)
+                try require(receipt.closedDates.isEmpty && receipt.closedFixtureIDs.isEmpty)
+                try require(match.game.fixture.date == expectedDate && match.startedRevision <= value.expectedRevision)
+                try require(match.completedRevision.map { value.expectedRevision < $0 } ?? true)
+                if end == match.game.events.count, match.game.complete {
+                    try require(match.completedRevision == receipt.resultRevision)
                 }
                 progress[value.fixtureID] = end
             case .changePitcher(let value):

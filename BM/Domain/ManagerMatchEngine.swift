@@ -23,11 +23,12 @@ struct ManagerMatchProjection: Equatable {
     }
 
     /// One PA is atomic. Limits report failure; they never manufacture an out or a final score.
-    static func advancePlateAppearance(_ game: inout ManagerMatchGame, maximumPitches: Int = 128) throws {
+    static func advancePlateAppearance(_ game: inout ManagerMatchGame, maximumPitches: Int = 128,
+                                       capturePresentation: Bool = false) throws {
         try game.validate()
         if game.complete { return }
         var next = game
-        try advanceCheckedPlateAppearance(&next, maximumPitches: maximumPitches)
+        try advanceCheckedPlateAppearance(&next, maximumPitches: maximumPitches, capturePresentation: capturePresentation)
         game = next
     }
 
@@ -63,7 +64,8 @@ struct ManagerMatchProjection: Equatable {
             incomingID: incomingID, source: source, reason: source == .manual ? .manual : .workload))
     }
 
-    private static func advanceCheckedPlateAppearance(_ game: inout ManagerMatchGame, maximumPitches: Int = 128) throws {
+    private static func advanceCheckedPlateAppearance(_ game: inout ManagerMatchGame, maximumPitches: Int = 128,
+                                                      capturePresentation: Bool = false) throws {
         if let replacement = ManagerPitchingRules.automaticCandidate(in: game) {
             try appendPitcherChange(&game, to: replacement.id, source: .ai)
         }
@@ -107,9 +109,13 @@ struct ManagerMatchProjection: Equatable {
                 scored: outcome == .walk ? walk.scored : [], retired: outcome == .strikeout ? [batter.id] : [],
                 rbi: outcome == .walk ? walk.scored.count : 0, fielderID: nil, rngBefore: game.rngState, rngAfter: rng)
         } else {
-            event = try fairBall(in: game, batter: batter, pitcher: pitcher, pitches: pitches, projection: projection, rng: &rng)
+            event = try fairBall(in: game, batter: batter, pitcher: pitcher, pitches: pitches,
+                                 projection: projection, rng: &rng, capturePresentation: capturePresentation)
         }
         if game.outs + event.outsAdded == 3 && event.outcome == .strikeout { event.thirdOut = .strikeout }
+        if capturePresentation, event.presentation == nil {
+            event.presentation = ManagerMatchScene(play: nil, stopAt: ManagerMatchScene.terminalDuration(for: event.outcome))
+        }
         var next = game
         try next.record(event)
         game = next
@@ -163,7 +169,7 @@ struct ManagerMatchProjection: Equatable {
 
     private static func fairBall(in game: ManagerMatchGame, batter: ManagerWorldPlayer, pitcher: ManagerWorldPlayer,
                                  pitches: [ManagerMatchPitch], projection: ManagerMatchProjection,
-                                 rng: inout UInt64) throws -> ManagerMatchEvent {
+                                 rng: inout UInt64, capturePresentation: Bool) throws -> ManagerMatchEvent {
         if draw(&rng) < projection.homeRunChance {
             let scored = game.bases.reversed().compactMap { $0 } + [batter.id]
             return ManagerMatchEvent(number: game.events.count, half: game.half, batterID: batter.id, pitcherID: pitcher.id,
@@ -180,15 +186,22 @@ struct ManagerMatchProjection: Equatable {
         let ball = MatchBattedBall.make(quality: projection.battedQuality, contact: batter.abilities.contact,
             power: batter.abilities.power, bunt: false, speedDraw: speed, angleDraw: angle, directionDraw: direction)
         let defenders = try game.defendingTeam.fielders(pitcherID: pitcher.id), hitter = try runner(batter.id)
-        let play = ball.kind.airborne
+        var play = ball.kind.airborne
             ? DetailedFieldRules.resolveFly(half: game.half, order: game.nextOrder, landing: ball.landing, flight: ball.flight,
                 runners: before, batter: hitter, outs: game.outs, stats: nil, defending: false, ownBatter: false,
                 relayEnabled: true, npc: defenders)
             : DetailedFieldRules.resolve(half: game.half, order: game.nextOrder, landing: ball.landing, flight: ball.flight,
                 runners: before, batter: hitter, outs: game.outs, stats: nil, defending: false, ownBatter: false,
                 doublePlayEnabled: true, groundBall: true, relayEnabled: true, npc: defenders, continuationEnabled: true)
-        return try compact(play, in: game, batter: batter.id, pitcher: pitcher.id, pitches: pitches,
-                           fielder: UUID(uuidString: defenders[play.fielder].id), rngAfter: rng)
+        var event = try compact(play, in: game, batter: batter.id, pitcher: pitcher.id, pitches: pitches,
+                                fielder: UUID(uuidString: defenders[play.fielder].id), rngAfter: rng)
+        if capturePresentation {
+            play.battedBall = ball
+            play.ball = ball.nodes + play.ball.filter { $0.at > ball.flight }
+            event.presentation = ManagerMatchScene(play: play,
+                stopAt: try ManagerMatchScene.stopTime(for: play, event: event, in: game))
+        }
+        return event
     }
 
     static func compact(_ play: MatchDetailedPlay, in game: ManagerMatchGame, batter: UUID, pitcher: UUID,

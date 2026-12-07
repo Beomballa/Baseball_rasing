@@ -1946,6 +1946,10 @@ struct DetailedFieldReplayBoard:View {
     var layout:InplayFieldLayout = .wide
     var fillsAvailableHeight=false
     var showsHitReceipt = true
+    var showsPhase = true
+    var contentPadding: CGFloat = 4
+    var canvasIdentifier = "fieldReplayCanvas"
+    var canvasOverlay: AnyView? = nil
     var officialRecordLabel: String? = nil
     var onProgress: @MainActor (Double) -> Void = { _ in }
     var onResolved:@MainActor () -> Void = {}
@@ -2053,7 +2057,7 @@ struct DetailedFieldReplayBoard:View {
         let time=previewTime.map {max(0,min(play.duration,$0))} ?? (resolved || !animated ? play.duration:replay.time(elapsed:elapsed,reduced:reduced))
         let finished=previewTime.map {$0>=play.duration} ?? (resolved || !animated)
         VStack(spacing:4) {
-            if play.review == nil {
+            if showsPhase && play.review == nil {
                 Text(finished ? "플레이 완료":FieldReplayPresentation.phase(play,time:time,finished:false)).font(.system(.headline,design:.monospaced,weight:.bold)).foregroundStyle(GameTheme.gold)
                     .lineLimit(typeSize.isAccessibilitySize ? nil:2).accessibilityIdentifier("fieldReplayPhase")
             }
@@ -2082,8 +2086,9 @@ struct DetailedFieldReplayBoard:View {
                 }
                 .accessibilityLabel(finished ? "도트 수비 주루 재생 · "+(officialRecordLabel ?? play.summary):"인플레이 · "+(play.runningEvent?.label ?? play.pitchEvent?.summary ?? (play.fly == nil ? "땅볼":"공중 타구")))
                 .accessibilityValue(finished ? officialRecordLabel ?? FieldReplayPresentation.errorDetail(play,ownTeamFielding:ownTeamFielding ?? !play.ownBatter) ?? "플레이 완료":"진행 \(Int(min(1,time/max(0.001,play.duration))*100))%")
-                .accessibilityIdentifier("fieldReplayCanvas").id("fieldGraphic")
-            if play.review != nil {
+                .accessibilityIdentifier(canvasIdentifier).id("fieldGraphic")
+                .overlay { canvasOverlay }
+            if showsPhase && play.review != nil {
                 Text(finished ? officialRecordLabel ?? play.summary:FieldReplayPresentation.phase(play,time:time,finished:false))
                     .font(.system(.subheadline,design:.monospaced,weight:.bold)).foregroundStyle(GameTheme.gold)
                     .frame(maxWidth:.infinity,alignment:.leading).fixedSize(horizontal:false,vertical:true)
@@ -2101,7 +2106,7 @@ struct DetailedFieldReplayBoard:View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(GameTheme.boardPanel)
             }
-        }.padding(4).background(GameTheme.board).overlay(Rectangle().strokeBorder(GameTheme.boardLine,lineWidth:2))
+        }.padding(contentPadding).background(GameTheme.board).overlay(Rectangle().strokeBorder(GameTheme.boardLine,lineWidth:2))
     }
     #if DEBUG
     private func legacyFrame(geometry:GeometryProxy,now:Double,time:Double,finished:Bool) -> some View {
