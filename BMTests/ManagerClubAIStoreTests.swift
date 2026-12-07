@@ -169,7 +169,8 @@ import XCTest
         XCTAssertThrowsError(try store.saveTrainingPlan(command(active, ai: .v1), for: career))
         XCTAssertTrue(try store.saveTrainingPlan(trainingRequest, for: career) == active)
         let read = try XCTUnwrap(store.load(for: career))
-        XCTAssertEqual(read.version, 2); XCTAssertNil(read.training?.clubAI)
+        XCTAssertEqual(read.version, 4); XCTAssertEqual(read.battingSides, active.battingSides)
+        XCTAssertNil(read.training?.clubAI)
         XCTAssertEqual(read.play?.activeMatch?.game, game)
         XCTAssertEqual(try Data(contentsOf: store.url(for: career.id)), bytes)
     }
@@ -255,7 +256,7 @@ import XCTest
         XCTAssertTrue(legacy.training?.days.allSatisfy { $0.clubAIVersion == nil && $0.players.allSatisfy { $0.aiReason == nil } } == true)
 
         let adopted = try store.saveTrainingPlan(command(legacy, ai: .v1), for: career)
-        XCTAssertEqual(adopted.version, 3)
+        XCTAssertEqual(adopted.version, 4)
         XCTAssertEqual(adopted.players, legacy.players); XCTAssertEqual(adopted.play, legacy.play)
         XCTAssertEqual(adopted.training?.days, legacy.training?.days)
         XCTAssertEqual(adopted.training?.initialPlayers, legacy.training?.initialPlayers)

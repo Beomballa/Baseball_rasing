@@ -21,10 +21,23 @@ struct ManagerMatchTeam: Codable, Equatable {
     let players: [ManagerWorldPlayer]
     let lineup: ManagerLineup
     let starterID: UUID
+    let battingSides: [String: ManagerBattingSide]?
+
+    init(teamID: String, players: [ManagerWorldPlayer], lineup: ManagerLineup, starterID: UUID,
+         battingSides: [String: ManagerBattingSide]? = nil) {
+        self.teamID = teamID; self.players = players; self.lineup = lineup; self.starterID = starterID
+        self.battingSides = battingSides
+    }
 
     func player(_ id: UUID) -> ManagerWorldPlayer? { players.first { $0.id == id } }
+    func battingSide(for id: UUID) -> ManagerBattingSide? { battingSides?[id.uuidString] }
 
     @MainActor func validate() throws {
+        if let battingSides {
+            guard battingSides.count == 26, Set(battingSides.keys) == Set(players.map { $0.id.uuidString }) else {
+                throw ManagerMatchError.invalidRecord
+            }
+        }
         let positions = Set(FieldPosition.allCases.map(\.rawValue))
         let batters = Set(players.filter { $0.role == .batter }.map(\.id))
         let pitchers = Set(players.filter { $0.role == .pitcher }.map(\.id))
@@ -57,6 +70,13 @@ struct ManagerMatchTeam: Codable, Equatable {
         guard players.allSatisfy({ saved in
             current[saved.id].map { saved.hasSameIdentity(as: $0) } == true
         }) else { throw ManagerWorldError.invalidFile }
+    }
+
+    func validateBattingSideSnapshot(in world: ManagerWorld, startedRevision: Int) throws {
+        let expected = world.battingSides.flatMap { sides in
+            startedRevision >= sides.adoptedRevision ? sides.subset(for: players) : nil
+        }
+        guard battingSides == expected else { throw ManagerWorldError.invalidFile }
     }
 
     /// The DH stays only in the separate batting order; P can be the saved current reliever.

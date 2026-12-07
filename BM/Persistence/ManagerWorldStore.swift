@@ -111,6 +111,9 @@ import Foundation
                   world.players.first(where: { $0.id == original.id }).map { original.hasSameIdentity(as: $0) } == true
               }),
               current.fixtures == world.fixtures, world.gameDate >= current.gameDate else { throw ManagerWorldError.conflict }
+        guard ManagerBattingSideTransition.permits(from: current, to: world, singleCommand: true) else {
+            throw ManagerWorldError.conflict
+        }
         if let training = current.training {
             guard let updated = world.training, updated.preservesPrefix(of: training) else { throw ManagerWorldError.conflict }
         }
@@ -171,5 +174,28 @@ import Foundation
         let data = try encoder.encode(world)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try write(data, url(for: career.id))
+    }
+}
+
+/// A backup can contain several later commands; ordinary commits can adopt only in their one new start command.
+@MainActor enum ManagerBattingSideTransition {
+    static func permits(from old: ManagerWorld, to next: ManagerWorld, singleCommand: Bool) -> Bool {
+        if let sides = old.battingSides { return next.version == 4 && next.battingSides == sides }
+        guard old.version < 4 else { return false }
+        guard let sides = next.battingSides else { return next.version < 4 }
+        guard next.version == 4, sides.adoptedRevision > old.revision,
+              let play = next.play else { return false }
+        let priorReceipts = old.play?.receipts ?? []
+        guard Array(play.receipts.prefix(priorReceipts.count)) == priorReceipts else { return false }
+        let added = Array(play.receipts.dropFirst(priorReceipts.count))
+        guard let adoption = added.first(where: { $0.id == sides.startCommandID }),
+              adoption.resultRevision == sides.adoptedRevision,
+              case .start(let start) = adoption.command,
+              let match = play.match(fixtureID: start.fixtureID),
+              match.startCommand == start, match.startedRevision == sides.adoptedRevision else { return false }
+        if singleCommand {
+            return old.play?.activeMatch == nil && added.count == 1 && adoption.resultRevision == next.revision
+        }
+        return true
     }
 }

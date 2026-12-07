@@ -117,13 +117,17 @@ enum ManagerSeasonLeaderRules {
         let teams = world.rules.teamIDs
         guard ((world.version == 1 && world.training == nil)
                || (world.version == 2 && world.training?.version == 1 && world.training?.clubAI == nil)
-               || (world.version == 3 && world.training?.version == 2 && world.training?.clubAI != nil)),
+               || (world.version == 3 && world.training?.version == 2 && world.training?.clubAI != nil)
+               || (world.version == 4 && world.battingSides != nil && (world.training == nil
+                   || (world.training?.version == 1 && world.training?.clubAI == nil)
+                   || (world.training?.version == 2 && world.training?.clubAI != nil)))),
               world.generationVersion == 1, world.rules.version == 1,
               world.revision >= 0, current >= start, current.year == world.seasonYear,
               teams.count == 10, Set(teams).count == 10, world.clubs.count == 10,
               Set(world.clubs.map(\.id)) == Set(teams), world.players.count == 260,
               Set(world.players.map(\.id)).count == 260, world.fixtures.count == 150,
               Set(world.fixtures.map(\.id)).count == 150 else { throw ManagerWorldError.invalidFile }
+        try world.battingSides?.validate(in: world)
         for team in teams {
             let roster = world.roster(team)
             guard roster.count == 26, roster.filter({ $0.role == .batter }).count == 14,
@@ -214,6 +218,8 @@ enum ManagerSeasonLeaderRules {
             guard game.rules.battingFatigueVersion == fatigueVersion else { throw ManagerWorldError.invalidFile }
             try game.home.validateRoster(in: world, historical: match.completedRevision != nil)
             try game.away.validateRoster(in: world, historical: match.completedRevision != nil)
+            try game.home.validateBattingSideSnapshot(in: world, startedRevision: match.startedRevision)
+            try game.away.validateBattingSideSnapshot(in: world, startedRevision: match.startedRevision)
             if let revision = match.completedRevision {
                 guard revision >= match.startedRevision, revision <= world.revision else { throw ManagerWorldError.invalidFile }
             } else {

@@ -1,5 +1,28 @@
 import SwiftUI
 
+/// The saved team snapshot owns handedness; older matches keep their original right-side visual default.
+@MainActor enum ManagerBatterPresentation {
+    static func side(in game: ManagerMatchGame, event: ManagerMatchEvent?) -> ManagerBattingSide? {
+        let half = event?.half ?? game.half
+        let team = half.isMultiple(of: 2) ? game.away : game.home
+        let batter = event?.batterID ?? team.lineup.battingOrder[game.nextOrder]
+        return team.battingSides?[batter.uuidString]
+    }
+
+    static func stance(for side: ManagerBattingSide?) -> FieldPoint {
+        FieldPoint(x: side == .left ? 1.8 : -1.8, y: -0.7)
+    }
+
+    static func frame(pitch: ManagerSpectatorPlayback.PitchFrame?, result: ManagerMatchPitch?, reduced: Bool) -> Int {
+        guard !reduced, let pitch, result == .foul || result == .swingingStrike || result == .inPlay else { return 0 }
+        if pitch.phase == .flight { return pitch.localProgress < 0.62 ? 0 : pitch.localProgress < 0.88 ? 1 : 2 }
+        // In-play contact hands over to the saved runner actor instead of drawing a second batter.
+        return pitch.phase == .call && result != .inPlay ? 3 : 0
+    }
+
+    static func footY(frame: Int) -> Double { [496.0, 494, 503, 469][frame] }
+}
+
 /// A display-only adapter. Its clock belongs to the spectator screen; this view never advances a match.
 @MainActor struct ManagerInplaySceneView: View {
     let game: ManagerMatchGame
@@ -20,6 +43,7 @@ import SwiftUI
     }()
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var half: Int { event?.half ?? game.half }
     private var batting: ManagerMatchTeam { half.isMultiple(of: 2) ? game.away : game.home }
@@ -79,6 +103,11 @@ import SwiftUI
         .background(ManagerInfoPalette.panel)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("managerSpectatorField")
+        .overlay(alignment: .topLeading) { batterVerification }
+        .overlay(alignment: .bottomLeading) {
+            preparedBatterBounds.frame(width: max(1, width), height: max(1, width) / fieldLayout.aspectRatio)
+                .allowsHitTesting(false)
+        }
         .task(id: preparationKey) { await preparePitchArt() }
     }
 
@@ -87,7 +116,9 @@ import SwiftUI
     private var pitchReceipt: some View {
         VStack(alignment: .leading, spacing: 4) {
             if let pitch, [.ready, .flight, .call].contains(pitch.phase) {
-                Text(pitch.caption).fontWeight(.bold).foregroundStyle(ManagerInfoPalette.gold)
+                Text(pitch.caption + (typeSize.isAccessibilitySize ? "" : (battingSide.map { " · " + $0.label } ?? "")))
+                    .accessibilityLabel(pitch.caption + (battingSide.map { " · " + $0.label } ?? ""))
+                    .fontWeight(.bold).foregroundStyle(ManagerInfoPalette.gold)
             } else if let event {
                 if event.presentation == nil {
                     Text("장면 미수집 · 저장 기록을 확인하고 있습니다")
@@ -141,8 +172,19 @@ import SwiftUI
         PlayerAppearance().wearing(teamID: batting.teamID, away: batting.teamID == game.away.teamID)
     }
 
+    private var battingSide: ManagerBattingSide? { ManagerBatterPresentation.side(in: game, event: event) }
+    private var batterHand: String { battingSide?.rawValue ?? "right" }
+    private var batterResult: ManagerMatchPitch? {
+        guard let event, let pitch, event.pitches.indices.contains(pitch.index) else { return nil }
+        return event.pitches[pitch.index]
+    }
+    private var batterFrame: Int {
+        ManagerBatterPresentation.frame(pitch: pitch, result: batterResult, reduced: reduceMotion)
+    }
+
     private var batterKey: String {
-        PlayerMotionArt.cacheKey(role: .batter, appearance: batterAppearance, number: batterNumber, hand: "right")
+        PlayerMotionArt.cacheKey(role: .batter, appearance: batterAppearance, number: batterNumber,
+                                 hand: batterHand, mirroredBatter: battingSide == .left)
     }
 
     private var preparationKey: String {
@@ -164,20 +206,36 @@ import SwiftUI
 
     private func drawPreparedBatter(_ context: GraphicsContext, size: CGSize) {
         guard preparedKey == preparationKey, !batterFrames.isEmpty else { return }
-        let swings = event.flatMap { event in pitch.map { frame in
-            event.pitches.indices.contains(frame.index) && event.pitches[frame.index] != .ball && event.pitches[frame.index] != .calledStrike
-        } } ?? false
-        let p = pitch?.localProgress ?? 0
-        let frame = !reduceMotion && pitch?.phase == .flight && swings ? (p < 0.62 ? 0 : p < 0.88 ? 1 : 2) : 0
+        let frame = batterFrame
         guard batterFrames.indices.contains(frame) else { return }
-        // No handedness is stored for manager players; this is the existing default visual stance.
-        let stance = FieldPoint(x: -1.8, y: -0.7)
+        context.draw(Image(uiImage: batterFrames[frame]).interpolation(.none), in: batterRect(in: size))
+    }
+
+    private func batterRect(in size: CGSize) -> CGRect {
+        let stance = ManagerBatterPresentation.stance(for: battingSide)
         let foot = InplayFieldProjection.point(stance, size: size)
         let edge = 44 * InplayFieldProjection.actorScale(stance, size: size)
-        let feet = [496.0, 494, 503]
-        let rect = CGRect(x: foot.x - edge * 0.5, y: foot.y - edge * feet[frame] / 512,
-                          width: edge, height: edge)
-        context.draw(Image(uiImage: batterFrames[frame]).interpolation(.none), in: rect)
+        return CGRect(x: foot.x - edge * 0.5,
+                      y: foot.y - edge * ManagerBatterPresentation.footY(frame: batterFrame) / 512,
+                      width: edge, height: edge)
+    }
+
+    @ViewBuilder private var preparedBatterBounds: some View {
+        #if DEBUG
+        if Bundle.main.bundleIdentifier == "dev.bm.career.performanceqa",
+           ProcessInfo.processInfo.arguments.contains("-app-entry-verification"),
+           preparingPitch, preparedKey == preparationKey, batterFrames.indices.contains(batterFrame) {
+            // Match the prepared Canvas size and the enclosing ZStack's bottom-leading alignment, outside its AX leaf.
+            GeometryReader { area in
+                let rect = batterRect(in: area.size)
+                Color.clear.frame(width: rect.width, height: rect.height)
+                    .position(x: rect.midX, y: rect.midY)
+                    .accessibilityElement(children: .ignore).accessibilityLabel("타격자 표시 영역")
+                    .accessibilityIdentifier("managerBatterSpriteBounds").accessibilityValue(batterMetadata)
+                    .allowsHitTesting(false)
+            }.allowsHitTesting(false)
+        }
+        #endif
     }
 
     /// Only the display path is interpolated; recorded pitch type/course are not available here.
@@ -258,19 +316,47 @@ import SwiftUI
         if let cached = Self.batterCache.object(forKey: batterKey as NSString) as? [UIImage] { images = cached }
         else {
             var prepared: [UIImage] = []
-            for frame in 0..<3 {
+            for frame in 0..<4 {
                 await Task.yield()
                 guard !Task.isCancelled else { return }
                 guard let image = PlayerMotionArt.image(role: .batter, frame: frame, appearance: batterAppearance,
-                                                       number: batterNumber, hand: "right") else { break }
+                                                       number: batterNumber, hand: batterHand,
+                                                       mirroredBatter: battingSide == .left) else { break }
                 prepared.append(image)
             }
             images = prepared
-            if images.count == 3 { Self.batterCache.setObject(images as NSArray, forKey: batterKey as NSString, cost: 3 * 512 * 512 * 4) }
+            if images.count == 4 { Self.batterCache.setObject(images as NSArray, forKey: batterKey as NSString, cost: 4 * 512 * 512 * 4) }
         }
         guard !Task.isCancelled else { return }
         preparedFieldArt = art; batterFrames = images; preparedKey = key
         if let event { onPitchPreparationCompleted(event.number) }
+    }
+
+    @ViewBuilder private var batterVerification: some View {
+        #if DEBUG
+        if Bundle.main.bundleIdentifier == "dev.bm.career.performanceqa",
+           ProcessInfo.processInfo.arguments.contains("-app-entry-verification") {
+            Color.clear.frame(width: 1, height: 1).accessibilityElement(children: .ignore)
+                .accessibilityLabel("타석 표시 검증")
+                .accessibilityIdentifier("managerBatterPresentation")
+                .accessibilityValue(batterMetadata)
+                .allowsHitTesting(false)
+        }
+        #endif
+    }
+
+    private var batterMetadata: String {
+        let stance = ManagerBatterPresentation.stance(for: battingSide)
+        let values = ["fixtureID": game.fixture.id.uuidString, "eventNumber": String(event?.number ?? -1),
+                      "half": String(half), "batterID": event?.batterID.uuidString ?? "",
+                      "jerseyNumber": String(batterNumber),
+                      "side": battingSide?.rawValue ?? "unrecorded", "visualHand": batterHand,
+                      "stanceX": String(stance.x), "stanceY": String(stance.y), "frame": String(batterFrame),
+                      "preparedKey": preparedKey, "preparationKey": preparationKey,
+                      "mirrored": String(battingSide == .left), "pitchPhase": pitch?.phase.rawValue ?? "none",
+                      "battingVisible": String(preparingPitch)]
+        guard let data = try? JSONSerialization.data(withJSONObject: values, options: [.sortedKeys]) else { return "" }
+        return String(data: data, encoding: .utf8) ?? ""
     }
 
     /// Home-run coordinates were never part of the manager judgment. Reuse the existing

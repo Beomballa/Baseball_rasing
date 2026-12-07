@@ -808,6 +808,9 @@ fileprivate struct ManagerRecoveryJournal: Codable, Equatable {
                       old.players.allSatisfy({ player in next.players.first(where: { $0.id == player.id }).map { player.hasSameIdentity(as: $0) } == true }) else {
                     throw ManagerBackupError.invalidArchive
                 }
+                guard ManagerBattingSideTransition.permits(from: old, to: next, singleCommand: false) else {
+                    throw ManagerBackupError.invalidArchive
+                }
                 if let play = old.play {
                     guard let updated = next.play, Array(updated.receipts.prefix(play.receipts.count)) == play.receipts else { throw ManagerBackupError.invalidArchive }
                     for match in play.matches {

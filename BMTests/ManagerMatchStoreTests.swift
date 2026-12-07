@@ -413,7 +413,12 @@ import XCTest
             fixtureID: fixture.id, lineup: lineup, starterID: lineup.rotation[1])
         XCTAssertThrowsError(try store.confirmFixture(changed, for: career))
         let advanced = try store.advanceMatch(advanceCommand(started), for: career)
+        XCTAssertEqual(started.version, 4)
+        XCTAssertEqual(started.battingSides?.adoptedRevision, started.revision)
+        XCTAssertEqual(advanced.version, started.version)
+        XCTAssertEqual(advanced.battingSides, started.battingSides)
         var restored = advanced; restored.play = ready.play; restored.revision = ready.revision
+        restored.version = ready.version; restored.battingSides = ready.battingSides
         XCTAssertEqual(restored, ready)
         XCTAssertEqual(try Data(contentsOf: url), profileBytes)
         XCTAssertEqual(try Data(contentsOf: store.url(for: other.id)), otherBytes)
@@ -569,7 +574,7 @@ import XCTest
             overrides: [ManagerTrainingOverride(playerID: batter.id, ability: .contact)])
         let adopted = try store.saveTrainingPlan(ManagerSaveTrainingPlanCommand(id: UUID(),
             expectedRevision: old.revision, expectedGameDate: old.gameDate, plan: plan), for: career)
-        XCTAssertEqual(adopted.version, 2); XCTAssertEqual(adopted.players, old.players)
+        XCTAssertEqual(adopted.version, 4); XCTAssertEqual(adopted.players, old.players)
         XCTAssertEqual(try ManagerSeasonRecords.snapshot(in: adopted), oldTable)
         let dateRequest = dateCommand(adopted, kind: .nextGameDate)
         let advanced = try store.advanceDate(dateRequest, for: career)

@@ -41,6 +41,7 @@ final class ManagerSpectatorFlowTests: XCTestCase {
         let fieldDisplay = target.identifier == "managerSpectatorField"
         // The board is a read-only group; its separate toggle retains 44pt/hit checks.
         let displayOnly = fieldDisplay || target.identifier == "managerSpectatorStadiumScoreboard"
+            || target.identifier == "managerSpectatorPitchReceipt" || target.identifier == "managerBatterSpriteBounds"
         let names = ["managerPitchingScroll", "managerGameInformationScroll", "managerGameScroll", "managerWorldScroll"]
         let preferred = names.map { app.scrollViews[$0] }.first {
             $0.exists && $0.frame.intersection(app.frame).height > 44
@@ -75,9 +76,13 @@ final class ManagerSpectatorFlowTests: XCTestCase {
         for index in 0..<40 {
             if visible() { return }
             let area = scroll.frame.intersection(app.frame).insetBy(dx: 5, dy: 5), before = target.frame
-            let distance = max(-220, min(220, area.midY - before.midY))
-            let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: area.midX, dy: area.midY))
-            start.press(forDuration: 0, thenDragTo: start.withOffset(CGVector(dx: 0, dy: distance)), withVelocity: .fast, thenHoldForDuration: 0)
+            let batterDisplay = target.identifier == "managerBatterSpriteBounds"
+            let maximum: CGFloat = batterDisplay ? 90 : 220
+            let distance = max(-maximum, min(maximum, area.midY - before.midY))
+            let start = app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: batterDisplay ? scroll.frame.minX + 8 : area.midX, dy: area.midY))
+            start.press(forDuration: 0, thenDragTo: start.withOffset(CGVector(dx: 0, dy: distance)),
+                        withVelocity: batterDisplay ? .slow : .fast, thenHoldForDuration: 0)
             trace.append("\(index) target=\(before) area=\(area) dy=\(distance) after=\(target.frame)")
             unchanged = abs(target.frame.minY - before.minY) < 0.5 ? unchanged + 1 : 0
             if unchanged >= 3 { break }
@@ -947,6 +952,64 @@ final class ManagerSpectatorFlowTests: XCTestCase {
         XCTAssertEqual(official(app), before)
         attach(["session": session.uuidString, "manager": manager, "before": before,
             "returned": returned, "after": official(app)], "actual-audio-pause-information-return-no-save")
+    }
+
+    @MainActor private func storedBatterSides(large: Bool) {
+        let session = UUID(), app = launch("inplay", session: session, large: large)
+        defer { app.terminate() }
+        let manager = open(app), before = official(app)
+        XCTAssertEqual(before["worldVersion"], "4"); XCTAssertEqual(before["battingSideCount"], "260")
+        XCTAssertEqual(before["homeSideCount"], "26"); XCTAssertEqual(before["awaySideCount"], "26")
+        var seen: [String: [String: String]] = [:]
+        for _ in 0..<32 {
+            guard app.buttons["managerSpectatorPrevious"].isEnabled else { break }
+            tap(app.buttons["managerSpectatorPrevious"], app, content: false)
+            let selected = spectator(app)
+            wait("선택된 실제 타자의 방향별 원화 준비") {
+                let value = self.read("managerBatterPresentation", app)
+                return value["eventNumber"] == selected["displayedEvent"]
+                    && value["preparedKey"] == value["preparationKey"] && !(value["preparedKey"] ?? "").isEmpty
+            }
+            let value = read("managerBatterPresentation", app), side = value["side"] ?? ""
+            XCTAssertTrue(["left", "right"].contains(side)); XCTAssertEqual(value["visualHand"], side)
+            XCTAssertNotNil(UUID(uuidString: value["batterID"] ?? ""))
+            XCTAssertEqual(value["stanceX"], side == "left" ? "1.8" : "-1.8")
+            XCTAssertEqual(value["mirrored"], String(side == "left"))
+            XCTAssertEqual(value["pitchPhase"], "ready"); XCTAssertEqual(value["frame"], "0")
+            XCTAssertEqual(value["battingVisible"], "true")
+            if seen[side] == nil {
+                seen[side] = value
+                let sprite = element("managerBatterSpriteBounds", app)
+                XCTAssertTrue(sprite.waitForExistence(timeout: 10))
+                reveal(sprite, app)
+                let area = app.scrollViews["managerGameScroll"].frame.intersection(app.frame)
+                XCTAssertGreaterThanOrEqual(sprite.frame.minY, area.minY - 0.5)
+                XCTAssertLessThanOrEqual(sprite.frame.maxY, area.maxY + 0.5)
+                evidence("sprite=\(sprite.frame) viewport=\(area) side=\(side)\n" + app.debugDescription,
+                         "manager-" + side + (large ? "-largest-visible-batter-bounds" : "-visible-batter-bounds"))
+                shot(app, "manager-stored-" + side + (large ? "-largest-batter-box" : "-batter-box"))
+            }
+            XCTAssertEqual(official(app), before, "다른 타석·방향을 조회해도 공식 저장은 바뀌지 않습니다.")
+            if seen.count == 2 { break }
+        }
+        XCTAssertEqual(Set(seen.keys), Set(["left", "right"]))
+        let prior = spectator(app), sideBefore = read("managerBatterPresentation", app)
+        tap(app.buttons["managerGameInformationOpen"], app, content: false)
+        tap(app.buttons["managerGameReload"], app)
+        tap(app.buttons["managerGameInformationClose"], app, content: false)
+        XCTAssertEqual(official(app), before)
+        XCTAssertEqual(before["battingSideCount"], official(app)["battingSideCount"])
+        attach(["session": session.uuidString, "manager": manager, "official": before, "sides": seen,
+                "beforeReloadViewer": prior, "beforeReloadBatter": sideBefore,
+                "afterReload": official(app)], "stored-batter-direction-and-readonly-replay")
+    }
+
+    @MainActor func testStoredLeftAndRightBatterBoxesReplayAndReloadPreserveOfficialGame() {
+        storedBatterSides(large: false)
+    }
+
+    @MainActor func testLargestStoredBatterBoxesAndJerseyRemainVisible() {
+        storedBatterSides(large: true)
     }
 
 }

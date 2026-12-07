@@ -1286,6 +1286,11 @@ import QuartzCore
             "aiChangeCount": String(game.pitching?.changes.filter { $0.source == .ai }.count ?? 0),
             "canChangePitcher": String(game.canChangePitcher(teamID: career.teamID)),
             "controlledRotation": controlled.lineup.rotation.map(\.uuidString).joined(separator: ",")]
+        values["worldVersion"] = String(world.version)
+        values["battingSideCount"] = String(world.battingSides?.values.count ?? 0)
+        values["battingSideAdoptedRevision"] = world.battingSides.map { String($0.adoptedRevision) } ?? ""
+        values["homeSideCount"] = String(game.home.battingSides?.count ?? 0)
+        values["awaySideCount"] = String(game.away.battingSides?.count ?? 0)
         if let change = game.pitching?.changes.last(where: { $0.source == .ai }) {
             values["lastAIIncomingPitcherID"] = change.incomingID.uuidString
             values["lastAIOutgoingPitcherID"] = change.outgoingID.uuidString

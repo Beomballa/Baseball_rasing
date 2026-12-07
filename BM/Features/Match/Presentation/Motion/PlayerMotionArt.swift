@@ -163,12 +163,14 @@ private struct UniformTrouserRows {
             ][frame])
     }
     /// 외형·유니폼·번호·투구 손을 키에 포함해 다른 선수의 캐시가 섞이지 않게 한다.
-    static func cacheKey(role: PlayerRole, appearance: PlayerAppearance, number: Int, hand: String) -> String {
-        ([role.rawValue, hand, appearance.uniformStyle?.id ?? "legacy"]
+    static func cacheKey(role: PlayerRole, appearance: PlayerAppearance, number: Int, hand: String,
+                         mirroredBatter: Bool = false) -> String {
+        let base = ([role.rawValue, hand, appearance.uniformStyle?.id ?? "legacy"]
             + [
                 appearance.creationVersion ?? 0, appearance.skin, appearance.hair, appearance.uniformColor,
                 appearance.hairStyle, appearance.expression, number,
             ].map(String.init)).joined(separator: ":")
+        return mirroredBatter ? base + ":mirrored-batter" : base
     }
     /// 6개 자세가 모두 준비됐을 때만 임시 보관해 다음 요청에서 재사용한다.
     static func textures(role: PlayerRole, appearance: PlayerAppearance, number: Int, hand: String) -> [SKTexture] {
@@ -201,7 +203,8 @@ private struct UniformTrouserRows {
     }
     // 의상 마스크와 등번호 위치는 원화의 512px 자세 셀 기준이다.
     /// 원화 픽셀의 음영·투명도를 유지하며 외형과 복장을 합성한다. 유효하지 않으면 결과 없음(nil)을 반환한다.
-    static func image(role: PlayerRole, frame: Int, appearance: PlayerAppearance, number: Int, hand: String) -> UIImage?
+    static func image(role: PlayerRole, frame: Int, appearance: PlayerAppearance, number: Int, hand: String,
+                      mirroredBatter: Bool = false) -> UIImage?
     {
         guard (0..<6).contains(frame), appearance.isValid, (0...99).contains(number),
             let original = MatchArt.cell(
@@ -267,7 +270,8 @@ private struct UniformTrouserRows {
         let mouth = mouths[frame]
         let bounds = shirt.boundingBox
         let proStyle = style.flatMap { $0.pro == nil ? nil : $0 }
-        let mirrored = role == .pitcher && hand == "left"
+        let flipBatter = role == .batter && mirroredBatter
+        let mirrored = (role == .pitcher && hand == "left") || flipBatter
         let sockGuides = proStyle == nil ? [] : sockGuides(role: role, frame: frame)
         var trouserRows = UniformTrouserRows(height: height)
         if proStyle != nil {
@@ -368,9 +372,18 @@ private struct UniformTrouserRows {
         let ink = style?.ink ?? 0xf4f0db
         let outline = GameUniformStyle.outline(for: ink)
         drawNumber(
-            number, at: pose.number, angle: pose.angle, mirrored: role == .pitcher && hand == "left",
+            number, at: pose.number, angle: pose.angle, mirrored: mirrored,
             unit: pose.numberUnit, ink: ink, outline: outline, clip: pose.numberClip,
             bytes: &bytes, width: width, height: height)
+        // Counter-mirror the number above, then flip the actor so the left batter's digits stay readable.
+        if flipBatter {
+            for y in 0..<height {
+                for x in 0..<(width / 2) {
+                    let left = (y * width + x) * 4, right = (y * width + width - 1 - x) * 4
+                    for channel in 0..<4 { bytes.swapAt(left + channel, right + channel) }
+                }
+            }
+        }
         guard let provider = CGDataProvider(data: Data(bytes) as CFData),
             let image = CGImage(
                 width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,

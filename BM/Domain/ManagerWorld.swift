@@ -1,5 +1,53 @@
 import Foundation
 
+enum ManagerBattingSide: String, Codable, Equatable {
+    case left, right
+
+    var label: String { self == .left ? "좌타" : "우타" }
+}
+
+/// Fictional batting sides are fixed once without changing player abilities or match RNG.
+struct ManagerBattingSides: Codable, Equatable {
+    var version = 1
+    let adoptedRevision: Int
+    let startCommandID: UUID
+    let values: [String: ManagerBattingSide]
+
+    @MainActor static func make(seed: UInt64, players: [ManagerWorldPlayer], adoptedRevision: Int,
+                                startCommandID: UUID) -> Self {
+        let values = Dictionary(uniqueKeysWithValues: players.map { player in
+            var value = ManagerWorldGeneration.key("manager-batting-side-v1/\(seed)/\(player.id.uuidString)")
+            value = (value ^ (value >> 30)) &* 0xbf58476d1ce4e5b9
+            value = (value ^ (value >> 27)) &* 0x94d049bb133111eb
+            value ^= value >> 31
+            return (player.id.uuidString, value.isMultiple(of: 2) ? ManagerBattingSide.left : .right)
+        })
+        return Self(adoptedRevision: adoptedRevision, startCommandID: startCommandID, values: values)
+    }
+
+    func subset(for players: [ManagerWorldPlayer]) -> [String: ManagerBattingSide] {
+        let ids = Set(players.map { $0.id.uuidString })
+        return values.filter { ids.contains($0.key) }
+    }
+
+    @MainActor func validate(in world: ManagerWorld) throws {
+        guard version == 1, world.version == 4, adoptedRevision > 0, adoptedRevision <= world.revision,
+              values.count == 260, Set(values.keys) == Set(world.players.map { $0.id.uuidString }),
+              values == Self.make(seed: world.seed, players: world.players,
+                adoptedRevision: adoptedRevision, startCommandID: startCommandID).values,
+              let play = world.play,
+              let receipt = play.receipts.first(where: { $0.id == startCommandID }),
+              case .start(let command) = receipt.command,
+              command.expectedRevision >= 0, command.expectedRevision < Int.max,
+              command.expectedRevision + 1 == adoptedRevision, receipt.resultRevision == adoptedRevision,
+              let match = play.match(fixtureID: command.fixtureID), match.startCommand == command,
+              match.startedRevision == adoptedRevision,
+              play.matches.filter({ $0.startedRevision < adoptedRevision }).allSatisfy({
+                  $0.completedRevision.map { $0 < adoptedRevision } == true
+              }) else { throw ManagerWorldError.invalidFile }
+    }
+}
+
 struct ManagerWorldRules: Codable, Equatable {
     let version: Int
     let teamIDs: [String]
@@ -81,6 +129,7 @@ struct ManagerWorld: Codable, Equatable, Identifiable {
     var preparation: ManagerPreparationState? = nil
     var play: ManagerSeasonPlay? = nil
     var training: ManagerTrainingState? = nil
+    var battingSides: ManagerBattingSides? = nil
 
     func roster(_ teamID: String) -> [ManagerWorldPlayer] { players.filter { $0.teamID == teamID } }
     var controlledFixtures: [ManagerWorldFixture] { fixtures.filter { $0.includes(controlledClubID) } }
@@ -91,10 +140,14 @@ struct ManagerWorld: Codable, Equatable, Identifiable {
 
     @MainActor func validate(for career: ManagerCareer) throws {
         func require(_ condition: Bool) throws { if !condition { throw ManagerWorldError.invalidFile } }
-        try require((1...3).contains(version) && generationVersion == 1 && rules.version == 1 && revision >= 0)
-        try require((version == 1 && training == nil)
-                    || (version == 2 && training?.version == 1 && training?.clubAI == nil)
-                    || (version == 3 && training?.version == 2 && training?.clubAI != nil))
+        try require((1...4).contains(version) && generationVersion == 1 && rules.version == 1 && revision >= 0)
+        let legacyVersion = (version == 1 && training == nil)
+            || (version == 2 && training?.version == 1 && training?.clubAI == nil)
+            || (version == 3 && training?.version == 2 && training?.clubAI != nil)
+        let sideVersion = version == 4 && battingSides != nil && (training == nil
+            || (training?.version == 1 && training?.clubAI == nil)
+            || (training?.version == 2 && training?.clubAI != nil))
+        try require((legacyVersion && battingSides == nil) || sideVersion)
         try require(managerID == career.id && managerName == career.name && controlledClubID == career.teamID)
         try require(leagueID == career.leagueID && startDate == career.startDate && seasonYear == 2026)
         try require(leagueID == "domestic-first" && rules.teamIDs.contains(controlledClubID))
@@ -140,6 +193,7 @@ struct ManagerWorld: Codable, Equatable, Identifiable {
                 try require(abs(pair.filter { $0.homeID == team }.count - pair.filter { $0.awayID == team }.count) <= 1)
             }
         }
+        try battingSides?.validate(in: self)
         try preparation?.validate(in: self)
         try play?.validate(in: self)
         try training?.validate(in: self)

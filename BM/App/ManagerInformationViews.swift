@@ -357,13 +357,13 @@ struct ManagerInfoAbilityPanel: View {
                 VStack(alignment: .leading, spacing: 24) {
                     ManagerInfoPlayerIdentity(player: player, gameDate: world.gameDate)
                     ManagerInfoClubSummary(teamID: player.teamID)
-                    Text("저장 피로 \(player.fatigue) / 100 · 생년월일 \(player.birthDate)")
+                    Text("저장 피로 \(player.fatigue) / 100 · \(world.battingSides?.values[player.id.uuidString]?.label ?? "타격 방향 미기록") · 생년월일 \(player.birthDate)")
                         .managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
                         .fixedSize(horizontal: false, vertical: true)
                     Divider().overlay(ManagerInfoPalette.rule)
                     ManagerInfoAbilityPanel(player: player)
                     season
-                    Text("감독 선수 저장에 외형·투타·계약·연봉·개별 스카우팅 소개문은 없습니다. 원본의 등번호 프로필을 사용하며 웹 예시를 실제 선수 정보로 붙이지 않습니다.")
+                    Text("감독 선수 저장에 외형·투구 손·계약·연봉·개별 스카우팅 소개문은 없습니다. 원본의 등번호 프로필을 사용하며 웹 예시를 실제 선수 정보로 붙이지 않습니다.")
                         .managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
                         .fixedSize(horizontal: false, vertical: true)
                 }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
@@ -375,6 +375,7 @@ struct ManagerInfoAbilityPanel: View {
     private var detailValues: [String: String] {
         var values = ManagerInfoDisplay.identity(player, gameDate: world.gameDate)
         let metrics = ManagerInfoAbility.metrics(player)
+        values["battingSide"] = world.battingSides?.values[player.id.uuidString]?.rawValue ?? "unrecorded"
         values["abilityCount"] = String(metrics.count)
         values["abilityKeys"] = metrics.map(\.id).joined(separator: ",")
         return values

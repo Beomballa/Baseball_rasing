@@ -14,9 +14,16 @@ import Foundation
         guard let confirmation = current.preparation?.confirmations.first(where: {
             $0.id == command.confirmationID && $0.fixtureID == fixture.id
         }) else { throw ManagerPlayError.missingConfirmation }
+        // Adopt only with a successful explicit start; reading or finishing a legacy game never migrates its snapshots.
+        var starting = current
+        if starting.battingSides == nil {
+            starting.battingSides = ManagerBattingSides.make(seed: current.seed, players: current.players,
+                adoptedRevision: current.revision + 1, startCommandID: command.id)
+            starting.version = 4
+        }
         var decisions: [ManagerClubAILineupDecision] = []
-        let home = try playTeam(fixture.homeID, in: current, play: play, confirmation: confirmation, decisions: &decisions)
-        let away = try playTeam(fixture.awayID, in: current, play: play, confirmation: confirmation, decisions: &decisions)
+        let home = try playTeam(fixture.homeID, in: starting, play: play, confirmation: confirmation, decisions: &decisions)
+        let away = try playTeam(fixture.awayID, in: starting, play: play, confirmation: confirmation, decisions: &decisions)
         let game = try ManagerMatchEngine.make(fixture: fixture, home: home, away: away,
             rules: ManagerMatchRules(version: 3, maximumInnings: 9,
                                      battingFatigueVersion: current.training == nil ? nil : 1, pitchingVersion: 1),
@@ -28,7 +35,7 @@ import Foundation
             clubAIDecisions: current.training?.clubAI == nil ? nil : decisions.sorted { $0.teamID < $1.teamID }))
         play.receipts.append(ManagerPlayReceipt(command: payload, resultRevision: resultRevision,
             resultingGameDate: current.gameDate, resultEventCount: nil, closedDates: [], closedFixtureIDs: []))
-        var next = current; next.play = play; next.revision = resultRevision
+        var next = starting; next.play = play; next.revision = resultRevision
         try commit(next, for: career, expectedRevision: command.expectedRevision)
         return next
     }
@@ -179,7 +186,8 @@ import Foundation
             guard let candidate = play.nextRotationStarter(in: lineup, teamID: teamID) else { throw ManagerWorldError.invalidFile }
             starter = candidate
         }
-        let team = ManagerMatchTeam(teamID: teamID, players: roster, lineup: lineup, starterID: starter)
+        let team = ManagerMatchTeam(teamID: teamID, players: roster, lineup: lineup, starterID: starter,
+            battingSides: world.battingSides?.subset(for: roster))
         try team.validate()
         return team
     }

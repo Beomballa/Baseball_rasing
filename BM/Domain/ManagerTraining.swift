@@ -134,8 +134,8 @@ struct ManagerTrainingState: Codable, Equatable {
     @MainActor func validate(in world: ManagerWorld) throws {
         func require(_ condition: Bool) throws { if !condition { throw ManagerTrainingError.invalidState } }
         let adoption = try GameDate(adoptedAt), current = try GameDate(world.gameDate)
-        try require(((version == 1 && world.version == 2 && clubAI == nil)
-                     || (version == 2 && world.version == 3 && clubAI != nil))
+        try require(((version == 1 && [2, 4].contains(world.version) && clubAI == nil)
+                     || (version == 2 && [3, 4].contains(world.version) && clubAI != nil))
                     && adoptedRevision > 0 && adoptedRevision <= world.revision)
         try require(adoption >= GameDate(world.startDate) && adoption <= current)
         try require(initialPlayers.count == 260 && initialPlayers.map(\.id) == world.players.map(\.id))
@@ -280,7 +280,7 @@ enum ManagerTrainingError: LocalizedError {
                 adoptedRevision: revision, commandID: command.id, rotations: rotations)
             next.training?.version = 2
         }
-        next.version = next.training?.clubAI == nil ? 2 : 3
+        next.version = world.version == 4 ? 4 : next.training?.clubAI == nil ? 2 : 3
         next.revision = revision
         return next
     }

@@ -128,6 +128,8 @@ struct ManagerSeasonPlay: Codable, Equatable {
             }
             try game.home.validateRoster(in: world, historical: match.completedRevision != nil)
             try game.away.validateRoster(in: world, historical: match.completedRevision != nil)
+            try game.home.validateBattingSideSnapshot(in: world, startedRevision: match.startedRevision)
+            try game.away.validateBattingSideSnapshot(in: world, startedRevision: match.startedRevision)
             try require(match.startedRevision >= 1 && match.startedRevision <= world.revision)
             try require(match.rotationBefore == [game.home.teamID: game.home.starterID, game.away.teamID: game.away.starterID])
             if let completed = match.completedRevision {

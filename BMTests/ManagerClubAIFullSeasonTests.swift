@@ -333,7 +333,7 @@ import XCTest
             let adopt = ManagerSaveTrainingPlanCommand(id: id("adopt"), expectedRevision: world.revision,
                 expectedGameDate: world.gameDate, plan: ManagerTrainingPlan(focus: .balanced, overrides: []), clubAI: .v1)
             world = try measured("adopt", timings: &timings) { try store.saveTrainingPlan(adopt, for: career) }
-            XCTAssertEqual(world.version, 3); XCTAssertEqual(world.training?.version, 2)
+            XCTAssertEqual(world.version, 4); XCTAssertEqual(world.training?.version, 2)
             let lineup = ManagerLineupRules.suggest(in: world)
             let defaultCommand = ManagerSaveLineupCommand(id: id("defaults"), expectedRevision: world.revision,
                 expectedGameDate: world.gameDate, lineup: lineup)
