@@ -399,6 +399,68 @@ import XCTest
         XCTAssertEqual(ManagerSeasonLeaderKind.rbi.title(final: false), "타점 선두")
     }
 
+    func testRosterSummaryKeepsSeasonLeadersAndJointFinalTitlesOnTheActualPlayers() throws {
+        let world = try world(), players = world.players.filter { $0.role == .batter }
+        let entries = [leaderRecord(players[0], pa: 100, hits: 40, rbi: 20),
+                       leaderRecord(players[1], pa: 100, hits: 30, rbi: 20),
+                       leaderRecord(players[2], pa: 100, hits: 20, rbi: 4)]
+        let ongoing = leaderSnapshot(world, records: entries)
+        let ongoingHonors = ManagerRosterSeasonSummary.honorsByPlayer(in: ongoing)
+        XCTAssertEqual(ongoingHonors[players[0].id]?.map(ManagerRosterSeasonSummary.honorTitle), ["타율 선두", "공동 타점 선두"])
+        let final = leaderSnapshot(world, records: entries, games: 30)
+        let finalHonors = ManagerRosterSeasonSummary.honorsByPlayer(in: final)
+        XCTAssertEqual(finalHonors[players[0].id]?.map(ManagerRosterSeasonSummary.honorTitle), ["타격왕", "공동 타점왕"])
+        XCTAssertEqual(finalHonors[players[1].id]?.map(ManagerRosterSeasonSummary.honorTitle), ["공동 타점왕"])
+        XCTAssertNil(finalHonors[players[2].id])
+        let overview = ManagerRosterSeasonSummary(player: players[0], snapshot: final, honors: finalHonors[players[0].id] ?? [])
+        XCTAssertEqual(overview.stats.map(\.label), ["타율", "홈런", "타점"])
+        XCTAssertEqual(overview.stats.map(\.value), ["0.400", "0", "20"])
+        XCTAssertEqual(overview.honors.map(\.record.player.id), [players[0].id, players[0].id])
+    }
+
+    func testRosterSummarySeparatesPartialMissingAndUnplayedRecordsWithoutInventedCounts() throws {
+        let world = try world(), player = try XCTUnwrap(world.players.first { $0.role == .batter })
+        let partial = leaderSnapshot(world, records: [leaderRecord(player, pa: 15, hits: 7, rbi: 4)], missing: 1)
+        XCTAssertTrue(ManagerRosterSeasonSummary.honorsByPlayer(in: partial).isEmpty)
+        XCTAssertEqual(ManagerRosterSeasonSummary(player: player, snapshot: partial).note, "수집된 경기 기준")
+        let missing = leaderSnapshot(world, records: [], missing: 1)
+        let absent = ManagerRosterSeasonSummary(player: player, snapshot: missing)
+        XCTAssertTrue(absent.stats.isEmpty)
+        XCTAssertEqual(absent.note, "과거 기록 미수집")
+        let unplayed = try ManagerSeasonRecords.snapshot(in: world)
+        let open = ManagerRosterSeasonSummary(player: player, snapshot: unplayed)
+        XCTAssertTrue(open.stats.isEmpty)
+        XCTAssertEqual(open.note, "이번 시즌 출전 없음")
+        let failed = ManagerRosterSeasonSummary(player: player, snapshot: nil, loadFailed: true)
+        XCTAssertTrue(failed.stats.isEmpty)
+        XCTAssertEqual(failed.note, "시즌 기록 조회 실패")
+    }
+
+    func testRosterMarketEstimateUsesOnlySavedAbilitiesAndAgeForBothRoles() throws {
+        let world = try world()
+        let ratings = ManagerWorldAbilities(contact: 65, power: 65, discipline: 65, speed: 65, defense: 65, arm: 65,
+            mental: 40, velocity: 65, control: 65, stuff: 65, breaking: 40, stamina: 65)
+        func player(_ role: PlayerRole, birth: String, abilities: ManagerWorldAbilities? = nil, fatigue: Int = 0) -> ManagerWorldPlayer {
+            ManagerWorldPlayer(id: UUID(), name: "평가표본", birthDate: birth, number: 23, teamID: world.controlledClubID,
+                role: role, position: role == .batter ? "CF" : "SP", abilities: abilities ?? ratings, fatigue: fatigue)
+        }
+        for role in PlayerRole.allCases {
+            let date = "2026-04-01"
+            let unplayed = player(role, birth: "2002-04-01")
+            let range = try XCTUnwrap(ManagerRosterMarketEstimate.make(player: unplayed, on: date))
+            XCTAssertEqual(range.lower, 8_300)
+            XCTAssertEqual(range.upper, 10_200)
+            XCTAssertEqual(range, ManagerRosterMarketEstimate.make(player: player(role, birth: "2002-04-01", fatigue: 99), on: date))
+            let older = try XCTUnwrap(ManagerRosterMarketEstimate.make(player: player(role, birth: "1996-04-01"), on: date))
+            XCTAssertLessThan(older.lower, range.lower)
+            var improved = ratings
+            improved.contact = 81; improved.control = 81
+            let stronger = try XCTUnwrap(ManagerRosterMarketEstimate.make(player: player(role, birth: "2002-04-01", abilities: improved), on: date))
+            XCTAssertGreaterThan(stronger.lower, range.lower)
+            XCTAssertNil(ManagerRosterMarketEstimate.make(player: unplayed, on: "날짜 없음"))
+        }
+    }
+
     func testManagerLeadersUseActualCollectedUUIDsAndDoNotMutateWorldOrSnapshot() throws {
         let world = try world(), fixtures = world.fixtures.filter { $0.date == world.startDate }
         let games = try fixtures.map { try record(finish($0, in: world, home: 1, away: 0)) }

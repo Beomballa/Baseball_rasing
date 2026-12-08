@@ -156,6 +156,7 @@ private struct ManagerInfoAbility: Identifiable {
 
 struct ManagerInfoAbilityPanel: View {
     let player: ManagerWorldPlayer
+    var showsExplanations = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -176,13 +177,151 @@ struct ManagerInfoAbilityPanel: View {
                                     .frame(width: geometry.size.width * min(100, max(0, metric.value)) / 100)
                             }
                     }.frame(height: 6).accessibilityHidden(true)
-                    Text(metric.explanation).managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
-                        .fixedSize(horizontal: false, vertical: true)
+                    if showsExplanations {
+                        Text(metric.explanation).managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }.accessibilityElement(children: .combine)
                     .accessibilityIdentifier("managerAbility-" + player.id.uuidString + "-" + metric.id)
                     .accessibilityValue(ManagerInfoDisplay.number(metric.value))
             }
         }.foregroundStyle(ManagerInfoPalette.ink).frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+struct ManagerRosterSeasonSummary {
+    struct Stat: Identifiable {
+        let label: String
+        let value: String
+        var id: String { label }
+    }
+
+    let stats: [Stat]
+    let note: String?
+    let honors: [ManagerSeasonLeader]
+
+    init(player: ManagerWorldPlayer, snapshot: ManagerSeasonSnapshot?, loadFailed: Bool = false,
+         honors: [ManagerSeasonLeader] = []) {
+        self.honors = honors
+        guard let snapshot else {
+            stats = []; note = loadFailed ? "시즌 기록 조회 실패" : "시즌 기록 확인 중"
+            return
+        }
+        let partial = snapshot.hasIncompleteCoverage
+        if player.role == .pitcher, let record = snapshot.pitchers.first(where: { $0.player.id == player.id }), record.games > 0 {
+            stats = [.init(label: "이닝", value: record.counts.innings),
+                     .init(label: "탈삼진", value: String(record.counts.strikeouts)),
+                     .init(label: "실점", value: String(record.counts.runsAllowed))]
+        } else if player.role == .batter, let record = snapshot.batters.first(where: { $0.player.id == player.id }), record.games > 0 {
+            stats = [.init(label: "타율", value: record.counts.average.map { String(format: "%.3f", $0) } ?? "미집계"),
+                     .init(label: "홈런", value: String(record.counts.homeRuns)), .init(label: "타점", value: String(record.counts.rbi))]
+        } else {
+            stats = []
+        }
+        if stats.isEmpty {
+            note = partial ? "과거 기록 미수집" : (player.role == .pitcher ? "이번 시즌 등판 없음" : "이번 시즌 출전 없음")
+        } else {
+            note = partial ? "수집된 경기 기준" : nil
+        }
+    }
+
+    static func honorTitle(_ honor: ManagerSeasonLeader) -> String {
+        (honor.tied ? "공동 " : "") + honor.kind.title(final: honor.isFinal)
+    }
+
+    static func honorsByPlayer(in snapshot: ManagerSeasonSnapshot) -> [UUID: [ManagerSeasonLeader]] {
+        Dictionary(grouping: snapshot.leaders, by: { $0.record.player.id })
+    }
+}
+
+/// A read-only roster estimate, expressed in 만원. It is not a contract or budget value.
+struct ManagerRosterMarketEstimate: Equatable {
+    let lower: Int
+    let upper: Int
+
+    static func make(player: ManagerWorldPlayer, on date: String) -> Self? {
+        guard let birthday = try? GameDate(player.birthDate), let current = try? GameDate(date),
+              birthday <= current else { return nil }
+        let values = ManagerInfoAbility.metrics(player).map(\.value)
+        guard !values.isEmpty, values.allSatisfy({ (0...100).contains($0) }) else { return nil }
+        let rating = Int((values.reduce(0, +) / Double(values.count)).rounded())
+        let age = birthday.age(startingAt: 0, on: current)
+        let base = max(1_000, (rating - 48) * 500)
+        let agePercent = min(21, max(0, 27 - age) * 3)
+        let skillPercent = min(25, max(0, rating - 65))
+        let center = base * (100 + agePercent + skillPercent)
+        let lower = (center * 90 / 1_000_000) * 100
+        let upper = ((center * 110 + 999_999) / 1_000_000) * 100
+        return Self(lower: lower, upper: upper)
+    }
+
+    var label: String { "\(lower.formatted())~\(upper.formatted())만 원" }
+}
+
+private struct ManagerRosterPortrait: View {
+    let player: ManagerWorldPlayer
+    let size: CGFloat
+
+    static func appearance(_ player: ManagerWorldPlayer) -> PlayerAppearance {
+        let bits = MatchNPCFielders.hash("manager-roster-face-v1/" + player.id.uuidString)
+        var look = PlayerAppearance()
+        look.skin = Int(bits % UInt64(PlayerAppearance.skinColors.count))
+        look.hair = Int((bits >> 8) % UInt64(PlayerAppearance.hairColors.count))
+        look.hairStyle = Int((bits >> 16) % UInt64(PlayerAppearance.hairNames.count))
+        look.eyeShape = Int((bits >> 24) % UInt64(PlayerAppearance.eyeNames.count))
+        look.browShape = Int((bits >> 32) % UInt64(PlayerAppearance.browNames.count))
+        look.expression = Int((bits >> 40) % UInt64(PlayerAppearance.expressionNames.count))
+        return look.wearing(teamID: player.teamID)
+    }
+
+    var body: some View {
+        ManagementPortrait(appearance: Self.appearance(player), role: player.role, number: player.number, detail: .face)
+            .padding(3).frame(width: size, height: size)
+            .background(ManagerInfoPalette.canvas).overlay(Rectangle().strokeBorder(ManagerInfoPalette.rule))
+            .accessibilityHidden(true)
+    }
+}
+
+private struct ManagerRosterHonorBadges: View {
+    let honors: [ManagerSeasonLeader]
+    var body: some View {
+        if !honors.isEmpty {
+            ViewThatFits(in: .horizontal) { HStack(spacing: 6) { badges }; VStack(alignment: .leading, spacing: 6) { badges } }
+        }
+    }
+
+    private var badges: some View {
+        ForEach(honors) { honor in
+            Text(ManagerRosterSeasonSummary.honorTitle(honor)).managementFont(.helper)
+                .foregroundStyle(honor.isFinal ? ManagerInfoPalette.canvas : ManagerInfoPalette.gold)
+                .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 8).padding(.vertical, 4)
+                .background(honor.isFinal ? ManagerInfoPalette.gold : ManagerInfoPalette.canvas)
+                .overlay(Rectangle().strokeBorder(ManagerInfoPalette.gold))
+                .accessibilityIdentifier("managerRosterHonor-" + honor.kind.rawValue)
+        }
+    }
+}
+
+private struct ManagerRosterPrimaryStats: View {
+    let summary: ManagerRosterSeasonSummary
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            if !summary.stats.isEmpty {
+                let columns = typeSize.isAccessibilitySize ? 1 : summary.stats.count
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .leading), count: columns), spacing: 8) {
+                    ForEach(summary.stats) { stat in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(stat.label).managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
+                            Text(stat.value).managementFont(.label).monospacedDigit()
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                            .accessibilityElement(children: .combine)
+                    }
+                }
+            }
+            if let note = summary.note { Text(note).managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted) }
+        }.fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -192,14 +331,12 @@ struct ManagerInfoAbilityPanel: View {
     @State private var query = ""
     @State private var kind = "all"
     @State private var snapshot: ManagerSeasonSnapshot?
+    @State private var honors: [UUID: [ManagerSeasonLeader]] = [:]
     @State private var recordFailure: String?
     @State private var selectedPlayer: ManagerWorldPlayer?
     @State private var openerID: UUID?
     @FocusState private var searchFocused: Bool
     @AccessibilityFocusState private var focusedPlayer: UUID?
-    @ScaledMetric(relativeTo: .body) private var rowHeight: CGFloat = 96
-    @ScaledMetric(relativeTo: .body) private var headingHeight: CGFloat = 48
-    @ScaledMetric(relativeTo: .body) private var metricWidth: CGFloat = 88
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private var players: [ManagerWorldPlayer] {
@@ -214,22 +351,32 @@ struct ManagerInfoAbilityPanel: View {
                 .background(ManagerInfoPalette.panel).overlay(Rectangle().strokeBorder(ManagerInfoPalette.rule, lineWidth: 1))
                 .accessibilityIdentifier("managerRosterSearch")
             roleFilter
-            Text("이름을 누르면 능력과 시즌 기록을 확인합니다. 이름 열은 고정하고 수치 영역을 좌우로 넘길 수 있습니다.")
-                .managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted).fixedSize(horizontal: false, vertical: true)
+            DisclosureGroup {
+                Text("완료 경기의 기록을 집계합니다. 시즌 중에는 선두, 전 구단 일정 완료 후에는 타이틀을 표시합니다. 과거 기록이 비어 있으면 선두를 집계하지 않습니다.")
+                    .managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
+                    .fixedSize(horizontal: false, vertical: true).padding(.top, 6)
+            } label: {
+                Text("선수단 표시 기준").managementFont(.label).frame(minHeight: 44)
+                    .accessibilityIdentifier("managerRosterDisplayRules")
+            }
             if let recordFailure {
                 Text(recordFailure).managementFont(.helper).fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("managerRosterRecordError")
             }
             ForEach(PlayerRole.allCases) { role in
-                if kind == "all" || kind == role.rawValue { table(role) }
+                if kind == "all" || kind == role.rawValue { group(role) }
             }
         }.foregroundStyle(ManagerInfoPalette.ink).frame(maxWidth: .infinity, alignment: .leading)
             .task(id: world.id.uuidString + ":" + String(world.revision)) {
-                do { snapshot = try ManagerSeasonRecords.snapshot(in: world); recordFailure = nil }
-                catch { snapshot = nil; recordFailure = "시즌 기록 조회 실패 · 명단과 원능력만 표시합니다. 기록을 0으로 추정하지 않습니다." }
+                do {
+                    let latest = try ManagerSeasonRecords.snapshot(in: world)
+                    snapshot = latest; honors = ManagerRosterSeasonSummary.honorsByPlayer(in: latest); recordFailure = nil
+                } catch {
+                    snapshot = nil; honors = [:]; recordFailure = "시즌 기록 조회 실패 · 저장된 명단은 그대로입니다."
+                }
             }
             .sheet(item: $selectedPlayer, onDismiss: { focusedPlayer = openerID }) { player in
-                ManagerInfoPlayerDetail(player: player, world: world, snapshot: snapshot)
+                ManagerInfoPlayerDetail(player: player, world: world, snapshot: snapshot, summary: seasonSummary(for: player))
             }
     }
 
@@ -249,78 +396,57 @@ struct ManagerInfoAbilityPanel: View {
         }.overlay(Rectangle().strokeBorder(ManagerInfoPalette.rule, lineWidth: 1))
     }
 
-    private func table(_ role: PlayerRole) -> some View {
+    private func group(_ role: PlayerRole) -> some View {
         let members = players.filter { $0.role == role }
-        return VStack(alignment: .leading, spacing: 12) {
+        return LazyVStack(alignment: .leading, spacing: 8) {
             Text((role == .pitcher ? "투수" : "야수") + " \(members.count)명")
                 .managementFont(.sectionTitle).accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("managerRosterGroup-" + role.rawValue)
             if members.isEmpty {
                 Text("검색 결과가 없습니다.").managementFont(.body).padding(.vertical, 12)
             } else {
-                HStack(alignment: .top, spacing: 0) {
-                    VStack(spacing: 0) {
-                        Text("선수").managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
-                            .frame(maxWidth: .infinity, minHeight: headingHeight, alignment: .leading)
-                        ForEach(members) { player in
-                            Button {
-                                openerID = player.id; selectedPlayer = player
-                            } label: {
-                                ManagerInfoPlayerIdentity(player: player, gameDate: world.gameDate)
-                                    .padding(.trailing, 10).frame(height: rowHeight).contentShape(Rectangle())
-                            }.buttonStyle(.plain)
-
-                                .accessibilityLabel(player.name + " · #\(player.number) · " + ManagerInfoDisplay.position(player) + " · " + ManagerInfoDisplay.age(player, on: world.gameDate))
-                                .accessibilityIdentifier("managerWorldPlayer-" + player.id.uuidString)
-                                .accessibilityValue(ManagerInfoDisplay.qaValue(ManagerInfoDisplay.identity(player, gameDate: world.gameDate)))
-                                .accessibilityFocused($focusedPlayer, equals: player.id)
-                                .overlay(alignment: .bottom) { rule }
-                        }
-                    }.frame(width: 164)
-                    ScrollView(.horizontal) {
-                        VStack(spacing: 0) {
-                            HStack(spacing: 0) {
-                                columnHeading("주포지션")
-                                columnHeading(role == .pitcher ? "구속 평가" : "컨택")
-                                columnHeading(role == .pitcher ? "제구" : "파워")
-                                columnHeading("피로")
-                                columnHeading("시즌 기록", width: metricWidth * 1.5)
-                            }.frame(height: headingHeight)
-                            ForEach(members) { player in
-                                HStack(spacing: 0) {
-                                    cell(ManagerInfoDisplay.position(player))
-                                    cell(ManagerInfoDisplay.number(role == .pitcher ? player.abilities.velocity : player.abilities.contact))
-                                    cell(ManagerInfoDisplay.number(role == .pitcher ? player.abilities.control : player.abilities.power))
-                                    cell(String(player.fatigue))
-                                    cell(seasonBrief(player), width: metricWidth * 1.5)
-                                }.frame(height: rowHeight).overlay(alignment: .bottom) { rule }
-                            }
-                        }
-                    }.frame(maxWidth: .infinity).accessibilityIdentifier("managerRosterMetrics-" + role.rawValue)
-                }.overlay(alignment: .top) { rule }
+                ForEach(members) { player in row(player) }
             }
         }
     }
 
-    private var rule: some View { Rectangle().fill(ManagerInfoPalette.rule).frame(height: 1) }
-    private func columnHeading(_ title: String, width: CGFloat? = nil) -> some View {
-        Text(title).managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
-            .fixedSize(horizontal: false, vertical: true).frame(width: width ?? metricWidth, alignment: .trailing)
-            .padding(.trailing, 10)
+    private func seasonSummary(for player: ManagerWorldPlayer) -> ManagerRosterSeasonSummary {
+        .init(player: player, snapshot: snapshot, loadFailed: recordFailure != nil, honors: honors[player.id] ?? [])
     }
-    private func cell(_ value: String, width: CGFloat? = nil) -> some View {
-        Text(value).managementFont(.body).monospacedDigit().fixedSize(horizontal: false, vertical: true)
-            .frame(width: width ?? metricWidth, alignment: .trailing).padding(.trailing, 10)
-    }
-    private func seasonBrief(_ player: ManagerWorldPlayer) -> String {
-        guard let snapshot else { return recordFailure == nil ? "확인 중" : "조회 실패" }
-        if snapshot.completedMatchCount == 0 && snapshot.hasIncompleteCoverage { return "과거 미수집" }
-        if player.role == .pitcher {
-            guard let record = snapshot.pitchers.first(where: { $0.player.id == player.id }) else { return "기록 확인 불가" }
-            return record.games == 0 ? (snapshot.hasIncompleteCoverage ? "수집분 등판 확인 없음" : "등판 없음") : "IP " + record.counts.innings
-        }
-        guard let record = snapshot.batters.first(where: { $0.player.id == player.id }) else { return "기록 확인 불가" }
-        if record.games == 0 { return snapshot.hasIncompleteCoverage ? "수집분 출전 확인 없음" : "출전 없음" }
-        return record.counts.average.map { "AVG " + String(format: "%.3f", $0) } ?? "AVG 미집계"
+
+    private func row(_ player: ManagerWorldPlayer) -> some View {
+        let summary = seasonSummary(for: player)
+        let title = "#\(player.number) · " + ManagerInfoDisplay.position(player)
+        let age = ManagerInfoDisplay.age(player, on: world.gameDate)
+        let statistics = summary.stats.map { $0.label + " " + $0.value }
+        let honorTitles = summary.honors.map(ManagerRosterSeasonSummary.honorTitle)
+        let spoken = ([player.name, title, age] + honorTitles + statistics + [summary.note].compactMap { $0 }).joined(separator: ", ")
+        var identity = ManagerInfoDisplay.identity(player, gameDate: world.gameDate)
+        identity["honors"] = honorTitles.joined(separator: "|")
+        identity["primaryStats"] = statistics.joined(separator: "|")
+        return Button {
+            openerID = player.id; selectedPlayer = player
+        } label: {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .center, spacing: 10) {
+                    ManagerRosterPortrait(player: player, size: 51)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(player.name).managementFont(.label).foregroundStyle(ManagerInfoPalette.ink)
+                        Text(title).managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
+                    }.fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right").foregroundStyle(ManagerInfoPalette.muted).accessibilityHidden(true)
+                }
+                ManagerRosterHonorBadges(honors: summary.honors)
+                ManagerRosterPrimaryStats(summary: summary)
+            }.padding(12).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .background(ManagerInfoPalette.panel).contentShape(Rectangle())
+                .overlay(Rectangle().strokeBorder(honorTitles.isEmpty ? ManagerInfoPalette.rule : ManagerInfoPalette.gold, lineWidth: 1))
+        }.buttonStyle(.plain)
+            .accessibilityLabel(spoken).accessibilityHint("선수 상세 열기")
+            .accessibilityIdentifier("managerWorldPlayer-" + player.id.uuidString)
+            .accessibilityValue(ManagerInfoDisplay.qaValue(identity))
+            .accessibilityFocused($focusedPlayer, equals: player.id)
     }
 }
 
@@ -328,6 +454,7 @@ struct ManagerInfoAbilityPanel: View {
     let player: ManagerWorldPlayer
     let world: ManagerWorld
     let snapshot: ManagerSeasonSnapshot?
+    let summary: ManagerRosterSeasonSummary
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -354,22 +481,68 @@ struct ManagerInfoAbilityPanel: View {
                     .accessibilityIdentifier("managerRosterPlayerClose")
             }.padding(16).background(ManagerInfoPalette.panel)
             ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
-                    ManagerInfoPlayerIdentity(player: player, gameDate: world.gameDate)
-                    ManagerInfoClubSummary(teamID: player.teamID)
-                    Text("저장 피로 \(player.fatigue) / 100 · \(world.battingSides?.values[player.id.uuidString]?.label ?? "타격 방향 미기록") · 생년월일 \(player.birthDate)")
-                        .managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Divider().overlay(ManagerInfoPalette.rule)
-                    ManagerInfoAbilityPanel(player: player)
-                    season
-                    Text("감독 선수 저장에 외형·투구 손·계약·연봉·개별 스카우팅 소개문은 없습니다. 원본의 등번호 프로필을 사용하며 웹 예시를 실제 선수 정보로 붙이지 않습니다.")
-                        .managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
-                        .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 16) {
+                    profileCard
+                    marketEstimate
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(String(world.seasonYear) + " 시즌 요약").managementFont(.sectionTitle).accessibilityAddTraits(.isHeader)
+                        ManagerRosterPrimaryStats(summary: summary)
+                        detailDisclosure("시즌 상세 기록", id: "managerRosterFullSeasonRecords") { season }
+                    }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(ManagerInfoPalette.panel)
+                    ManagerInfoAbilityPanel(player: player, showsExplanations: false)
+                    detailDisclosure("프로필·기록 표시 기준", id: "managerRosterProfileRules") {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("생년월일 \(player.birthDate)")
+                            Text("얼굴은 선수 ID로 만든 도트 외형입니다. 투구 손·실제 계약액은 저장되어 있지 않습니다.")
+                            Text("예상 몸값은 포지션별 핵심 능력 평균과 현재 나이로 산정한 범위입니다. 시즌 성적·연봉·구단 예산은 반영하지 않습니다.")
+                            Text("시즌 선두와 최종 타이틀은 시즌 기록 화면과 같은 기준을 씁니다.")
+                            ForEach(ManagerInfoAbility.metrics(player)) { metric in
+                                Text(metric.title + " · " + metric.explanation)
+                            }
+                        }.managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted).fixedSize(horizontal: false, vertical: true)
+                    }
                 }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
             }.accessibilityIdentifier("managerRosterPlayerDetailScroll")
         }.foregroundStyle(ManagerInfoPalette.ink).tint(ManagerInfoPalette.gold)
             .background(ManagerInfoPalette.canvas.ignoresSafeArea()).preferredColorScheme(.dark)
+    }
+
+    private var marketEstimate: some View {
+        let estimate = ManagerRosterMarketEstimate.make(player: player, on: world.gameDate)
+        return VStack(alignment: .leading, spacing: 5) {
+            Text("예상 몸값").managementFont(.label).foregroundStyle(ManagerInfoPalette.gold)
+            Text(estimate?.label ?? "산정 자료 부족").managementFont(.body).monospacedDigit()
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("managerRosterMarketEstimate")
+                .accessibilityValue(ManagerInfoDisplay.qaValue(estimate.map { ["lower": String($0.lower), "upper": String($0.upper), "unit": "만원"] } ?? [:]))
+            Text("참고용 · 실제 연봉·계약액 아님").managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
+        }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(ManagerInfoPalette.panel)
+    }
+
+    private var profileCard: some View {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 12))
+        return VStack(alignment: .leading, spacing: 10) {
+            layout {
+                ManagerRosterPortrait(player: player, size: 78)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("#\(player.number) · " + ManagerInfoDisplay.position(player)).managementFont(.label)
+                    Text(ManagerInfoDisplay.age(player, on: world.gameDate) + " · "
+                         + (world.battingSides?.values[player.id.uuidString]?.label ?? "타격 방향 미기록"))
+                        .managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
+                    Text("저장 피로 \(player.fatigue) / 100").managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
+                }.fixedSize(horizontal: false, vertical: true)
+            }
+            ManagerRosterHonorBadges(honors: summary.honors)
+            ManagerInfoClubSummary(teamID: player.teamID)
+        }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(ManagerInfoPalette.panel)
+    }
+
+    private func detailDisclosure<Content: View>(_ title: String, id: String, @ViewBuilder content: @escaping () -> Content) -> some View {
+        DisclosureGroup { content().padding(.top, 8) } label: {
+            Text(title).managementFont(.label).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .accessibilityIdentifier(id)
+        }
     }
 
     private var detailValues: [String: String] {
@@ -378,16 +551,18 @@ struct ManagerInfoAbilityPanel: View {
         values["battingSide"] = world.battingSides?.values[player.id.uuidString]?.rawValue ?? "unrecorded"
         values["abilityCount"] = String(metrics.count)
         values["abilityKeys"] = metrics.map(\.id).joined(separator: ",")
+        values["honors"] = summary.honors.map(ManagerRosterSeasonSummary.honorTitle).joined(separator: "|")
+        values["primaryStats"] = summary.stats.map { $0.label + " " + $0.value }.joined(separator: "|")
         return values
     }
 
     @ViewBuilder private var season: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(String(world.seasonYear) + " 시즌 기록").managementFont(.sectionTitle).accessibilityAddTraits(.isHeader)
             if let snapshot, snapshot.worldID == world.id, snapshot.gameDate == world.gameDate {
                 Text("완료 \(snapshot.completedMatchCount)경기 · 과거 미수집 \(snapshot.missingPastFixtureCount)경기")
                     .managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
                     .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("managerRosterRecordCoverage")
                 if snapshot.completedMatchCount == 0 && snapshot.hasIncompleteCoverage {
                     Text("확인된 완료 경기 결과가 없어 시즌 누적 수치를 확인할 수 없습니다.")
                         .managementFont(.body).fixedSize(horizontal: false, vertical: true)

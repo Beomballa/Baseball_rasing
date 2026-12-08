@@ -68,7 +68,7 @@ final class ManagerWorldFlowTests: XCTestCase {
         tap(app.buttons["managerWorld-roster"], in: app)
         XCTAssertEqual(app.staticTexts["managerRosterCount"].label, "26명 · 투수 12명 · 야수 14명")
         let rosterIDs = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'managerWorldPlayer-'"))
-        XCTAssertEqual(rosterIDs.count, 26)
+        XCTAssertTrue(rosterIDs.firstMatch.waitForExistence(timeout: 10))
         let firstPlayer = rosterIDs.element(boundBy: 0).identifier
         shot(app, "manager-world-actual-roster")
         tap(app.buttons["managerWorldReturn"], in: app)

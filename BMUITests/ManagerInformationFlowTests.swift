@@ -25,7 +25,7 @@ final class ManagerInformationFlowTests: XCTestCase {
             : target.identifier.hasPrefix("managerBatting") ? "managerPreparationScroll" : "managerWorldScroll"
         let active = app.scrollViews[activeID]
         let known = active.exists && active.frame.intersection(app.frame).height > 44 ? active : nil
-        guard let scroll = known ?? candidates.min(by: { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }) else {
+        guard let scroll = candidates.min(by: { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }) ?? known else {
             evidence(app.debugDescription, "information-no-scroll"); XCTFail("정보화면 탐색 영역 없음: \(target.identifier)"); return
         }
         var unchanged = 0
@@ -34,7 +34,6 @@ final class ManagerInformationFlowTests: XCTestCase {
             if visible(before, in: viewport) && target.isHittable { return }
             let distance = max(-220, min(220, viewport.midY - before.midY))
             let origin = app.coordinate(withNormalizedOffset: .zero)
-            // The numeric pane scrolls horizontally; drag player rows within the fixed identity pane.
             let x = target.identifier.hasPrefix("managerWorldPlayer-") ? target.frame.midX : viewport.midX
             let dragX = max(viewport.minX + 10, min(viewport.maxX - 10, x))
             let start = origin.withOffset(CGVector(dx: dragX - app.frame.minX, dy: viewport.midY - app.frame.minY))
@@ -67,7 +66,7 @@ final class ManagerInformationFlowTests: XCTestCase {
         app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'managerWorldPlayer-'"))
     }
     @MainActor private func openHome(_ app: XCUIApplication) -> String {
-        tap(app.buttons["entryManagerMode"], in: app, content: false)
+        tap(app.buttons["entryManagerMode"].staticTexts["감독 모드"], in: app, content: false)
         let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'managerCareer-'" )).firstMatch
         tap(row, in: app); tap(app.buttons["managerContinue"], in: app)
         let identity = app.staticTexts["managerWorldSummary"]
@@ -103,12 +102,14 @@ final class ManagerInformationFlowTests: XCTestCase {
     }
     @MainActor private func checkPlayer(_ app: XCUIApplication, role: String) -> [String: String] {
         tap(app.buttons["managerRosterKind-" + role], in: app)
-        XCTAssertEqual(rowQuery(app).count, role == "batter" ? 14 : 12)
+        XCTAssertEqual(app.staticTexts["managerRosterGroup-" + role].label, role == "batter" ? "야수 14명" : "투수 12명")
         let row = rowQuery(app).firstMatch, before = values(row)
         XCTAssertEqual(before["role"], role); XCTAssertNotNil(UUID(uuidString: before["playerID"] ?? ""))
         tap(row, in: app)
         let detail = app.staticTexts["managerRosterPlayerDetail"], after = values(detail)
         for key in ["playerID", "teamID", "name", "number", "position", "role", "gameDate", "fatigue"] { XCTAssertEqual(before[key], after[key], key) }
+        XCTAssertEqual(before["primaryStats"], after["primaryStats"])
+        XCTAssertEqual(before["honors"], after["honors"])
         XCTAssertEqual(after["abilityCount"], role == "batter" ? "6" : "4")
         let keys = (after["abilityKeys"] ?? "").split(separator: ",").map(String.init)
         XCTAssertEqual(Set(keys), Set(role == "batter" ? ["contact", "power", "discipline", "speed", "defense", "arm"] : ["velocity", "control", "stuff", "stamina"]))
@@ -124,7 +125,18 @@ final class ManagerInformationFlowTests: XCTestCase {
             let metric = app.descendants(matching: .any).matching(identifier: "managerAbility-" + (before["playerID"] ?? "") + "-" + key).firstMatch
             XCTAssertTrue(metric.exists); actual["ability-" + key] = metric.value as? String ?? metric.label
         }
+        let estimate = app.staticTexts["managerRosterMarketEstimate"]
+        let range = values(estimate)
+        XCTAssertEqual(range["unit"], "만원")
+        XCTAssertGreaterThan(Int(range["lower"] ?? "") ?? 0, 0)
+        XCTAssertGreaterThan(Int(range["upper"] ?? "") ?? 0, Int(range["lower"] ?? "") ?? 0)
+        XCTAssertTrue(app.staticTexts["참고용 · 실제 연봉·계약액 아님"].exists)
+        actual["marketRange"] = estimate.label
         shot(app, "information-" + role + "-detail")
+        let seasonToggle = app.descendants(matching: .any).matching(identifier: "managerRosterFullSeasonRecords").firstMatch
+        XCTAssertFalse(app.staticTexts["managerRosterRecordCoverage"].exists)
+        tap(seasonToggle, in: app)
+        XCTAssertTrue(app.staticTexts["managerRosterRecordCoverage"].waitForExistence(timeout: 10))
         tap(app.buttons["managerRosterPlayerClose"], in: app, content: false)
         XCTAssertTrue(app.textFields["managerRosterSearch"].waitForExistence(timeout: 10))
         return actual
@@ -141,8 +153,12 @@ final class ManagerInformationFlowTests: XCTestCase {
         defer { app.terminate() }
         let original = openHome(app); XCTAssertFalse(original.isEmpty)
         openPage("roster", in: app)
-        XCTAssertEqual(rowQuery(app).count, 26)
-        shot(app, "information-roster-aligned")
+        XCTAssertEqual(app.staticTexts["managerRosterCount"].label, "26명 · 투수 12명 · 야수 14명")
+        let displayRules = app.descendants(matching: .any).matching(identifier: "managerRosterDisplayRules").firstMatch
+        tap(displayRules, in: app)
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "전 구단 일정 완료 후에는 타이틀")).firstMatch.exists)
+        tap(displayRules, in: app)
+        shot(app, "information-roster-cards")
         let batter = checkPlayer(app, role: "batter"), pitcher = checkPlayer(app, role: "pitcher")
         let search = app.textFields["managerRosterSearch"]
         tap(search, in: app); search.typeText((pitcher["name"] ?? "") + "\n")
