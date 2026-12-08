@@ -138,7 +138,7 @@ struct ManagerWorld: Codable, Equatable, Identifiable {
         return controlledFixtures.first { $0.date >= gameDate && !completed.contains($0.id) }
     }
 
-    @MainActor func validate(for career: ManagerCareer) throws {
+    @MainActor func validate(for career: ManagerCareer, reusing completedGames: ManagerValidatedCompletedGames? = nil) throws {
         func require(_ condition: Bool) throws { if !condition { throw ManagerWorldError.invalidFile } }
         try require((1...4).contains(version) && generationVersion == 1 && rules.version == 1 && revision >= 0)
         let legacyVersion = (version == 1 && training == nil)
@@ -195,7 +195,7 @@ struct ManagerWorld: Codable, Equatable, Identifiable {
         }
         try battingSides?.validate(in: self)
         try preparation?.validate(in: self)
-        try play?.validate(in: self)
+        try play?.validate(in: self, reusing: completedGames)
         try training?.validate(in: self)
     }
 }

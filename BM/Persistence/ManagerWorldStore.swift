@@ -41,6 +41,8 @@ import Foundation
     func connectionURL(for managerID: UUID) -> URL { connectionDirectory.appendingPathComponent(managerID.uuidString + ".json") }
 
     func load(for career: ManagerCareer) throws -> ManagerWorld? {
+        let loadStarted = ManagerSpectatorPhaseTrace.mark()
+        defer { ManagerSpectatorPhaseTrace.finish("load", since: loadStarted) }
         do {
             if checkWorkspace { try ManagerBackupStore.assertActiveProfile(profileURL) }
             let connection = try readConnection(for: career)
@@ -101,7 +103,10 @@ import Foundation
 
     /// Foundation for later commands; current home/menu reads never call commit.
     func commit(_ world: ManagerWorld, for career: ManagerCareer, expectedRevision: Int) throws {
+        let commitStarted = ManagerSpectatorPhaseTrace.mark()
+        defer { ManagerSpectatorPhaseTrace.finish("commit", since: commitStarted) }
         guard let current = try load(for: career) else { throw ManagerWorldError.missingWorld }
+        let transitionStarted = ManagerSpectatorPhaseTrace.mark()
         guard expectedRevision >= 0, expectedRevision < Int.max,
               current.revision == expectedRevision, world.revision == expectedRevision + 1,
               current.id == world.id, current.seed == world.seed, current.rules == world.rules,
@@ -123,6 +128,7 @@ import Foundation
                 throw ManagerWorldError.conflict
             }
         }
+        var validatedCompletedGames = Set<UUID>()
         for match in current.play?.matches ?? [] {
             guard let updated = world.play?.match(fixtureID: match.game.fixture.id),
                   updated.clubAIDecisions == match.clubAIDecisions,
@@ -141,8 +147,13 @@ import Foundation
             if let changes = match.game.battingChanges {
                 guard updated.game.battingChanges?.preservesPrefix(of: changes) == true else { throw ManagerWorldError.conflict }
             } else if updated.game.battingChanges != nil { throw ManagerWorldError.conflict }
+            // load proved the prior ledger, and the guard above compared every completed game in full.
+            if match.game.complete { validatedCompletedGames.insert(match.game.fixture.id) }
         }
-        try world.validate(for: career)
+        ManagerSpectatorPhaseTrace.finish("transition", since: transitionStarted)
+        try ManagerSpectatorPhaseTrace.measure("worldValidation") {
+            try world.validate(for: career, reusing: ManagerValidatedCompletedGames(validatedCompletedGames))
+        }
         try connect(current, for: career)
         try persist(world, for: career, validated: true)
     }
@@ -177,10 +188,13 @@ import Foundation
             if checkWorkspace { try ManagerBackupStore.assertActiveProfile(profileURL) }
             // Only commit can pass true, after validating this unchanged value before connection writes.
             if !validated { try world.validate(for: career) }
-            let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
-            let data = try encoder.encode(world)
+            let encoder = JSONEncoder()
+            // A successful commit needs the same Codable fields, not ordered JSON object keys.
+            // Initialization, connections and backup encoding keep their existing behavior.
+            if !validated { encoder.outputFormatting = [.sortedKeys] }
+            let data = try ManagerSpectatorPhaseTrace.measure("worldEncoding") { try encoder.encode(world) }
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            try write(data, url(for: career.id))
+            try ManagerSpectatorPhaseTrace.measure("atomicWorldWrite") { try write(data, url(for: career.id)) }
             // The next load still reads disk and connection proof before reusing these exact validated bytes.
             validatedRead = ValidatedRead(career: career, data: data, world: world)
         } catch {
@@ -189,6 +203,15 @@ import Foundation
             throw error
         }
     }
+}
+
+/// Proof for one synchronous commit only. Decoded and imported worlds never supply one.
+struct ManagerValidatedCompletedGames {
+    private let fixtureIDs: Set<UUID>
+
+    fileprivate init(_ fixtureIDs: Set<UUID>) { self.fixtureIDs = fixtureIDs }
+
+    func contains(_ game: ManagerMatchGame) -> Bool { game.complete && fixtureIDs.contains(game.fixture.id) }
 }
 
 /// A backup can contain several later commands; ordinary commits can adopt only in their one new start command.
@@ -211,5 +234,42 @@ import Foundation
             return old.play?.activeMatch == nil && added.count == 1 && adoption.resultRevision == next.revision
         }
         return true
+    }
+}
+
+
+/// Opt-in monotonic wall time for a single command in the isolated QA app.
+@MainActor enum ManagerSpectatorPhaseTrace {
+    #if DEBUG
+    private static var spans: [String: [Double]]?
+    static func begin() {
+        let args = ProcessInfo.processInfo.arguments
+        guard Bundle.main.bundleIdentifier == "dev.bm.career.performanceqa",
+              args.contains("-app-entry-verification") else { return }
+        spans = [:]
+    }
+    static func end() -> [String: [Double]] {
+        defer { spans = nil }
+        return spans ?? [:]
+    }
+    #endif
+
+    static func mark() -> TimeInterval? {
+        #if DEBUG
+        if spans != nil { return ProcessInfo.processInfo.systemUptime }
+        #endif
+        return nil
+    }
+
+    static func finish(_ phase: String, since start: TimeInterval?) {
+        #if DEBUG
+        if let start { spans?[phase, default: []].append(ProcessInfo.processInfo.systemUptime - start) }
+        #endif
+    }
+
+    static func measure<T>(_ phase: String, _ action: () throws -> T) rethrows -> T {
+        let start = mark()
+        defer { finish(phase, since: start) }
+        return try action()
     }
 }

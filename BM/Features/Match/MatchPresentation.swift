@@ -122,6 +122,36 @@ enum MatchArt {
               let data=try? Data(contentsOf:url) else {return nil}
         return try? JSONDecoder().decode(Manifest.self,from:data)
     }()
+    private struct IndexedFrame {
+        let frame: Frame
+        let unit: Double
+    }
+
+    // Bundled sheets never change. Resolve each authored pose and scale once per sheet, rather than on every timeline sample.
+    private static let indexedFrames = manifest?.kinds.mapValues { sheets in
+        sheets.mapValues { sheet in
+            var widestDefault: Double?
+            var widestByHeight: [Double: Double] = [:]
+            for frame in sheet.frames {
+                let width = frame.rect[2]
+                if let height = frame.referenceHeight {
+                    widestByHeight[height] = max(widestByHeight[height] ?? width, width)
+                } else {
+                    widestDefault = max(widestDefault ?? width, width)
+                }
+            }
+            let defaultUnit = min(24 / sheet.referenceHeight, 26 / (widestDefault ?? sheet.referenceHeight))
+            var poses: [String: IndexedFrame] = [:]
+            for frame in sheet.frames where poses[frame.action] == nil {
+                let unit = frame.referenceHeight.map { height in
+                    min(24 / height, 26 / (widestByHeight[height] ?? frame.rect[2]))
+                } ?? defaultUnit
+                poses[frame.action] = IndexedFrame(frame: frame, unit: unit)
+            }
+            return poses
+        }
+    }
+
     private static let cache: NSCache<NSString,UIImage> = {
         let c=NSCache<NSString,UIImage>();c.totalCostLimit=48*1024*1024
         #if DEBUG
@@ -135,7 +165,7 @@ enum MatchArt {
     #endif
     static func samples(_ motion:FieldSpriteMotion,kind:String,left:Bool) -> [Sample] {
         let direction=left ? (8-motion.facing.rawValue)%8:motion.facing.rawValue
-        guard let sheet=manifest?.kinds[kind]?[directions[direction]] else {return []}
+        guard let sheet=indexedFrames?[kind]?[directions[direction]] else {return []}
         let p=max(0,min(1,motion.progress))
         let caught=motion.airCatch && kind == "fielder" ? "airCatch":motion.chestCatch && kind == "fielder" ? "gather":"catch"
         var poses:[(String,Double)]
@@ -175,17 +205,10 @@ enum MatchArt {
         if let pose=poses.enumerated().max(by: {a,b in a.element.1 == b.element.1 ? a.offset<b.offset:a.element.1<b.element.1}) {
             poses=[(pose.element.0,1)]
         }
-        // A single physical scale for the whole direction avoids pose-dependent size pulses.
-        let widest=sheet.frames.filter {$0.referenceHeight == nil}.map {$0.rect[2]}.max() ?? sheet.referenceHeight
-        let unit=min(24/sheet.referenceHeight,26/widest)
-        return poses.compactMap {action,weight in
-            guard weight>0,let frame=sheet.frames.first(where:{$0.action==action}) ?? sheet.frames.first(where:{$0.action=="ready"}) else {return nil}
-            let authoredUnit:Double
-            if let height=frame.referenceHeight {
-                let width=sheet.frames.filter {$0.referenceHeight == height}.map {$0.rect[2]}.max() ?? frame.rect[2]
-                authoredUnit=min(24/height,26/width)
-            } else {authoredUnit=unit}
-            return Sample(frame:frame,weight:weight,unit:authoredUnit,mirrored:left != frame.sourceLeft,rearFacing:direction == 0)
+        return poses.compactMap { action, weight in
+            guard weight > 0, let indexed = sheet[action] ?? sheet["ready"] else { return nil }
+            return Sample(frame: indexed.frame, weight: weight, unit: indexed.unit,
+                          mirrored: left != indexed.frame.sourceLeft, rearFacing: direction == 0)
         }
     }
     static func contact(_ motion:FieldSpriteMotion,kind:String,left:Bool,hand:Bool) -> CGPoint? {
@@ -1871,8 +1894,13 @@ private struct InplayGraphicOverlay<Content:View>:View {
             for actor in actorsAt(min(duration,Double(index)/120)) {
                 var motion=InplayFieldProjection.motion(actor.motion,at:actor.point,size:size)
                 let style=actor.teamOwn ? ownStyle:opponentStyle
-                // Include both sides of pose changes even when a short stage falls between samples.
-                let poses = motion.stage == .run ? [0.0,1.0] : [0.0,0.25,0.5,0.75,1.0]
+                // Keep every timeline sample and all transition poses. Ready/release do not depend on stage progress.
+                let poses: [Double]
+                switch motion.stage {
+                case .ready, .release: poses = [0]
+                case .run: poses = [0, 1]
+                default: poses = [0, 0.25, 0.5, 0.75, 1]
+                }
                 for progress in poses {
                     motion.progress=progress
                     if motion.stage == .run {motion.gait=progress == 0 ? 0 : -.pi/2}

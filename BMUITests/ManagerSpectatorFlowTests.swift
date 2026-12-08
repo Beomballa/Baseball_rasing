@@ -2,7 +2,7 @@ import XCTest
 
 final class ManagerSpectatorFlowTests: XCTestCase {
     @MainActor private func launch(_ scenario: String, session: UUID, large: Bool = false,
-                                   profile: Bool = false, audio: Bool = false) -> XCUIApplication {
+                                   profile: Bool = false, audio: Bool = false, phaseProfile: Bool = false) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-app-entry-verification", "-entry-session", session.uuidString,
@@ -10,6 +10,7 @@ final class ManagerSpectatorFlowTests: XCTestCase {
             "-bm-music-enabled", audio ? "YES" : "NO", "-bm-sound-enabled", audio ? "YES" : "NO",
             "-bm-haptics-enabled", "NO", "-bm-umpire-voice-enabled", audio ? "YES" : "NO"]
         if profile { app.launchArguments += ["-manager-playback-profile"] }
+        if phaseProfile { app.launchArguments += ["-manager-hitch-phase-profile"] }
         if audio {
             app.launchArguments += ["-manager-audio-output-profile", "-bm-sound-volume", "0.35", "-bm-music-volume", "0"]
         }
@@ -626,7 +627,7 @@ final class ManagerSpectatorFlowTests: XCTestCase {
     }
 
     @MainActor func testNinthInningLastOutRemainsCompleteAfterRepeatedControlsReloadAndReopen() {
-        let session = UUID(), app = launch("inplay-ending", session: session)
+        let session = UUID(), app = launch("inplay-ending", session: session, phaseProfile: true)
         defer { app.terminate() }
         let manager = open(app)
         seekLatest(app)
@@ -638,6 +639,11 @@ final class ManagerSpectatorFlowTests: XCTestCase {
         tap(app.buttons["managerSpectatorPlayPause"], app)
         wait("마지막 아웃과 당일 5경기 결과 저장", seconds: 20) { self.official(app)["complete"] == "true" }
         let saved = official(app), atSave = spectator(app)
+        let rawPhases = atSave["lastPAStageProfile"] ?? ""
+        let phases = (try? JSONDecoder().decode([String: [Double]].self, from: Data(rawPhases.utf8))) ?? [:]
+        XCTAssertEqual(phases["command"]?.count, 1)
+        XCTAssertEqual(phases["dayGameCompletion"]?.count, 1)
+        XCTAssertEqual(phases["atomicWorldWrite"]?.count, 1)
         XCTAssertEqual(number("events", saved), number("events", before) + 1)
         XCTAssertEqual(number("half", saved), number("half", before) + 1)
         XCTAssertEqual(number("outs", saved), 0)
@@ -698,7 +704,7 @@ final class ManagerSpectatorFlowTests: XCTestCase {
         attach(["session": session.uuidString, "manager": manager, "before": before, "saved": saved,
             "atSave": atSave, "finished": finished, "repeated": repeated, "explicitReplay": replay,
             "reloaded": reloaded, "returned": returned, "reopened": reopened,
-            "officialAfterReopen": official(app), "finalScene": finalScene,
+            "officialAfterReopen": official(app), "finalScene": finalScene, "lastPAStageSeconds": phases,
             "returnedScene": returnedScene, "reopenedScene": reopenedScene], "spectator-terminal-out-no-implicit-rewind-or-duplicate-write")
     }
 

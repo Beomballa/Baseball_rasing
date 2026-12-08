@@ -106,7 +106,7 @@ struct ManagerSeasonPlay: Codable, Equatable {
         ManagerWorldGeneration.key("manager-match-v1/\(world.seed)/\(fixture.id.uuidString)")
     }
 
-    @MainActor func validate(in world: ManagerWorld) throws {
+    @MainActor func validate(in world: ManagerWorld, reusing completedGames: ManagerValidatedCompletedGames? = nil) throws {
         func require(_ value: Bool) throws { if !value { throw ManagerWorldError.invalidFile } }
         let adopted = try GameDate(adoptedAt), current = try GameDate(world.gameDate)
         try require(version == 1 && adopted >= GameDate(world.startDate) && adopted <= current)
@@ -119,7 +119,8 @@ struct ManagerSeasonPlay: Codable, Equatable {
         var expectedCursors: [String: UUID] = [:]
         for match in matches.sorted(by: { ($0.completedRevision ?? Int.max) < ($1.completedRevision ?? Int.max) }) {
             let game = match.game
-            try game.validate()
+            // World/date/roster/receipt/rotation checks below still run for every game.
+            if completedGames?.contains(game) != true { try game.validate() }
             try require(world.fixtures.contains(game.fixture) && game.fixture.date >= adoptedAt && game.fixture.date <= world.gameDate)
             try require(game.rules.maximumInnings == 9 && game.seed == Self.seed(world: world, fixture: game.fixture))
             let fatigueVersion = world.training.flatMap { match.startedRevision > $0.adoptedRevision ? 1 : nil }

@@ -53,6 +53,7 @@ import QuartzCore
     @State private var audioOutputProfile = ""
     @StateObject private var playbackProbe = ManagerPlaybackProbe()
     @State private var storageReadValidations = 0
+    @State private var lastPAStageProfile = ""
     #endif
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1467,7 +1468,15 @@ import QuartzCore
         pending = command; saving = true
         #if DEBUG
         let profileStarted = playbackProbe.beginCommand()
-        defer { playbackProbe.endCommand("plateAppearance", started: profileStarted) }
+        let tracePhases = ProcessInfo.processInfo.arguments.contains("-manager-hitch-phase-profile")
+        if tracePhases { ManagerSpectatorPhaseTrace.begin() }
+        defer {
+            playbackProbe.endCommand("plateAppearance", started: profileStarted)
+            if tracePhases {
+                let spans = ManagerSpectatorPhaseTrace.end()
+                if let data = try? JSONEncoder().encode(spans) { lastPAStageProfile = String(decoding: data, as: UTF8.self) }
+            }
+        }
         #endif
         defer { saving = false }
         do {
@@ -1524,6 +1533,7 @@ import QuartzCore
         ]
         #if DEBUG
         values["storageReadValidations"] = String(storageReadValidations)
+        if !lastPAStageProfile.isEmpty { values["lastPAStageProfile"] = lastPAStageProfile }
         #endif
         values["pendingHalfCommandID"] = pendingHalf?.id.uuidString ?? ""
         values["pitchSequenceOffset"] = String(pitchOffset)

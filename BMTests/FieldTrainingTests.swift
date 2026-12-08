@@ -1553,6 +1553,16 @@ import CryptoKit
                 XCTAssertFalse(samples.isEmpty)
                 XCTAssertEqual(samples.reduce(0){$0+$1.weight},1,accuracy:0.00001)
                 for sample in samples {
+                    let direction = left ? (8 - facing.rawValue) % 8 : facing.rawValue
+                    let sheet = try XCTUnwrap(manifest.kinds[kind]?[FieldRasterArt.directions[direction]])
+                    let authored = try XCTUnwrap(sheet.frames.first { $0.action == sample.frame.action })
+                    let widest = sheet.frames.filter { $0.referenceHeight == authored.referenceHeight }.map { $0.rect[2] }.max()
+                        ?? (authored.referenceHeight == nil ? sheet.referenceHeight : authored.rect[2])
+                    XCTAssertEqual(sample.unit, min(24 / (authored.referenceHeight ?? sheet.referenceHeight), 26 / widest))
+                    XCTAssertEqual(sample.frame.file, authored.file)
+                    XCTAssertEqual(sample.frame.rect, authored.rect)
+                    XCTAssertEqual(sample.mirrored, left != authored.sourceLeft)
+                    XCTAssertEqual(sample.rearFacing, direction == 0)
                     XCTAssertLessThanOrEqual(sample.frame.rect[2]*sample.unit/2+abs(m.bodyOffset.x),FieldActorArt.horizontalReach+0.01)
                     let image=try XCTUnwrap(FieldRasterArt.image(sample,kit:0x316841,skin:0xba7750,hair:0x382416,number:47,back:facing.back))
                     XCTAssertEqual(image.cgImage?.width,Int(sample.frame.rect[2]))

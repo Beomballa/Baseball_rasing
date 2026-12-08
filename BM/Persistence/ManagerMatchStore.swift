@@ -52,6 +52,8 @@ import Foundation
 
     private func advanceMatch(_ command: ManagerAdvanceMatchCommand, for career: ManagerCareer,
                               onePlateAppearance: Bool) throws -> ManagerWorld {
+        let commandStarted = ManagerSpectatorPhaseTrace.mark()
+        defer { ManagerSpectatorPhaseTrace.finish("command", since: commandStarted) }
         let current = try playWorld(for: career)
         let payload = onePlateAppearance ? ManagerPlayCommand.plateAppearance(command) : .advance(command)
         if try isPlayRetry(payload, in: current) { return current }
@@ -62,11 +64,15 @@ import Foundation
               play.matches[index].game.fixture.date == current.gameDate,
               command.expectedEventCount == play.matches[index].game.events.count else { throw ManagerPlayError.invalidTransition }
         var game = play.matches[index].game
-        if onePlateAppearance { try ManagerMatchEngine.advancePlateAppearance(&game, capturePresentation: true) }
-        else { try ManagerMatchEngine.advanceHalfInning(&game) }
+        try ManagerSpectatorPhaseTrace.measure("managedGameEngine") {
+            if onePlateAppearance { try ManagerMatchEngine.advancePlateAppearance(&game, capturePresentation: true) }
+            else { try ManagerMatchEngine.advanceHalfInning(&game) }
+        }
         let resultRevision = current.revision + 1
         play.matches[index].game = game
         if game.complete {
+            let completionStarted = ManagerSpectatorPhaseTrace.mark()
+            defer { ManagerSpectatorPhaseTrace.finish("dayGameCompletion", since: completionStarted) }
             let fixtures = current.fixtures.filter { $0.date == current.gameDate }
             guard fixtures.count == 5, Set(fixtures.flatMap { [$0.homeID, $0.awayID] }).count == 10,
                   fixtures.filter({ $0.includes(current.controlledClubID) }).count == 1 else { throw ManagerWorldError.invalidFile }

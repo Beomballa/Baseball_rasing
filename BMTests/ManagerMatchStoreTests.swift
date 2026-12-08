@@ -534,6 +534,18 @@ import XCTest
         let ready = try prepared(store, career: career)
         let done = try finish(store.startMatch(startCommand(ready), for: career), store: store, career: career)
         let url = store.url(for: career.id), original = try Data(contentsOf: url), beforeWrites = writes
+        var forged = done
+        forged.revision += 1
+        var forgedPlay = try XCTUnwrap(done.play)
+        forgedPlay.matches[0].game.rngState ^= 1
+        forged.play = forgedPlay
+        XCTAssertThrowsError(try store.commit(forged, for: career, expectedRevision: done.revision)) { error in
+            guard let error = error as? ManagerWorldError, case .conflict = error else {
+                return XCTFail("Expected a historical ledger conflict")
+            }
+        }
+        XCTAssertEqual(try Data(contentsOf: url), original)
+        XCTAssertEqual(writes, beforeWrites)
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: original) as? [String: Any])
         let runtime = try XCTUnwrap(object["play"] as? [String: Any])
         let matches = try XCTUnwrap(runtime["matches"] as? [[String: Any]])

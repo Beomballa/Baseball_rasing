@@ -52,9 +52,21 @@ import XCTest
             XCTAssertEqual(try measured("load") { try store.load(for: career) }, before)
         }
         XCTAssertEqual(try Data(contentsOf: store.url(for: career.id)), bytesBefore)
-        let command = ManagerAdvanceMatchCommand(id: UUID(), expectedRevision: before.revision,
+        let commandID = try XCTUnwrap(UUID(uuidString: "A30EC295-80FE-4FC6-BA0E-E93D74A5CF90"))
+        let command = ManagerAdvanceMatchCommand(id: commandID, expectedRevision: before.revision,
             expectedGameDate: before.gameDate, fixtureID: oldGame.fixture.id, expectedEventCount: oldGame.events.count)
-        let saved = try measured("presentedPA") { try store.advancePlateAppearance(command, for: career) }
+        ManagerSpectatorPhaseTrace.begin()
+        let saved: ManagerWorld
+        do {
+            saved = try measured("presentedPA") { try store.advancePlateAppearance(command, for: career) }
+        } catch {
+            _ = ManagerSpectatorPhaseTrace.end()
+            throw error
+        }
+        let phases = ManagerSpectatorPhaseTrace.end()
+        XCTAssertEqual(phases["command"]?.count, 1)
+        XCTAssertEqual(phases["worldValidation"]?.count, 1)
+        XCTAssertEqual(phases["atomicWorldWrite"]?.count, 1)
         let game = try XCTUnwrap(saved.play?.activeMatch?.game), event = try XCTUnwrap(game.events.last)
         XCTAssertEqual(game.events.count, oldGame.events.count + 1); XCTAssertNotNil(event.presentation)
         var expected = oldGame; try ManagerMatchEngine.advancePlateAppearance(&expected)
@@ -81,7 +93,7 @@ import XCTest
             "beforeRevision": before.revision, "afterRevision": saved.revision, "gameDate": saved.gameDate,
             "beforeWorldSHA256": sha(bytesBefore), "savedWorldSHA256": sha(bytesAfter),
             "typedCompactEqual": compact == expected, "historyEqual": saved.play?.matches.filter { $0.completedRevision != nil } == before.play?.matches.filter { $0.completedRevision != nil },
-            "timingsSeconds": timings]
+            "timingsSeconds": timings, "stageSeconds": phases, "commandID": commandID.uuidString]
         attach(try JSONSerialization.data(withJSONObject: report, options: [.sortedKeys]), "manager-spectator-late-season-metrics")
         attach(try encoded(event), "manager-spectator-late-season-actual-event")
     }
