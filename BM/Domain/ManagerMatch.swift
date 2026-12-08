@@ -163,8 +163,8 @@ struct ManagerMatchScene: Codable, Equatable {
             }
         }
         try play.validate()
-        if let alignment = event.tactics?.defense {
-            guard play.fielders.map({ $0.first?.point }) == alignment.positions.map(Optional.some) else {
+        if let tactics = event.tactics, tactics.defense != nil || tactics.fielderOrder != nil || tactics.fieldingPlacements != nil {
+            guard play.fielders.map({ $0.first?.point }) == tactics.fieldingPositions.map(Optional.some) else {
                 throw ManagerMatchError.invalidRecord
             }
         }
@@ -298,6 +298,7 @@ struct ManagerMatchGame: Codable, Equatable {
             guard let tactics, tactics.version == 1,
                   tactics.managedTeamID == pitching?.managedTeamID,
                   tactics.openingPlan == nil || (rules.version == 5 && tactics.managedTeamID != nil),
+                  tactics.openingPlan?.hasValidFieldingPlacements ?? true,
                   tactics.openingSetupID == nil || tactics.openingPlan != nil else { throw ManagerMatchError.invalidRecord }
         } else if tactics != nil { throw ManagerMatchError.invalidRecord }
         if rules.battingChangeVersion == 1 {
@@ -314,13 +315,25 @@ struct ManagerMatchGame: Codable, Equatable {
         let instructions = tactics?.changes ?? []
         let substitutions = battingChanges?.changes ?? []
         var changeIndex = 0, instructionIndex = 0, substitutionIndex = 0
-        for event in events {
-            while substitutions.indices.contains(substitutionIndex), substitutions[substitutionIndex].eventCount == replay.events.count {
+        func applySubstitutions(upTo count: Int = .max) throws {
+            while substitutionIndex < count, substitutions.indices.contains(substitutionIndex),
+                  substitutions[substitutionIndex].eventCount == replay.events.count {
                 try replay.recordBattingChange(substitutions[substitutionIndex]); substitutionIndex += 1
             }
+        }
+        func applyTacticsAndSubstitutions(legacySubstitutionsFirst: Bool) throws {
+            let hasSequencedInstructions = instructions[instructionIndex...]
+                .prefix { $0.eventCount == replay.events.count }.contains { $0.battingChangesCount != nil }
+            if legacySubstitutionsFirst && !hasSequencedInstructions { try applySubstitutions() }
             while instructions.indices.contains(instructionIndex), instructions[instructionIndex].eventCount == replay.events.count {
-                try replay.recordTacticsChange(instructions[instructionIndex]); instructionIndex += 1
+                let instruction = instructions[instructionIndex]
+                if let count = instruction.battingChangesCount { try applySubstitutions(upTo: count) }
+                try replay.recordTacticsChange(instruction); instructionIndex += 1
             }
+            try applySubstitutions()
+        }
+        for event in events {
+            try applyTacticsAndSubstitutions(legacySubstitutionsFirst: true)
             while changes.indices.contains(changeIndex), changes[changeIndex].eventCount == replay.events.count {
                 try replay.recordPitcherChange(changes[changeIndex]); changeIndex += 1
             }
@@ -331,12 +344,7 @@ struct ManagerMatchGame: Codable, Equatable {
         while changes.indices.contains(changeIndex), changes[changeIndex].eventCount == replay.events.count {
             try replay.recordPitcherChange(changes[changeIndex]); changeIndex += 1
         }
-        while instructions.indices.contains(instructionIndex), instructions[instructionIndex].eventCount == replay.events.count {
-            try replay.recordTacticsChange(instructions[instructionIndex]); instructionIndex += 1
-        }
-        while substitutions.indices.contains(substitutionIndex), substitutions[substitutionIndex].eventCount == replay.events.count {
-            try replay.recordBattingChange(substitutions[substitutionIndex]); substitutionIndex += 1
-        }
+        try applyTacticsAndSubstitutions(legacySubstitutionsFirst: false)
         guard changeIndex == changes.count, instructionIndex == instructions.count,
               substitutionIndex == substitutions.count else { throw ManagerMatchError.invalidRecord }
         guard self == replay else { throw ManagerMatchError.invalidRecord }

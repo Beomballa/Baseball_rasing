@@ -30,6 +30,126 @@ import XCTest
             managedTeamID: managed ? (manageHome ? fixture.homeID : fixture.awayID) : nil, openingTactics: opening)
     }
 
+    func testIndividualBatterOrderDoesNotTransferToAPinchHitter() throws {
+        var sample = try game(opening: .balanced)
+        let batter = try XCTUnwrap(sample.nextBatterID)
+        let replacement = try XCTUnwrap(sample.availablePinchHitters(teamID: sample.away.teamID).first)
+        let original = sample
+        try ManagerMatchEngine.applyTacticsChange(&sample, commandID: UUID(), batting: .balanced, pitching: .balanced,
+            attack: .aggressive, batterID: batter, battingChangesCount: 0)
+        XCTAssertEqual(sample.queuedAttack, .aggressive)
+        XCTAssertEqual(sample.rngState, original.rngState)
+        var facing = sample
+        try ManagerMatchEngine.advancePlateAppearance(&facing)
+        XCTAssertEqual(facing.events.last?.tactics?.batterID, batter)
+        XCTAssertEqual(facing.events.last?.tactics?.attack, .aggressive)
+        XCTAssertNil(facing.queuedAttack)
+        try ManagerMatchEngine.applyBatterChange(&sample, commandID: UUID(), incomingID: replacement.id)
+        XCTAssertNil(sample.queuedAttack)
+        try sample.validate()
+        XCTAssertThrowsError(try ManagerMatchEngine.applyTacticsChange(&sample, commandID: UUID(), batting: .balanced, pitching: .balanced,
+            attack: .aggressive, batterID: batter, battingChangesCount: 1))
+        try ManagerMatchEngine.advancePlateAppearance(&sample)
+        XCTAssertEqual(sample.events.last?.batterID, replacement.id)
+        XCTAssertNil(sample.events.last?.tactics?.attack)
+        XCTAssertNil(sample.events.last?.tactics?.batterID)
+        try sample.validate()
+    }
+
+    func testIndividualFielderOrderChangesOnlyThatPlayersPositionAndExpiresAfterActualPA() throws {
+        var observed = false
+        for seed in 1...18 {
+            var normal = try game(opening: .balanced, manageHome: true, seed: UInt64(seed))
+            var directed = normal
+            let playerID = try XCTUnwrap(directed.defendingTeam.lineup.defense[FieldPosition.third.rawValue])
+            let order = ManagerFielderPositionOrder(playerID: playerID, position: .third, alignment: .buntGuard)
+            let index = try XCTUnwrap(order.index)
+            let wrong = ManagerFielderPositionOrder(playerID: UUID(), position: .third, alignment: .buntGuard)
+            XCTAssertFalse(directed.mayQueue(wrong))
+            try ManagerMatchEngine.applyTacticsChange(&directed, commandID: UUID(), batting: .balanced, pitching: .balanced,
+                fielderOrder: order, battingChangesCount: 0)
+            XCTAssertEqual(directed.events, normal.events)
+            XCTAssertEqual(directed.rngState, normal.rngState)
+            try ManagerMatchEngine.advancePlateAppearance(&normal, capturePresentation: true)
+            try ManagerMatchEngine.advancePlateAppearance(&directed, capturePresentation: true)
+            let event = try XCTUnwrap(directed.events.last)
+            XCTAssertEqual(event.tactics?.fielderOrder, order)
+            XCTAssertNil(directed.queuedFielderOrder)
+            let reopened = try JSONDecoder().decode(ManagerMatchGame.self, from: JSONEncoder().encode(directed))
+            XCTAssertEqual(reopened, directed); try reopened.validate()
+            if let before = normal.events.last?.presentation?.play, let after = event.presentation?.play {
+                var expected = before.fielders.map { $0.first?.point }
+                expected[index] = ManagerDefensiveAlignment.buntGuard.positions[index]
+                XCTAssertEqual(before.battedBall, after.battedBall)
+                XCTAssertEqual(after.fielders.map { $0.first?.point }, expected)
+                observed = true; break
+            }
+        }
+        XCTAssertTrue(observed)
+    }
+
+    func testFieldTerritoriesClampCornersAndOutfieldAndKeepMiddleDepth() throws {
+        XCTAssertNil(ManagerFielderTerritory.forPosition(.catcher))
+        let middle = try XCTUnwrap(ManagerFielderTerritory.forPosition(.shortstop))
+        XCTAssertEqual(middle.clamped(FieldPoint(x: 999, y: 999), from: FieldPoint(x: -10, y: 35)), FieldPoint(x: -2, y: 35))
+        XCTAssertEqual(middle.clamped(FieldPoint(x: -999, y: 999), from: FieldPoint(x: -10, y: 27)), FieldPoint(x: -17, y: 27))
+        XCTAssertFalse(middle.contains(FieldPoint(x: -5, y: 32)))
+        let corner = try XCTUnwrap(ManagerFielderTerritory.forPosition(.first))
+        XCTAssertEqual(corner.clamped(FieldPoint(x: 60, y: 12), from: FieldPoint(x: 20, y: 22)), FieldPoint(x: 14, y: 14))
+        XCTAssertFalse(corner.contains(FieldPoint(x: 22, y: 20)))
+        let center = try XCTUnwrap(ManagerFielderTerritory.forPosition(.center))
+        XCTAssertEqual(center.clamped(FieldPoint(x: -99, y: 120), from: FieldPoint(x: 0, y: 73)), FieldPoint(x: -16, y: 90))
+        XCTAssertFalse(center.contains(FieldPoint(x: -32, y: 62)))
+        XCTAssertFalse(center.contains(FieldPoint(x: 2.4, y: 60)))
+        XCTAssertNil(center.clamped(FieldPoint(x: .nan, y: 62), from: FieldPoint(x: 0, y: 73)))
+        let duplicate = ManagerFielderPlacement(position: .center, point: FieldPoint(x: 1, y: 75))
+        var plan = ManagerTacticsPlan.balanced
+        plan.fieldingPlacements = [duplicate, duplicate]
+        XCTAssertFalse(plan.hasValidFieldingPlacements)
+    }
+
+    func testCustomFieldingUsesTeamSnapshotThenOnePAOverrideAndReopens() throws {
+        let teamPoint = FieldPoint(x: -13, y: 35), personal = FieldPoint(x: -6, y: 35), center = FieldPoint(x: 4, y: 83)
+        var opening = ManagerTacticsPlan.balanced
+        opening.setFieldingPoint(teamPoint, for: .shortstop); opening.setFieldingPoint(center, for: .center)
+        var sawField = false
+        for seed in 1...18 {
+            var current = try game(opening: opening, manageHome: true, seed: UInt64(seed))
+            let before = current
+            let playerID = try XCTUnwrap(current.defendingTeam.lineup.defense[FieldPosition.shortstop.rawValue])
+            let order = ManagerFielderPositionOrder(playerID: playerID, position: .shortstop, alignment: .standard, location: personal)
+            XCTAssertFalse(order.clearsOrder)
+            XCTAssertFalse(current.mayQueue(ManagerFielderPositionOrder(playerID: playerID, position: .shortstop,
+                alignment: .standard, location: FieldPoint(x: -6, y: 27))))
+            XCTAssertFalse(current.mayQueue(ManagerFielderPositionOrder(playerID: UUID(), position: .shortstop,
+                alignment: .standard, location: personal)))
+            let index = try XCTUnwrap(order.index)
+            let cf = try XCTUnwrap(DetailedFieldRules.names.firstIndex(of: "CF"))
+            XCTAssertEqual(current.activeTactics?.fieldingPositions[index], teamPoint)
+            try ManagerMatchEngine.applyTacticsChange(&current, commandID: UUID(), batting: .balanced, pitching: .balanced,
+                fielderOrder: order, battingChangesCount: 0)
+            XCTAssertEqual(current.events, before.events); XCTAssertEqual(current.rngState, before.rngState)
+            XCTAssertEqual(current.activeTactics?.fieldingPositions[index], personal)
+            XCTAssertEqual(current.activeTactics?.fieldingPositions[cf], center)
+            try ManagerMatchEngine.advancePlateAppearance(&current, capturePresentation: true)
+            let event = try XCTUnwrap(current.events.last)
+            XCTAssertEqual(event.tactics?.fielderOrder, order)
+            XCTAssertEqual(event.tactics?.fieldingPlacements, opening.fieldingPlacements)
+            XCTAssertNil(current.queuedFielderOrder)
+            if current.defendingTeam.teamID == current.home.teamID {
+                XCTAssertEqual(current.activeTactics?.fieldingPositions[index], teamPoint)
+            }
+            let reloaded = try JSONDecoder().decode(ManagerMatchGame.self, from: JSONEncoder().encode(current))
+            XCTAssertEqual(reloaded, current); try reloaded.validate()
+            if let replay = event.presentation?.play {
+                XCTAssertEqual(replay.fielders[index].first?.point, personal)
+                XCTAssertEqual(replay.fielders[cf].first?.point, center)
+                sawField = true; break
+            }
+        }
+        XCTAssertTrue(sawField)
+    }
+
     func testNewPolicyRequiresItsStateAndLegacyNilRemainsDecodable() throws {
         let legacy = try game(tactics: false)
         let decoded = try JSONDecoder().decode(ManagerMatchGame.self, from: JSONEncoder().encode(legacy))

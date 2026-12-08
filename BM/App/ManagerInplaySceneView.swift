@@ -64,7 +64,14 @@ import SwiftUI
         if let event { return event.tactics?.defense ?? .standard }
         return game.currentTactics(for: defending.teamID).alignment
     }
-    private var fielderPositions: [FieldPoint] { defensiveAlignment.positions }
+    private var shownFielderOrder: ManagerFielderPositionOrder? {
+        if let event { return event.tactics?.fielderOrder }
+        return game.queuedFielderOrder
+    }
+    private var fielderPositions: [FieldPoint] {
+        if let event { return event.tactics?.fieldingPositions ?? defensiveAlignment.positions }
+        return game.activeTactics?.fieldingPositions ?? defensiveAlignment.positions
+    }
     private var ownFielding: Bool { (half.isMultiple(of: 2) ? game.home.teamID : game.away.teamID) == managedTeamID }
     private var stadium: StadiumIdentity { StadiumIdentity(homeTeamID: game.home.teamID) }
     private var fieldLayout: InplayFieldLayout { InplayStadiumArt.layout(for: stadium, requested: .portrait) }
@@ -243,7 +250,8 @@ import SwiftUI
         let fielders = DetailedFieldRules.names.map { position in
             (position == "P" ? (event?.pitcherID ?? game.currentPitcherID(for: defending)) : defending.lineup.defense[position])?.uuidString ?? ""
         }.joined(separator: ",")
-        return "\(game.fixture.id):\(event?.number ?? -1):\(managedTeamID):\(batterKey):\(fielders):\(defensiveAlignment.rawValue)"
+        let individual = shownFielderOrder.map { ":\($0.playerID):\($0.position.rawValue):\($0.alignment.rawValue)" } ?? ""
+        return "\(game.fixture.id):\(event?.number ?? -1):\(managedTeamID):\(batterKey):\(fielders):\(defensiveAlignment.rawValue)" + individual
     }
 
     private func preparationMotion(_ index: Int) -> FieldSpriteMotion {

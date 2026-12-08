@@ -78,6 +78,7 @@ final class ManagerSpectatorFlowTests: XCTestCase {
             if visible() { return }
             let area = scroll.frame.intersection(app.frame).insetBy(dx: 5, dy: 5), before = target.frame
             let batterDisplay = target.identifier == "managerBatterSpriteBounds" || target.identifier.hasPrefix("managerBatterChangeOption-")
+                || target.identifier == "managerFieldDragMarker"
             let maximum: CGFloat = batterDisplay ? 90 : 220
             let distance = max(-maximum, min(maximum, area.midY - before.midY))
             let start = app.coordinate(withNormalizedOffset: .zero)
@@ -1086,16 +1087,16 @@ final class ManagerSpectatorFlowTests: XCTestCase {
         XCTAssertEqual(before["tacticsPolicy"], "1"); XCTAssertEqual(before["nextBattingTactic"], "balanced")
         bounds(app.buttons["managerTacticsOpen"], app)
         _ = openTactics(app)
-        tap(app.buttons["managerTacticsBatting-contact"], app)
-        tap(app.buttons["managerTacticsPitching-attack"], app)
+        tapLiveTacticsOption("managerTacticsBatting-contact", app)
+        tapLiveTacticsOption("managerTacticsPitching-attack", app)
         tap(app.buttons["managerTacticsCancel"], app, content: false)
         wait("전술 취소로 관전 복귀") { !self.element("managerTacticsAlert", app).exists }
         XCTAssertEqual(official(app), before)
         XCTAssertEqual(spectator(app)["elapsed"], viewer["elapsed"])
         let reset = openTactics(app)
         XCTAssertEqual(reset["draftBatting"], "balanced"); XCTAssertEqual(reset["draftPitching"], "balanced")
-        tap(app.buttons["managerTacticsBatting-contact"], app)
-        tap(app.buttons["managerTacticsPitching-attack"], app)
+        tapLiveTacticsOption("managerTacticsBatting-contact", app)
+        tapLiveTacticsOption("managerTacticsPitching-attack", app)
         shot(app, "manager-tactics-selected-inplay-plan")
         tap(app.buttons["managerTacticsConfirm"], app, content: false)
         wait("전술 저장 후 관전 복귀") { !self.element("managerTacticsAlert", app).exists }
@@ -1130,10 +1131,52 @@ final class ManagerSpectatorFlowTests: XCTestCase {
     }
 
     @MainActor private func tapLiveTacticsOption(_ id: String, _ app: XCUIApplication) {
-        let target = app.buttons[id], scroll = app.scrollViews["managerTacticsScroll"]
+        let target = app.buttons[id]
+        if !id.hasPrefix("managerLiveAttack-"), !target.exists {
+            tap(app.buttons["managerLiveTeamTacticsToggle"], app)
+        }
+        let scroll = app.scrollViews["managerTacticsScroll"]
         XCTAssertTrue(scroll.waitForExistence(timeout: 10))
         for _ in 0..<8 where !target.exists { scroll.swipeUp(velocity: .slow) }
         tap(target, app)
+    }
+
+    @MainActor func testLiveManualFielderDragSavesOnlyNextPlateAppearance() {
+        let app = launch("tactics", session: UUID()); defer { app.terminate() }
+        _ = open(app); seekLatest(app)
+        let before = official(app)
+        _ = openTactics(app)
+        tap(app.buttons["managerIndividualFielderPicker"], app, content: false)
+        tap(app.buttons["managerIndividualFielder-SS"], app, content: false)
+        let marker = element("managerFieldDragMarker", app)
+        reveal(marker, app)
+        XCTAssertEqual(marker.value as? String, "좌우 -10, 깊이 35")
+        let origin = marker.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        origin.press(forDuration: 0.12, thenDragTo: origin.withOffset(CGVector(dx: 62, dy: 44)),
+                     withVelocity: .slow, thenHoldForDuration: 0.15)
+        XCTAssertEqual(marker.value as? String, "좌우 -2, 깊이 35")
+        XCTAssertTrue(element("managerIndividualFielderOrder", app).label.contains("직접 배치"))
+        XCTAssertEqual(official(app), before)
+        shot(app, "manager-live-manual-fielding-clamped")
+        tap(app.buttons["managerTacticsConfirm"], app, content: false)
+        let saved = official(app)
+        assertTacticsKeepPA(before, saved)
+        XCTAssertEqual(number("receiptCount", saved), number("receiptCount", before) + 1)
+        _ = openTactics(app)
+        XCTAssertTrue(element("managerPersonalOrderSaved", app).label.contains("직접 배치"))
+        XCTAssertEqual(element("managerFieldDragMarker", app).value as? String, "좌우 -2, 깊이 35")
+        tap(app.buttons["managerTacticsCancel"], app, content: false)
+        tap(app.buttons["managerSpectatorPlayPause"], app, content: false)
+        wait("직접 위치 지시가 적용된 다음 타석 저장", seconds: 30) {
+            self.number("events", self.official(app)) > self.number("events", saved)
+        }
+        if spectator(app)["playing"] == "true" { tap(app.buttons["managerSpectatorPlayPause"], app, content: false) }
+        let applied = official(app)
+        XCTAssertEqual(number("events", applied), number("events", saved) + 1)
+        _ = openTactics(app)
+        XCTAssertFalse(element("managerPersonalOrderSaved", app).exists)
+        tap(app.buttons["managerTacticsCancel"], app, content: false)
+        XCTAssertEqual(official(app), applied)
     }
 
     @MainActor func testLiveDefenseAndStrongAttackAffectSeparateActualPlateAppearances() {
@@ -1141,6 +1184,16 @@ final class ManagerSpectatorFlowTests: XCTestCase {
         let manager = open(app), initial = official(app)
         seekLatest(app)
         _ = openTactics(app)
+        let picker = app.buttons["managerIndividualFielderPicker"]
+        XCTAssertTrue(picker.isHittable)
+        XCTAssertFalse(app.buttons["managerLiveDefense-deep"].exists)
+        tap(picker, app, content: false)
+        tap(app.buttons["managerIndividualFielder-SS"], app, content: false)
+        let left = app.buttons["managerIndividualAlignment-left"]
+        tap(left, app)
+        XCTAssertTrue(element("managerIndividualFielderOrder", app).exists)
+        XCTAssertTrue(app.staticTexts["유격수 · 좌측 시프트 적용 / 나머지 선수 · 기본 수비"].exists)
+        shot(app, "manager-next-pa-fielder-order")
         tapLiveTacticsOption("managerLiveDefense-deep", app)
         shot(app, "manager-live-deep-field-alignment")
         tap(app.buttons["managerTacticsConfirm"], app, content: false)
@@ -1148,11 +1201,20 @@ final class ManagerSpectatorFlowTests: XCTestCase {
         assertTacticsKeepPA(initial, defensive)
         XCTAssertEqual(defensive["nextDefensiveAlignment"], "deep")
         XCTAssertEqual(number("receiptCount", defensive), number("receiptCount", initial) + 1)
+        _ = openTactics(app)
+        XCTAssertTrue(element("managerPersonalOrderSaved", app).label.contains("유격수"))
+        tap(app.buttons["managerTacticsCancel"], app, content: false)
+        XCTAssertEqual(official(app), defensive)
         tap(app.buttons["managerSpectatorNextHalf"], app, content: false)
         wait("수비 반이닝 저장 및 공격 시작") { self.number("half", self.official(app)) == self.number("half", defensive) + 1 }
         let offense = official(app)
         XCTAssertEqual(offense["lastActualDefense"], "deep")
         _ = openTactics(app)
+        XCTAssertTrue(element("managerIndividualBatter", app).exists)
+        XCTAssertFalse(app.buttons["managerTacticsBatting-contact"].exists)
+        let bunt = app.buttons["managerLiveAttack-bunt"], fly = app.buttons["managerLiveAttack-sacrificeFly"]
+        XCTAssertFalse(bunt.isEnabled); XCTAssertTrue(bunt.label.contains("주자 필요"))
+        XCTAssertFalse(fly.isEnabled); XCTAssertTrue(fly.label.contains("3루 주자 필요"))
         tapLiveTacticsOption("managerLiveAttack-aggressive", app)
         shot(app, "manager-live-next-pa-strong-attack")
         tap(app.buttons["managerTacticsConfirm"], app, content: false)
@@ -1176,8 +1238,8 @@ final class ManagerSpectatorFlowTests: XCTestCase {
         let session = UUID(), app = launch("tactics-failure", session: session); defer { app.terminate() }
         _ = open(app); let before = official(app)
         _ = openTactics(app)
-        tap(app.buttons["managerTacticsBatting-power"], app)
-        tap(app.buttons["managerTacticsPitching-lure"], app)
+        tapLiveTacticsOption("managerTacticsBatting-power", app)
+        tapLiveTacticsOption("managerTacticsPitching-lure", app)
         tap(app.buttons["managerTacticsConfirm"], app, content: false)
         XCTAssertTrue(element("managerTacticsFailure", app).waitForExistence(timeout: 10))
         let failed = read("managerTacticsState", app), id = failed["pendingCommandID"] ?? ""
@@ -1206,8 +1268,8 @@ final class ManagerSpectatorFlowTests: XCTestCase {
         _ = open(app); let before = official(app)
         bounds(app.buttons["managerTacticsOpen"], app)
         _ = openTactics(app)
-        tap(app.buttons["managerTacticsBatting-power"], app)
-        tap(app.buttons["managerTacticsPitching-lure"], app)
+        tapLiveTacticsOption("managerTacticsBatting-power", app)
+        tapLiveTacticsOption("managerTacticsPitching-lure", app)
         for id in ["managerTacticsConfirm", "managerTacticsCancel"] { bounds(app.buttons[id], app) }
         XCTAssertEqual(read("managerTacticsState", app)["draftBatting"], "power")
         XCTAssertEqual(read("managerTacticsState", app)["draftPitching"], "lure")
@@ -1260,6 +1322,7 @@ final class ManagerSpectatorFlowTests: XCTestCase {
         XCTAssertEqual(before["battingChangePolicy"], "1")
         let unopened = openBatterChange(app, finishCurrent: false)
         XCTAssertEqual(unopened["nextBatterID"], "", "현재 장면이 끝나기 전 다음 타자 이름을 노출하지 않습니다.")
+        XCTAssertEqual(unopened["recommended"], "")
         XCTAssertTrue(app.buttons["managerBatterChangeFinishScene"].exists)
         XCTAssertFalse(element("managerBatterChangeOutgoing", app).exists)
         shot(app, "manager-pinch-hitter-before-current-play-finished")
@@ -1271,6 +1334,11 @@ final class ManagerSpectatorFlowTests: XCTestCase {
         let candidate = firstBatterOption(app), optionID = candidate.identifier
         let incoming = String(optionID.dropFirst("managerBatterChangeOption-".count))
         XCTAssertNotNil(UUID(uuidString: incoming)); XCTAssertNotEqual(incoming, outgoing)
+        XCTAssertEqual(state["recommended"], incoming)
+        XCTAssertTrue(candidate.label.contains("추천"))
+        XCTAssertFalse(candidate.isSelected)
+        XCTAssertFalse(app.buttons["managerBatterChangeConfirm"].isEnabled)
+        shot(app, "manager-pinch-hitter-recommended-not-selected")
         tap(candidate, app)
         tap(app.buttons["managerBatterChangeCancel"], app, content: false)
         wait("대타 취소 후 인플레이 복귀") { !app.scrollViews["managerBatterChangeScroll"].exists }

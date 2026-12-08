@@ -65,11 +65,14 @@ struct ManagerMatchProjection: Equatable {
 
     static func applyTacticsChange(_ game: inout ManagerMatchGame, commandID: UUID,
                                    batting: ManagerBattingTactic, pitching: ManagerPitchingTactic,
-                                   defense: ManagerDefensiveAlignment? = nil, attack: ManagerAttackOrder? = nil) throws {
+                                   defense: ManagerDefensiveAlignment? = nil, attack: ManagerAttackOrder? = nil,
+                                   batterID: UUID? = nil, fielderOrder: ManagerFielderPositionOrder? = nil,
+                                   battingChangesCount: Int? = nil) throws {
         try game.validate()
         var next = game
         try next.recordTacticsChange(ManagerTacticsChange(eventCount: game.events.count,
-            commandID: commandID, batting: batting, pitching: pitching, defense: defense, attack: attack))
+            commandID: commandID, batting: batting, pitching: pitching, defense: defense, attack: attack,
+            batterID: batterID, fielderOrder: fielderOrder, battingChangesCount: battingChangesCount))
         try next.validate()
         game = next
     }
@@ -227,7 +230,7 @@ struct ManagerMatchProjection: Equatable {
         let ball = MatchBattedBall.make(quality: quality, contact: batter.abilities.contact,
             power: batter.abilities.power, bunt: attack == .bunt, offsetY: attack == .sacrificeFly ? 0.32 : 0,
             speedDraw: speed, angleDraw: angle, directionDraw: direction)
-        let positions = (game.activeTactics?.defense ?? .standard).positions
+        let positions = game.activeTactics?.fieldingPositions ?? DetailedFieldRules.positions
         let defenders = try game.defendingTeam.fielders(pitcherID: pitcher.id), hitter = try runner(batter.id)
         var play = ball.kind.airborne
             ? DetailedFieldRules.resolveFly(half: game.half, order: game.nextOrder, landing: ball.landing, flight: ball.flight,

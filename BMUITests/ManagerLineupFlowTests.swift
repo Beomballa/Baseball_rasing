@@ -439,6 +439,74 @@ final class ManagerLineupFlowTests: XCTestCase {
         XCTAssertTrue(text.contains("\"queuedAttack\":\"\""))
     }
 
+    @MainActor func testManualCenterFieldVerticalDragMovesMarkerNotScrollView() {
+        let app = launch("match-ready", session: UUID()); defer { app.terminate() }
+        _ = openWorld(app)
+        tap(app.buttons["managerTeamTacticsOpen"], in: app, content: true)
+        tapSetupOption("managerSetupFieldPositionPicker", in: app)
+        tap(app.buttons["managerSetupFieldPosition-CF"], in: app)
+        let marker = setupElement(app, "managerFieldDragMarker")
+        reveal(marker, in: app)
+        XCTAssertEqual(qaValue(marker), "좌우 0, 깊이 73")
+        let diagram = setupElement(app, "managerAlignmentDiagram"), before = diagram.frame
+        let origin = marker.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        origin.press(forDuration: 0.12, thenDragTo: origin.withOffset(CGVector(dx: 0, dy: -53)),
+                     withVelocity: .slow, thenHoldForDuration: 0.15)
+        XCTAssertEqual(qaValue(marker), "좌우 0, 깊이 90")
+        XCTAssertEqual(diagram.frame.minY, before.minY, accuracy: 3)
+        shot(app, "manager-center-field-vertical-drag-depth-limit")
+    }
+
+    @MainActor func testManualFieldingDragStaysInPositionAndPersistsInPreset() {
+        let app = launch("match-ready", session: UUID()); defer { app.terminate() }
+        _ = openWorld(app)
+        tap(app.buttons["managerTeamTacticsOpen"], in: app, content: true)
+        tapSetupOption("managerTacticsPreset-2", in: app)
+        tapSetupOption("managerSetupFieldPositionPicker", in: app)
+        tap(app.buttons["managerSetupFieldPosition-SS"], in: app)
+        let marker = setupElement(app, "managerFieldDragMarker")
+        reveal(marker, in: app)
+        XCTAssertEqual(qaValue(marker), "좌우 -10, 깊이 35")
+        let origin = marker.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        origin.press(forDuration: 0.12, thenDragTo: origin.withOffset(CGVector(dx: 62, dy: 44)),
+                     withVelocity: .slow, thenHoldForDuration: 0.15)
+        XCTAssertEqual(qaValue(marker), "좌우 -2, 깊이 35")
+        XCTAssertFalse(app.buttons["managerFieldNudge-right"].isEnabled)
+        XCTAssertFalse(app.buttons["managerFieldNudge-in"].exists)
+        shot(app, "manager-preset-manual-fielding-clamped")
+        tap(app.buttons["managerTacticsSetupSave"], in: app)
+        XCTAssertTrue(setupElement(app, "managerSetupNotice").waitForExistence(timeout: 10))
+        tap(app.buttons["managerTacticsSetupClose"], in: app)
+        tap(app.buttons["managerTeamTacticsOpen"], in: app, content: true)
+        tapSetupOption("managerTacticsPreset-2", in: app)
+        tapSetupOption("managerSetupFieldPositionPicker", in: app)
+        tap(app.buttons["managerSetupFieldPosition-SS"], in: app)
+        XCTAssertEqual(qaValue(setupElement(app, "managerFieldDragMarker")), "좌우 -2, 깊이 35")
+    }
+
+    @MainActor func testSavedPresetBecomesTheDefaultOnlyAfterDesignationAndStartsWithIt() {
+        let app = launch("match-ready", session: UUID()); defer { app.terminate() }
+        _ = openWorld(app)
+        tap(app.buttons["managerTeamTacticsOpen"], in: app, content: true)
+        tapSetupOption("managerTacticsPreset-2", in: app)
+        tapSetupOption("managerSetupDefense-deep", in: app)
+        tap(app.buttons["managerTacticsSetupSave"], in: app)
+        let summary = setupElement(app, "managerSetupTeamSummary")
+        XCTAssertFalse(summary.label.contains("프리셋 2"))
+        tapSetupOption("managerTacticsPresetSetDefault", in: app)
+        XCTAssertTrue(summary.label.contains("프리셋 2"))
+        shot(app, "manager-team-preset-2-selected")
+        tap(app.buttons["managerTacticsSetupClose"], in: app)
+        assertSavedTeamDefense("외야 후퇴", in: app)
+        openPreparation(app)
+        XCTAssertEqual(app.staticTexts["managerPreparationTacticsScope"].label, "전술 · 팀 기본 프리셋 2")
+        tap(app.buttons["managerWorldReturn"], in: app)
+        tap(app.buttons["managerMatchStart"], in: app, content: true)
+        let game = setupElement(app, "managerGameIdentity")
+        XCTAssertTrue(game.waitForExistence(timeout: 15))
+        XCTAssertTrue((game.value as? String ?? "").contains("\"nextDefensiveAlignment\":\"deep\""))
+    }
+
     @MainActor func testLargestLockerKeepsDockAndTacticsSetupControlsReachable() {
         let app = launch("match-ready", session: UUID(), large: true); defer { app.terminate() }
         _ = openWorld(app)

@@ -134,7 +134,8 @@ import SwiftUI
                         if let fixture = world.nextFixture {
                             VStack(alignment: .leading, spacing: 6) {
                                 let selected = world.preparation?.fixtureTactics(fixture.id)?.plan
-                                Text(selected == nil ? "전술 · 팀 기본 사용" : "전술 · 이번 경기만")
+                                let teamLabel = world.preparation?.defaultPreset().map { "전술 · 팀 기본 \($0.label)" } ?? "전술 · 팀 기본 사용"
+                                Text(selected == nil ? teamLabel : "전술 · 이번 경기만")
                                     .managementFont(.label).foregroundStyle(gold)
                                     .accessibilityIdentifier("managerPreparationTacticsScope")
                                 let plan = selected ?? world.preparation?.teamTacticsPlan ?? .balanced
@@ -559,7 +560,7 @@ import SwiftUI
 /// Shared selectors keep the locker-room editor and the on-field instruction consistent.
 struct ManagerTacticsChoices<Value: Hashable>: View {
     let values: [Value]
-    let selection: Value
+    let selection: Value?
     let label: (Value) -> String
     let enabled: (Value) -> Bool
     let identifier: (Value) -> String
@@ -599,45 +600,132 @@ struct ManagerTacticsChoices<Value: Hashable>: View {
 
 struct ManagerAlignmentDiagram: View {
     let alignment: ManagerDefensiveAlignment
+    var individual: ManagerFielderPositionOrder? = nil
+    var placements: [ManagerFielderPlacement]? = nil
+    var selection: FieldPosition? = nil
+    var onMove: ((FieldPoint) -> Void)? = nil
+    @State private var dragStart: FieldPoint?
+
+    private var locations: [FieldPoint] {
+        ManagerTacticsPlan.resolveFielding(alignment: alignment, placements: placements, individual: individual)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Canvas { context, size in
-                let scale = min((size.width - 25) / 116, (size.height - 30) / 102)
-                guard scale > 0 else { return }
-                func project(_ field: FieldPoint) -> CGPoint {
-                    CGPoint(x: size.width / 2 + field.x * scale, y: size.height - 18 - field.y * scale)
+            GeometryReader { geometry in
+                let size = geometry.size
+                let scale = max(0.01, min((size.width - 25) / 116, (size.height - 30) / 102))
+                let index = selection.flatMap { DetailedFieldRules.names.firstIndex(of: $0.rawValue) }
+                let selectedPoint = index.map { locations[$0] }
+                let territory = selection.flatMap(ManagerFielderTerritory.forPosition)
+                let project: (FieldPoint) -> CGPoint = { point in
+                    CGPoint(x: size.width / 2 + point.x * scale, y: size.height - 18 - point.y * scale)
                 }
-                let home = project(DetailedFieldRules.bases[0])
-                var park = Path()
-                park.move(to: home)
-                park.addLine(to: project(FieldPoint(x: -52, y: 65)))
-                park.addQuadCurve(to: project(FieldPoint(x: 52, y: 65)),
-                                  control: project(FieldPoint(x: 0, y: 124)))
-                park.closeSubpath()
-                context.fill(park, with: .color(Color(hex: 0x234740)))
-                context.stroke(park, with: .color(ManagerInfoPalette.rule), lineWidth: 1)
-                var bases = Path(); bases.addLines(DetailedFieldRules.bases.map(project))
-                context.stroke(bases, with: .color(Color(hex: 0xbca883)), lineWidth: 3)
-                for (index, point) in alignment.positions.enumerated() {
-                    let current = project(point)
-                    let original = project(DetailedFieldRules.positions[index])
-                    let moved = current != original
-                    let rect = CGRect(x: current.x - 9, y: current.y - 9, width: 18, height: 18)
-                    if moved {
-                        var route = Path(); route.move(to: original); route.addLine(to: current)
-                        context.stroke(route, with: .color(ManagerInfoPalette.gold), style: StrokeStyle(lineWidth: 1, dash: [2, 2]))
+                ZStack(alignment: .topLeading) {
+                    field(project: project, selectedIndex: index,
+                          outline: selectedPoint.flatMap { point in territory?.outline(from: point) } ?? [])
+                        .accessibilityLabel(alignment.label + " · 투수 포함 9명 배치"
+                            + (individual.map { " · \($0.position.label) \($0.label)" } ?? ""))
+                        .accessibilityIdentifier("managerAlignmentDiagram")
+                    if let selectedPoint, let territory, let onMove {
+                        Color.clear.frame(width: 44, height: 44).contentShape(Circle())
+                            .gesture(DragGesture(minimumDistance: 3, coordinateSpace: .named("managerFieldEditor"))
+                                .onChanged { drag in
+                                    let start = dragStart ?? selectedPoint
+                                    if dragStart == nil { dragStart = start }
+                                    let target = FieldPoint(x: start.x + drag.translation.width / scale,
+                                                            y: start.y - drag.translation.height / scale)
+                                    if let point = territory.clamped(target, from: start) { onMove(point) }
+                                }.onEnded { _ in dragStart = nil })
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel((selection?.label ?? "수비수") + " 위치 마커")
+                            .accessibilityValue("좌우 \(Int(selectedPoint.x)), 깊이 \(Int(selectedPoint.y))")
+                            .accessibilityIdentifier("managerFieldDragMarker")
+                            .position(project(selectedPoint))
                     }
-                    context.fill(Path(ellipseIn: rect), with: .color(moved ? ManagerInfoPalette.gold : ManagerInfoPalette.panel))
-                    context.stroke(Path(ellipseIn: rect), with: .color(ManagerInfoPalette.muted), lineWidth: 1)
-                    context.draw(Text(DetailedFieldRules.names[index]).font(.system(size: 8, weight: .bold, design: .monospaced))
-                        .foregroundStyle(moved ? ManagerInfoPalette.canvas : ManagerInfoPalette.ink), at: current)
-                }
-            }.frame(height: 162).background(ManagerInfoPalette.panel)
-                .accessibilityLabel(alignment.label + " · 투수 포함 9명 배치")
-                .accessibilityIdentifier("managerAlignmentDiagram")
+                }.coordinateSpace(name: "managerFieldEditor")
+                    .onChange(of: selection) { _, _ in dragStart = nil }
+            }.frame(height: selection == nil ? 162 : 220).background(ManagerInfoPalette.panel)
             Text("포수 시점 · 왼쪽 3루 / 오른쪽 1루").managementFont(.helper)
-            Text(alignment.guidance).managementFont(.helper)
+            if let individual {
+                Text("\(individual.position.label) · \(individual.label) 적용 / 나머지 선수 · \(placements == nil ? alignment.label : "팀 저장 배치")")
+                    .managementFont(.helper).fixedSize(horizontal: false, vertical: true)
+            } else if let placements {
+                Text("팀 시작 위치 · 직접 조정 \(placements.count)자리").managementFont(.helper)
+            } else {
+                Text(alignment.guidance).managementFont(.helper)
+            }
         }
+    }
+
+    private func field(project: @escaping (FieldPoint) -> CGPoint, selectedIndex: Int?, outline: [FieldPoint]) -> some View {
+        Canvas { context, _ in
+            let home = project(DetailedFieldRules.bases[0])
+            var park = Path()
+            park.move(to: home)
+            park.addLine(to: project(FieldPoint(x: -52, y: 70)))
+            park.addQuadCurve(to: project(FieldPoint(x: 52, y: 70)), control: project(FieldPoint(x: 0, y: 122)))
+            park.closeSubpath()
+            context.fill(park, with: .color(Color(hex: 0x234740)))
+            context.stroke(park, with: .color(ManagerInfoPalette.rule), lineWidth: 1)
+            var bases = Path(); bases.addLines(DetailedFieldRules.bases.map(project))
+            context.stroke(bases, with: .color(Color(hex: 0xbca883)), lineWidth: 3)
+            if !outline.isEmpty {
+                var zone = Path(); zone.addLines(outline.map(project)); zone.closeSubpath()
+                context.fill(zone, with: .color(ManagerInfoPalette.gold.opacity(0.18)))
+                context.stroke(zone, with: .color(ManagerInfoPalette.gold), style: StrokeStyle(lineWidth: 1, dash: [3, 2]))
+            }
+            let points = locations
+            let ordered = points.indices.filter { $0 != selectedIndex } + (selectedIndex.map { [$0] } ?? [])
+            for index in ordered {
+                let current = project(points[index]), original = project(DetailedFieldRules.positions[index])
+                let moved = current != original, selected = index == selectedIndex
+                let radius: CGFloat = selected ? 12 : 9
+                let rect = CGRect(x: current.x - radius, y: current.y - radius, width: 2 * radius, height: 2 * radius)
+                if moved {
+                    var route = Path(); route.move(to: original); route.addLine(to: current)
+                    context.stroke(route, with: .color(ManagerInfoPalette.gold), style: StrokeStyle(lineWidth: 1, dash: [2, 2]))
+                }
+                let shape = Path(ellipseIn: rect)
+                context.fill(shape, with: .color(selected || moved ? ManagerInfoPalette.gold : ManagerInfoPalette.panel))
+                context.stroke(shape, with: .color(selected ? ManagerInfoPalette.ink : ManagerInfoPalette.muted), lineWidth: selected ? 2 : 1)
+                context.draw(Text(DetailedFieldRules.names[index]).font(.system(size: selected ? 10 : 8, weight: .bold, design: .monospaced))
+                    .foregroundStyle(selected || moved ? ManagerInfoPalette.canvas : ManagerInfoPalette.ink), at: current)
+            }
+        }
+    }
+}
+
+struct ManagerFieldPositionNudges: View {
+    let position: FieldPosition
+    let point: FieldPoint
+    let enabled: Bool
+    let onMove: (FieldPoint) -> Void
+
+    var body: some View {
+        if let territory = ManagerFielderTerritory.forPosition(position) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(territory.lateralOnly ? "마커를 좌우로 끌거나 버튼으로 조정하세요." : "마커를 허용 구역 안에서 끌거나 버튼으로 조정하세요.")
+                    .managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
+                HStack(spacing: 8) {
+                    button("왼쪽", id: "left", x: -1, y: 0, territory: territory)
+                    button("오른쪽", id: "right", x: 1, y: 0, territory: territory)
+                }
+                if !territory.lateralOnly {
+                    HStack(spacing: 8) {
+                        button("앞으로", id: "in", x: 0, y: -1, territory: territory)
+                        button("뒤로", id: "out", x: 0, y: 1, territory: territory)
+                    }
+                }
+            }
+        }
+    }
+
+    private func button(_ label: String, id: String, x: Double, y: Double, territory: ManagerFielderTerritory) -> some View {
+        let next = territory.clamped(FieldPoint(x: point.x + x, y: point.y + y), from: point)
+        return Button(label) { if let next { onMove(next) } }
+            .buttonStyle(ManagementButtonStyle(variant: .secondary, compact: true))
+            .disabled(!enabled || next == nil || next == point).accessibilityIdentifier("managerFieldNudge-" + id)
     }
 }
 
@@ -652,10 +740,19 @@ struct ManagerAlignmentDiagram: View {
     @State private var draft: ManagerTacticsPlan
     @State private var override: Bool
     @State private var intent: ManagerSaveTacticsSetup?
+    @State private var manualPosition: FieldPosition?
+    @State private var editingPreset: ManagerTacticsPresetSlot?
+    @State private var switchTarget: EditorChoice?
     @State private var message: String?
     @State private var failed = false
     @State private var discarding = false
     @Environment(\.dynamicTypeSize) private var typeSize
+
+    private enum EditorChoice: Hashable {
+        case custom, preset(ManagerTacticsPresetSlot)
+        var slot: ManagerTacticsPresetSlot? { if case .preset(let slot) = self { return slot }; return nil }
+        var label: String { slot?.label ?? "직접 설정" }
+    }
 
     init(career: ManagerCareer, store: ManagerWorldStore, world: ManagerWorld, fixture: ManagerWorldFixture?,
          onChange: @escaping (ManagerWorld) -> Void, onClose: @escaping () -> Void) {
@@ -667,13 +764,26 @@ struct ManagerAlignmentDiagram: View {
     }
 
     private var teamPlan: ManagerTacticsPlan { world.preparation?.teamTacticsPlan ?? .balanced }
+    private var editor: EditorChoice { editingPreset.map(EditorChoice.preset) ?? .custom }
+    private var defaultSlot: ManagerTacticsPresetSlot? { world.preparation?.defaultPreset() }
+    private var customPlan: ManagerTacticsPlan { world.preparation?.customTactics()?.plan ?? .balanced }
     private var editing: Bool { fixture == nil || override }
     private var commandPlan: ManagerTacticsPlan? { editing ? draft : nil }
     private var savedPlan: ManagerTacticsPlan? {
         if let fixture { return world.preparation?.fixtureTactics(fixture.id)?.plan }
-        return teamPlan
+        if let editingPreset { return world.preparation?.preset(editingPreset)?.plan }
+        return customPlan
     }
-    private var dirty: Bool { savedPlan != commandPlan }
+    private var dirty: Bool {
+        if fixture == nil && editingPreset != nil { return draft != (savedPlan ?? teamPlan) }
+        return savedPlan != commandPlan
+    }
+    private var saveTitle: String {
+        if intent != nil { return "저장 재시도" }
+        if let editingPreset { return editingPreset.label + " 저장" }
+        if fixture == nil { return defaultSlot == nil ? "팀 기본 전술 저장" : "직접 설정 저장" }
+        return override ? "이번 경기만 적용" : "팀 기본 사용 적용"
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -682,7 +792,7 @@ struct ManagerAlignmentDiagram: View {
                     .managementFont(.sectionTitle).foregroundStyle(ManagerInfoPalette.gold)
                     .accessibilityAddTraits(.isHeader).accessibilityIdentifier("managerTacticsSetupHeading")
                 Spacer(minLength: 0)
-                Button("닫기") { if dirty { discarding = true } else { onClose() } }
+                Button("닫기") { if dirty { switchTarget = nil; discarding = true } else { onClose() } }
                     .buttonStyle(ManagementButtonStyle(variant: .secondary, compact: true))
                     .fixedSize().accessibilityIdentifier("managerTacticsSetupClose")
             }.padding(12)
@@ -698,11 +808,13 @@ struct ManagerAlignmentDiagram: View {
                     } else {
                         Text("앞으로 새로 시작하는 경기에 적용합니다. 이미 시작한 경기와 과거 기록은 유지됩니다.")
                             .managementFont(.helper)
+                        teamPresetEditor
                     }
-                    Text("저장된 팀 기본 · " + summary(teamPlan))
+                    Text("저장된 팀 기본 · " + (defaultSlot.map { $0.label + " · " } ?? "") + summary(teamPlan))
                         .managementFont(.helper).accessibilityIdentifier("managerSetupTeamSummary")
+                    if fixture != nil && override { fixturePresetPicker }
                     if editing { selectors }
-                    else { ManagerAlignmentDiagram(alignment: teamPlan.alignment) }
+                    else { ManagerAlignmentDiagram(alignment: teamPlan.alignment, placements: teamPlan.fieldingPlacements) }
                     if let message {
                         Text(message).managementFont(.helper)
                             .foregroundStyle(failed ? Color(hex: 0xf0a099) : ManagerInfoPalette.gold)
@@ -715,10 +827,10 @@ struct ManagerAlignmentDiagram: View {
                 }.padding(16).frame(maxWidth: 570)
             }.accessibilityIdentifier("managerSetupScroll")
             VStack(spacing: 6) {
-                Button(intent != nil ? "저장 재시도" : fixture == nil ? "팀 기본 전술 저장" : override ? "이번 경기만 적용" : "팀 기본 사용 적용",
-                       action: save)
+                Button(saveTitle, action: { save() })
                     .buttonStyle(ManagementButtonStyle(compact: typeSize.isAccessibilitySize))
-                    .disabled(!dirty && intent == nil).accessibilityIdentifier("managerTacticsSetupSave")
+                    .disabled(!dirty && intent == nil && !(editingPreset != nil && savedPlan == nil))
+                    .accessibilityIdentifier("managerTacticsSetupSave")
                 Text(fixture == nil ? "진행 중인 경기는 그대로 유지" : "팀 기본값과 편성은 변경하지 않음")
                     .managementFont(.helper)
             }.padding(12).background(ManagerInfoPalette.panel)
@@ -726,9 +838,50 @@ struct ManagerAlignmentDiagram: View {
             .background(ManagerInfoPalette.canvas.ignoresSafeArea())
             .managementAlert("저장하지 않은 전술을 닫을까요?", isPresented: $discarding, kind: .confirmation,
                              identifier: "managerTacticsSetupDiscard") {
-                Button("초안 버리기", role: .destructive, action: onClose)
-                Button("계속 편집", role: .cancel) {}
+                Button("초안 버리기", role: .destructive) {
+                    if let switchTarget { switchEditor(to: switchTarget); self.switchTarget = nil } else { onClose() }
+                }
+                Button("계속 편집", role: .cancel) { switchTarget = nil }
             } message: { Text("저장된 기본값과 경기 전술은 그대로 유지됩니다.") }
+    }
+
+    private var teamPresetEditor: some View {
+        Group {
+            section("내 전술 프리셋")
+            Text("슬롯 저장과 팀 기본 지정은 따로 합니다. 기본으로 지정한 슬롯을 다시 저장하면 새 경기부터 바뀝니다.")
+                .managementFont(.helper)
+            ManagerTacticsChoices(values: [.custom] + ManagerTacticsPresetSlot.allCases.map(EditorChoice.preset),
+                selection: editor, label: { choice in
+                    guard let slot = choice.slot else { return choice.label + (defaultSlot == nil ? " · 기본" : "") }
+                    return choice.label + (defaultSlot == slot ? " · 기본" : world.preparation?.preset(slot) == nil ? " · 빈 슬롯" : " · 저장됨")
+                }, enabled: { _ in intent == nil }, identifier: { "managerTacticsPreset-" + ($0.slot.map { String($0.rawValue) } ?? "custom") }) { choice in
+                    if choice == editor { return }
+                    if dirty { switchTarget = choice; discarding = true } else { switchEditor(to: choice) }
+                }
+            if editingPreset != defaultSlot && savedPlan != nil {
+                Button(editor.label + "을 팀 기본으로 지정") {
+                    save(action: editingPreset.map(ManagerTacticsSetupAction.defaultPreset) ?? .useCustom)
+                }.buttonStyle(ManagementButtonStyle(variant: .secondary, compact: true))
+                    .disabled(intent != nil || dirty).accessibilityIdentifier("managerTacticsPresetSetDefault")
+            }
+        }
+    }
+
+    @ViewBuilder private var fixturePresetPicker: some View {
+        let available = ManagerTacticsPresetSlot.allCases.filter { world.preparation?.preset($0)?.plan != nil }
+        if !available.isEmpty {
+            section("이 경기에 프리셋 불러오기")
+            ManagerTacticsChoices(values: available, selection: available.first { world.preparation?.preset($0)?.plan == draft },
+                label: { $0.label }, enabled: { _ in intent == nil }, identifier: { "managerFixturePreset-\($0.rawValue)" }) { slot in
+                    if let plan = world.preparation?.preset(slot)?.plan { draft = plan }
+                }
+        }
+    }
+
+    private func switchEditor(to choice: EditorChoice) {
+        editingPreset = choice.slot
+        draft = choice.slot.map { world.preparation?.preset($0)?.plan ?? teamPlan } ?? customPlan
+        message = nil
     }
 
     private var selectors: some View {
@@ -750,7 +903,44 @@ struct ManagerAlignmentDiagram: View {
             ManagerTacticsChoices(values: ManagerDefensiveAlignment.allCases, selection: draft.alignment,
                 label: { $0 == .deep ? "외야 후퇴 · 장타 대비" : $0.label }, enabled: { _ in intent == nil },
                 identifier: { "managerSetupDefense-" + $0.rawValue }) { draft.defense = $0 == .standard ? nil : $0 }
-            ManagerAlignmentDiagram(alignment: draft.alignment)
+            fieldPositionEditor
+        }
+    }
+
+    private var fieldPositionEditor: some View {
+        let positions = FieldPosition.allCases.filter { ManagerFielderTerritory.forPosition($0) != nil }
+        return VStack(alignment: .leading, spacing: 8) {
+            Menu {
+                ForEach(positions) { position in
+                    Button(position.label) { manualPosition = position }
+                        .accessibilityIdentifier("managerSetupFieldPosition-" + position.rawValue)
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Text(manualPosition.map { "직접 배치 · " + $0.label } ?? "수비 위치 직접 조정")
+                        .managementFont(.label).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.down").accessibilityHidden(true)
+                }.padding(10).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .background(ManagerInfoPalette.panel)
+            }.disabled(intent != nil).accessibilityIdentifier("managerSetupFieldPositionPicker")
+            if let position = manualPosition, let point = draft.fieldingPoint(position) {
+                let move: (FieldPoint) -> Void = { target in
+                    guard intent == nil else { return }
+                    let base = ManagerTacticsPlan(batting: draft.batting, pitching: draft.pitching, defense: draft.defense)
+                    draft.setFieldingPoint(target == base.fieldingPoint(position) ? nil : target, for: position)
+                }
+                ManagerAlignmentDiagram(alignment: draft.alignment, placements: draft.fieldingPlacements,
+                    selection: position, onMove: intent == nil ? move : nil)
+                ManagerFieldPositionNudges(position: position, point: point, enabled: intent == nil, onMove: move)
+                if draft.fieldingPlacements?.contains(where: { $0.position == position }) == true {
+                    Button("이 자리 기본 배치로") { draft.setFieldingPoint(nil, for: position) }
+                        .buttonStyle(ManagementButtonStyle(variant: .secondary, compact: true))
+                        .disabled(intent != nil).accessibilityIdentifier("managerSetupFieldPositionReset")
+                }
+            } else {
+                ManagerAlignmentDiagram(alignment: draft.alignment, placements: draft.fieldingPlacements)
+            }
         }
     }
 
@@ -762,14 +952,21 @@ struct ManagerAlignmentDiagram: View {
         [plan.batting.label, plan.pitching.label, plan.recommendation.label, plan.alignment.label].joined(separator: " / ")
     }
 
-    private func save() {
+    private func save(action: ManagerTacticsSetupAction? = nil) {
+        let operation = action ?? editingPreset.map(ManagerTacticsSetupAction.savePreset)
         let command = intent ?? ManagerSaveTacticsSetup(id: UUID(), expectedRevision: world.revision,
-            expectedGameDate: world.gameDate, fixtureID: fixture?.id, plan: commandPlan)
+            expectedGameDate: world.gameDate, fixtureID: fixture?.id, plan: action == nil ? commandPlan : nil, action: operation)
         intent = command
         do {
             world = try store.saveTacticsSetup(command, for: career)
             onChange(world); intent = nil; failed = false
-            message = fixture == nil ? "팀 기본 전술을 저장했습니다." : "이 경기에만 적용했습니다."
+            switch command.action {
+            case .savePreset(let slot): message = slot.label + "을 저장했습니다."
+            case .defaultPreset(let slot): message = slot.label + "을 팀 기본으로 지정했습니다."
+            case .useCustom: message = "직접 설정을 팀 기본으로 지정했습니다."
+            case nil: message = fixture == nil
+                ? (defaultSlot == nil ? "팀 기본 전술을 저장했습니다." : "직접 설정을 저장했습니다.") : "이 경기에만 적용했습니다."
+            }
             if fixture != nil { onClose() }
         } catch {
             failed = true; message = "저장하지 못했습니다. 선택을 유지했습니다. " + error.localizedDescription

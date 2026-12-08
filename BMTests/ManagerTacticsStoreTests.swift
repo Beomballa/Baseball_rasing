@@ -78,6 +78,34 @@ import XCTest
             expectedGameDate: world.gameDate, fixtureID: match.game.fixture.id, expectedEventCount: match.game.events.count), for: career)
     }
 
+    func testCustomFieldingPresetRejectsInvalidCoordinatesAndColdReopens() throws {
+        let (folder, profile, career) = try fixture(); defer { try? FileManager.default.removeItem(at: folder) }
+        let store = ManagerWorldStore(profileURL: profile), original = try store.open(for: career)
+        var invalid = ManagerTacticsPlan.balanced
+        invalid.fieldingPlacements = [.init(position: .shortstop, point: FieldPoint(x: 12, y: 35))]
+        XCTAssertThrowsError(try store.saveTacticsSetup(ManagerSaveTacticsSetup(id: UUID(), expectedRevision: original.revision,
+            expectedGameDate: original.gameDate, fixtureID: nil, plan: invalid, action: .savePreset(.one)), for: career))
+        XCTAssertEqual(try store.load(for: career), original)
+
+        var plan = ManagerTacticsPlan.balanced
+        plan.setFieldingPoint(FieldPoint(x: -12, y: 35), for: .shortstop)
+        plan.setFieldingPoint(FieldPoint(x: 3, y: 80), for: .center)
+        let saved = try store.saveTacticsSetup(ManagerSaveTacticsSetup(id: UUID(), expectedRevision: original.revision,
+            expectedGameDate: original.gameDate, fixtureID: nil, plan: plan, action: .savePreset(.one)), for: career)
+        let designated = try store.saveTacticsSetup(ManagerSaveTacticsSetup(id: UUID(), expectedRevision: saved.revision,
+            expectedGameDate: saved.gameDate, fixtureID: nil, plan: nil, action: .defaultPreset(.one)), for: career)
+        let cold = ManagerWorldStore(profileURL: profile)
+        XCTAssertEqual(try cold.load(for: career), designated)
+        XCTAssertEqual(designated.preparation?.teamTacticsPlan, plan)
+        let (_, start) = try ready(cold, career), started = try cold.startMatch(start, for: career)
+        let match = try XCTUnwrap(started.play?.activeMatch)
+        XCTAssertEqual(match.game.tactics?.openingPlan, plan)
+        let advanced = try pa(started, store: cold, career: career)
+        XCTAssertEqual(try ManagerWorldStore(profileURL: profile).load(for: career), advanced)
+        let recorded = try XCTUnwrap(advanced.play?.activeMatch?.game.events.first)
+        XCTAssertEqual(recorded.tactics?.fieldingPlacements, plan.fieldingPlacements)
+    }
+
     func testOnlyNextPASavedProfilesChangeAndSameBoundaryEditsDoNotConsumeRNGOrRewriteEvents() throws {
         let (folder, profile, career) = try fixture(); defer { try? FileManager.default.removeItem(at: folder) }
         let store = ManagerWorldStore(profileURL: profile), (_, start) = try ready(store, career)
@@ -124,6 +152,53 @@ import XCTest
             batting: .power, pitching: .attack)
         XCTAssertThrowsError(try store.setTactics(changed, for: career))
         XCTAssertEqual(writes, afterWrites); XCTAssertEqual(try Data(contentsOf: store.url(for: career.id)), savedBytes)
+    }
+
+    func testThreePresetsKeepTheirPlansAndSelectedDefaultIsSnapshottedAtStart() throws {
+        let (folder, profile, career) = try fixture(); defer { try? FileManager.default.removeItem(at: folder) }
+        let store = ManagerWorldStore(profileURL: profile)
+        var world = try store.open(for: career)
+        let originalDate = world.gameDate, originalPlay = world.play
+        func setup(_ plan: ManagerTacticsPlan?, action: ManagerTacticsSetupAction? = nil, fixture: UUID? = nil) -> ManagerSaveTacticsSetup {
+            ManagerSaveTacticsSetup(id: UUID(), expectedRevision: world.revision, expectedGameDate: world.gameDate,
+                fixtureID: fixture, plan: plan, action: action)
+        }
+        let custom = ManagerTacticsPlan(batting: .contact, pitching: .balanced)
+        let first = ManagerTacticsPlan(batting: .power, pitching: .attack, defense: .left)
+        let second = ManagerTacticsPlan(batting: .balanced, pitching: .lure, defense: .deep)
+        let third = ManagerTacticsPlan(batting: .contact, pitching: .attack, defense: .right)
+        world = try store.saveTacticsSetup(setup(custom), for: career)
+        XCTAssertThrowsError(try store.saveTacticsSetup(setup(nil, action: .defaultPreset(.two)), for: career))
+        for (slot, plan) in zip(ManagerTacticsPresetSlot.allCases, [first, second, third]) {
+            world = try store.saveTacticsSetup(setup(plan, action: .savePreset(slot)), for: career)
+        }
+        XCTAssertEqual(world.preparation?.teamTacticsPlan, custom)
+        let useSecond = setup(nil, action: .defaultPreset(.two))
+        world = try store.saveTacticsSetup(useSecond, for: career)
+        XCTAssertEqual(try store.saveTacticsSetup(useSecond, for: career), world)
+        XCTAssertEqual(world.preparation?.teamTacticsPlan, second)
+        XCTAssertEqual(world.preparation?.preset(.one)?.plan, first)
+        XCTAssertEqual(world.preparation?.preset(.three)?.plan, third)
+        XCTAssertEqual(world.gameDate, originalDate); XCTAssertEqual(world.play, originalPlay)
+        let upcoming = try XCTUnwrap(world.nextFixture)
+        let oneGame = setup(third, fixture: upcoming.id)
+        world = try store.saveTacticsSetup(oneGame, for: career)
+        XCTAssertEqual(world.preparation?.effectiveTactics(upcoming.id)?.plan, third)
+        world = try store.saveTacticsSetup(setup(nil, fixture: upcoming.id), for: career)
+        XCTAssertEqual(world.preparation?.effectiveTactics(upcoming.id)?.plan, second)
+        let (_, preparedStart) = try ready(store, career)
+        world = try store.startMatch(preparedStart, for: career)
+        let initial = try XCTUnwrap(world.play?.activeMatch?.game)
+        XCTAssertEqual(initial.tactics?.openingPlan, second)
+        world = try store.saveTacticsSetup(setup(first, action: .savePreset(.two)), for: career)
+        XCTAssertEqual(world.preparation?.teamTacticsPlan, first)
+        XCTAssertEqual(world.preparation?.effectiveTactics(upcoming.id, asOf: preparedStart.expectedRevision)?.plan, second)
+        XCTAssertEqual(world.play?.activeMatch?.game, initial)
+        world = try store.saveTacticsSetup(setup(nil, action: .useCustom), for: career)
+        XCTAssertNil(world.preparation?.defaultPreset())
+        XCTAssertEqual(world.preparation?.teamTacticsPlan, custom)
+        XCTAssertEqual(world.play?.activeMatch?.game, initial)
+        XCTAssertEqual(try ManagerWorldStore(profileURL: profile).load(for: career), world)
     }
 
     func testLegacyActiveAndItsAutomaticBatchStayUntouchedUntilNextNewMatch() throws {

@@ -200,6 +200,7 @@ struct ManagerSeasonPlay: Codable, Equatable {
         }
         var previousRevision = 0, expectedDate = adoptedAt
         var progress: [UUID: Int] = [:]
+        var substitutionCounts: [UUID: Int] = [:]
         var started = Set<UUID>()
         for receipt in receipts {
             let command = receipt.command
@@ -267,6 +268,7 @@ struct ManagerSeasonPlay: Codable, Equatable {
                 try require(match.completedRevision.map { value.expectedRevision < $0 } ?? true)
                 try require(receipt.resultingGameDate == expectedDate && receipt.resultEventCount == count)
                 try require(receipt.closedDates.isEmpty && receipt.closedFixtureIDs.isEmpty)
+                if let count = value.battingChangesCount { try require(count == substitutionCounts[value.fixtureID, default: 0]) }
                 try require(tactics.changes.filter {
                     $0.commandID == value.id && $0.eventCount == count
                         && $0 == value.instruction
@@ -285,6 +287,7 @@ struct ManagerSeasonPlay: Codable, Equatable {
                     $0.commandID == value.id && $0.eventCount == count && $0.orderIndex == value.expectedOrderIndex
                         && $0.outgoingID == value.outgoingBatterID && $0.incomingID == value.incomingBatterID
                 }.count == 1)
+                substitutionCounts[value.fixtureID, default: 0] += 1
             case .date(let value):
                 let plan = try datePlan(in: world, kind: value.kind, from: value.expectedGameDate, revision: value.expectedRevision)
                 try require(receipt.resultingGameDate == plan.target && receipt.closedDates == plan.dates && receipt.closedFixtureIDs == plan.fixtures)

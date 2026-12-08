@@ -35,8 +35,23 @@ struct ManagerPreparationState: Codable, Equatable {
         (defaults.map { [$0.expectedRevision] } ?? []) + confirmations.map(\.expectedRevision)
             + (tacticsSetups ?? []).map(\.expectedRevision)
     }
+    func customTactics(asOf revision: Int = .max) -> ManagerSaveTacticsSetup? {
+        tacticsSetups?.last { $0.fixtureID == nil && $0.action == nil && $0.expectedRevision < revision }
+    }
+    func preset(_ slot: ManagerTacticsPresetSlot, asOf revision: Int = .max) -> ManagerSaveTacticsSetup? {
+        tacticsSetups?.last { $0.action == .savePreset(slot) && $0.expectedRevision < revision }
+    }
+    func defaultPreset(asOf revision: Int = .max) -> ManagerTacticsPresetSlot? {
+        let selection = tacticsSetups?.last {
+            guard $0.expectedRevision < revision else { return false }
+            switch $0.action { case .defaultPreset, .useCustom: return true; default: return false }
+        }
+        if case .defaultPreset(let slot) = selection?.action { return slot }
+        return nil
+    }
     func teamTactics(asOf revision: Int = .max) -> ManagerSaveTacticsSetup? {
-        tacticsSetups?.last { $0.fixtureID == nil && $0.expectedRevision < revision }
+        if let slot = defaultPreset(asOf: revision) { return preset(slot, asOf: revision) }
+        return customTactics(asOf: revision)
     }
     func fixtureTactics(_ id: UUID, asOf revision: Int = .max) -> ManagerSaveTacticsSetup? {
         tacticsSetups?.last { $0.fixtureID == id && $0.expectedRevision < revision }
@@ -61,11 +76,22 @@ struct ManagerPreparationState: Codable, Equatable {
             + (world.play?.receipts.map { $0.command.expectedRevision } ?? [])
         try require(Set(setupRevisions).count == setupRevisions.count && setupRevisions == setupRevisions.sorted())
         try require(Set(setupRevisions).isDisjoint(with: Set(existing)))
+        var savedPresets = Set<ManagerTacticsPresetSlot>()
         for setup in tacticsSetups ?? [] {
             try require(setup.expectedRevision >= 0 && setup.expectedRevision < world.revision)
+            try require(setup.plan?.hasValidFieldingPlacements ?? true)
             let date = try GameDate(setup.expectedGameDate)
             try require(date >= start && date <= current)
-            if let fixtureID = setup.fixtureID {
+            if let action = setup.action {
+                try require(setup.fixtureID == nil)
+                switch action {
+                case .savePreset(let slot):
+                    try require(setup.plan != nil)
+                    savedPresets.insert(slot)
+                case .defaultPreset(let slot): try require(setup.plan == nil && savedPresets.contains(slot))
+                case .useCustom: try require(setup.plan == nil)
+                }
+            } else if let fixtureID = setup.fixtureID {
                 let completed = world.play?.completedFixtureIDs(asOfRevision: setup.expectedRevision) ?? []
                 try require(world.controlledFixtures.first {
                     $0.date >= setup.expectedGameDate && !completed.contains($0.id)

@@ -92,15 +92,131 @@ enum ManagerDefensiveAlignment: String, Codable, CaseIterable {
     }
 }
 
+struct ManagerFielderPlacement: Codable, Equatable {
+    let position: FieldPosition
+    let point: FieldPoint
+}
+
+/// Coordinates are in the same field space as batted balls, not screen pixels.
+struct ManagerFielderTerritory {
+    let horizontal: ClosedRange<Double>
+    let depth: ClosedRange<Double>
+    var lateralOnly = false
+    var foulLineLimited = false
+
+    static func forPosition(_ position: FieldPosition) -> Self? {
+        switch position {
+        case .catcher: nil
+        case .first: Self(horizontal: 12...24, depth: 14...26, foulLineLimited: true)
+        case .third: Self(horizontal: -24 ... -12, depth: 14...26, foulLineLimited: true)
+        case .second: Self(horizontal: 2...17, depth: 27...35, lateralOnly: true)
+        case .shortstop: Self(horizontal: -17 ... -2, depth: 27...35, lateralOnly: true)
+        case .left: Self(horizontal: -42 ... -18, depth: 53...76)
+        case .center: Self(horizontal: -16...16, depth: 60...90)
+        case .right: Self(horizontal: 18...42, depth: 53...76)
+        }
+    }
+
+    func clamped(_ target: FieldPoint, from start: FieldPoint) -> FieldPoint? {
+        guard target.x.isFinite, target.y.isFinite, start.y.isFinite else { return nil }
+        let y = lateralOnly ? (start.y < depth.upperBound ? depth.lowerBound : depth.upperBound)
+            : min(depth.upperBound, max(depth.lowerBound, target.y.rounded()))
+        let left = foulLineLimited ? max(horizontal.lowerBound, -y) : horizontal.lowerBound
+        let right = foulLineLimited ? min(horizontal.upperBound, y) : horizontal.upperBound
+        return FieldPoint(x: min(right, max(left, target.x.rounded())), y: y)
+    }
+
+    func contains(_ point: FieldPoint) -> Bool { clamped(point, from: point) == point }
+
+    /// Preview the legal lane at the current depth for a lateral-only position.
+    func outline(from start: FieldPoint) -> [FieldPoint] {
+        let shallow = lateralOnly ? start.y - 1 : depth.lowerBound
+        let deep = lateralOnly ? start.y + 1 : depth.upperBound
+        let left = horizontal.lowerBound, right = horizontal.upperBound
+        if foulLineLimited {
+            return [FieldPoint(x: max(left, -shallow), y: shallow), FieldPoint(x: min(right, shallow), y: shallow),
+                    FieldPoint(x: right, y: max(shallow, abs(right))), FieldPoint(x: right, y: deep),
+                    FieldPoint(x: left, y: deep), FieldPoint(x: left, y: max(shallow, abs(left)))]
+        }
+        return [FieldPoint(x: left, y: shallow), FieldPoint(x: right, y: shallow),
+                FieldPoint(x: right, y: deep), FieldPoint(x: left, y: deep)]
+    }
+}
+
 struct ManagerTacticsPlan: Codable, Equatable {
     var batting: ManagerBattingTactic
     var pitching: ManagerPitchingTactic
     // Optional storage keeps legacy plan bytes and equality unchanged.
     var defense: ManagerDefensiveAlignment? = nil
     var preferredAttack: ManagerAttackOrder? = nil
+    var fieldingPlacements: [ManagerFielderPlacement]? = nil
     var alignment: ManagerDefensiveAlignment { defense ?? .standard }
     var recommendation: ManagerAttackOrder { preferredAttack ?? .player }
     static var balanced: Self { Self(batting: .balanced, pitching: .balanced) }
+
+    var hasValidFieldingPlacements: Bool {
+        guard let fieldingPlacements else { return true }
+        return !fieldingPlacements.isEmpty && Set(fieldingPlacements.map(\.position)).count == fieldingPlacements.count
+            && fieldingPlacements.allSatisfy { ManagerFielderTerritory.forPosition($0.position)?.contains($0.point) == true }
+    }
+
+    func fieldingPoint(_ position: FieldPosition) -> FieldPoint? {
+        guard let index = DetailedFieldRules.names.firstIndex(of: position.rawValue) else { return nil }
+        return fieldingPlacements?.first(where: { $0.position == position })?.point ?? alignment.positions[index]
+    }
+
+    mutating func setFieldingPoint(_ point: FieldPoint?, for position: FieldPosition) {
+        var placements = (fieldingPlacements ?? []).filter { $0.position != position }
+        if let point, ManagerFielderTerritory.forPosition(position)?.contains(point) == true {
+            placements.append(ManagerFielderPlacement(position: position, point: point))
+        }
+        fieldingPlacements = placements.isEmpty ? nil : placements.sorted { $0.position.rawValue < $1.position.rawValue }
+    }
+
+    static func resolveFielding(alignment: ManagerDefensiveAlignment, placements: [ManagerFielderPlacement]?,
+                                individual: ManagerFielderPositionOrder?) -> [FieldPoint] {
+        var positions = alignment.positions
+        for item in placements ?? [] {
+            if let index = DetailedFieldRules.names.firstIndex(of: item.position.rawValue) {
+                positions[index] = item.point
+            }
+        }
+        if let individual, !individual.clearsOrder, let index = individual.index {
+            positions[index] = individual.location ?? individual.alignment.positions[index]
+        }
+        return positions
+    }
+}
+
+enum ManagerTacticsPresetSlot: Int, Codable, CaseIterable, Identifiable {
+    case one = 1, two, three
+    var id: Int { rawValue }
+    var label: String { "프리셋 \(rawValue)" }
+}
+
+enum ManagerTacticsSetupAction: Codable, Equatable {
+    case savePreset(ManagerTacticsPresetSlot)
+    case defaultPreset(ManagerTacticsPresetSlot)
+    case useCustom
+}
+
+/// An optional exact coordinate overrides the named alignment for this player only.
+struct ManagerFielderPositionOrder: Codable, Equatable {
+    let playerID: UUID
+    let position: FieldPosition
+    let alignment: ManagerDefensiveAlignment
+    var location: FieldPoint? = nil
+
+    var clearsOrder: Bool { alignment == .standard && location == nil }
+    var label: String { location == nil ? alignment.label : "직접 배치" }
+    var index: Int? { DetailedFieldRules.names.firstIndex(of: position.rawValue) }
+
+    static func choices(for position: FieldPosition) -> [ManagerDefensiveAlignment] {
+        guard let index = DetailedFieldRules.names.firstIndex(of: position.rawValue) else { return [] }
+        return ManagerDefensiveAlignment.allCases.filter {
+            $0 != .standard && $0.positions[index] != ManagerDefensiveAlignment.standard.positions[index]
+        }
+    }
 }
 
 struct ManagerSetTacticsCommand: Codable, Equatable {
@@ -113,9 +229,13 @@ struct ManagerSetTacticsCommand: Codable, Equatable {
     let pitching: ManagerPitchingTactic
     var defense: ManagerDefensiveAlignment? = nil
     var attack: ManagerAttackOrder? = nil
+    var batterID: UUID? = nil
+    var fielderOrder: ManagerFielderPositionOrder? = nil
+    var battingChangesCount: Int? = nil
     var instruction: ManagerTacticsChange {
         ManagerTacticsChange(eventCount: expectedEventCount, commandID: id, batting: batting,
-                             pitching: pitching, defense: defense, attack: attack)
+            pitching: pitching, defense: defense, attack: attack, batterID: batterID,
+            fielderOrder: fielderOrder, battingChangesCount: battingChangesCount)
     }
 }
 
@@ -128,6 +248,9 @@ struct ManagerTacticsChange: Codable, Equatable {
 
     var defense: ManagerDefensiveAlignment? = nil
     var attack: ManagerAttackOrder? = nil
+    var batterID: UUID? = nil
+    var fielderOrder: ManagerFielderPositionOrder? = nil
+    var battingChangesCount: Int? = nil
 }
 
 struct ManagerMatchTactics: Codable, Equatable {
@@ -154,6 +277,14 @@ struct ManagerEventTactics: Codable, Equatable {
     let pitching: ManagerPitchingTactic
     var defense: ManagerDefensiveAlignment? = nil
     var attack: ManagerAttackOrder? = nil
+    var batterID: UUID? = nil
+    var fielderOrder: ManagerFielderPositionOrder? = nil
+
+    var fieldingPlacements: [ManagerFielderPlacement]? = nil
+
+    var fieldingPositions: [FieldPoint] {
+        ManagerTacticsPlan.resolveFielding(alignment: defense ?? .standard, placements: fieldingPlacements, individual: fielderOrder)
+    }
 }
 
 struct ManagerSaveTacticsSetup: Codable, Equatable {
@@ -163,6 +294,7 @@ struct ManagerSaveTacticsSetup: Codable, Equatable {
     let fixtureID: UUID?
     /// Nil with a fixture cancels the override and restores the team default.
     let plan: ManagerTacticsPlan?
+    var action: ManagerTacticsSetupAction? = nil
 }
 
 enum ManagerTacticsRules {
@@ -198,9 +330,34 @@ extension ManagerMatchGame {
         return plan
     }
 
-    var queuedAttack: ManagerAttackOrder? {
-        guard let change = tactics?.changes.last(where: { $0.eventCount == events.count && $0.attack != nil }) else { return nil }
-        return change.attack == .player ? nil : change.attack
+    private var liveAttackChange: ManagerTacticsChange? {
+        guard let change = tactics?.changes.last(where: { $0.eventCount == events.count && $0.attack != nil }),
+              change.attack != .player, change.batterID.map({ $0 == nextBatterID }) ?? true else { return nil }
+        return change
+    }
+
+    var queuedAttack: ManagerAttackOrder? { liveAttackChange?.attack }
+
+    var queuedFielderOrder: ManagerFielderPositionOrder? {
+        guard let order = tactics?.changes.last(where: { $0.eventCount == events.count && $0.fielderOrder != nil })?.fielderOrder,
+              !order.clearsOrder, mayQueue(order) else { return nil }
+        return order
+    }
+
+    func mayQueue(_ order: ManagerFielderPositionOrder, alignment: ManagerDefensiveAlignment? = nil) -> Bool {
+        guard tactics?.openingPlan != nil, defendingTeam.teamID == tactics?.managedTeamID,
+              defendingTeam.lineup.defense[order.position.rawValue] == order.playerID else { return false }
+        if let location = order.location {
+            guard order.alignment == .standard, let region = ManagerFielderTerritory.forPosition(order.position),
+                  region.contains(location) else { return false }
+            if region.lateralOnly {
+                var plan = currentTactics(for: defendingTeam.teamID)
+                if let alignment { plan.defense = alignment }
+                return plan.fieldingPoint(order.position)?.y == location.y
+            }
+            return true
+        }
+        return order.clearsOrder || ManagerFielderPositionOrder.choices(for: order.position).contains(order.alignment)
     }
 
     func mayQueue(_ attack: ManagerAttackOrder) -> Bool {
@@ -210,10 +367,10 @@ extension ManagerMatchGame {
 
     var activeTactics: ManagerEventTactics? {
         guard rules.tacticsVersion == 1, let tactics, tactics.version == 1 else { return nil }
+        let offense = currentTactics(for: battingTeam.teamID), defense = currentTactics(for: defendingTeam.teamID)
         return ManagerEventTactics(battingTeamID: battingTeam.teamID, pitchingTeamID: defendingTeam.teamID,
-            batting: currentTactics(for: battingTeam.teamID).batting,
-            pitching: currentTactics(for: defendingTeam.teamID).pitching,
-            defense: currentTactics(for: defendingTeam.teamID).defense, attack: queuedAttack)
+            batting: offense.batting, pitching: defense.pitching, defense: defense.defense, attack: queuedAttack,
+            batterID: liveAttackChange?.batterID, fielderOrder: queuedFielderOrder, fieldingPlacements: defense.fieldingPlacements)
     }
 
     func changesTactics(_ change: ManagerTacticsChange, for owner: String) -> Bool {
@@ -221,7 +378,16 @@ extension ManagerMatchGame {
         let attack = change.attack == .player ? nil : change.attack
         return change.batting != current.batting || change.pitching != current.pitching
             || change.defense.map { $0 != current.alignment } == true
-            || (change.attack != nil && attack != queuedAttack)
+            || (change.attack != nil && (attack != queuedAttack || (attack != nil && change.batterID != liveAttackChange?.batterID)))
+            || change.fielderOrder.map { ($0.clearsOrder ? nil : $0) != queuedFielderOrder } == true
+    }
+
+    func acceptsTacticsScope(_ change: ManagerTacticsChange, owner: String) -> Bool {
+        if let count = change.battingChangesCount {
+            guard tactics?.openingPlan != nil, count == (battingChanges?.changes.count ?? 0) else { return false }
+        } else if change.batterID != nil || change.fielderOrder != nil { return false }
+        return (change.batterID.map { change.attack != nil && $0 == nextBatterID && battingTeam.teamID == owner } ?? true)
+            && (change.fielderOrder.map { mayQueue($0, alignment: change.defense) } ?? true)
     }
 
     mutating func recordTacticsChange(_ change: ManagerTacticsChange) throws {
@@ -232,6 +398,7 @@ extension ManagerMatchGame {
               !state.changes.contains(where: { $0.commandID == change.commandID }),
               state.openingPlan != nil || (change.defense == nil && change.attack == nil),
               change.attack.map({ mayQueue($0) }) ?? true,
+              acceptsTacticsScope(change, owner: owner),
               changesTactics(change, for: owner) else { throw ManagerMatchError.invalidRecord }
         state.changes.append(change); tactics = state
     }

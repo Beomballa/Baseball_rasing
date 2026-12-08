@@ -68,13 +68,27 @@ import Foundation
               current.play?.receipts.contains(where: { $0.id == command.id }) != true,
               current.training?.receipts.contains(where: { $0.id == command.id }) != true else { throw ManagerWorldError.conflict }
         try requireCurrent(command.expectedRevision, date: command.expectedGameDate, in: current)
-        if let fixture = command.fixtureID {
+        guard command.plan?.hasValidFieldingPlacements ?? true else { throw ManagerWorldError.invalidFile }
+        if let action = command.action {
+            guard command.fixtureID == nil else { throw ManagerWorldError.invalidFile }
+            switch action {
+            case .savePreset(let slot):
+                guard let plan = command.plan else { throw ManagerWorldError.invalidFile }
+                if state.preset(slot)?.plan == plan { return current }
+            case .defaultPreset(let slot):
+                guard command.plan == nil, state.preset(slot)?.plan != nil else { throw ManagerWorldError.invalidFile }
+                if state.defaultPreset() == slot { return current }
+            case .useCustom:
+                guard command.plan == nil else { throw ManagerWorldError.invalidFile }
+                if state.defaultPreset() == nil { return current }
+            }
+        } else if let fixture = command.fixtureID {
             guard current.play?.activeMatch == nil, current.nextFixture?.id == fixture,
                   current.play?.match(fixtureID: fixture) == nil else { throw ManagerLineupError.invalidFixture }
             if state.fixtureTactics(fixture)?.plan == command.plan { return current }
         } else {
             guard let plan = command.plan else { throw ManagerWorldError.invalidFile }
-            if state.teamTacticsPlan == plan { return current }
+            if (state.customTactics()?.plan ?? .balanced) == plan { return current }
         }
         state.tacticsSetups = (state.tacticsSetups ?? []) + [command]
         var next = current; next.preparation = state; next.revision += 1

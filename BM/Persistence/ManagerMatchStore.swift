@@ -170,10 +170,12 @@ import Foundation
         }
         var game = play.matches[index].game
         guard game.tactics?.openingPlan != nil || (command.defense == nil && command.attack == nil),
-              command.attack.map({ game.mayQueue($0) }) ?? true else { throw ManagerPlayError.invalidTransition }
+              command.attack.map({ game.mayQueue($0) }) ?? true,
+              game.acceptsTacticsScope(command.instruction, owner: current.controlledClubID) else { throw ManagerPlayError.invalidTransition }
         guard game.changesTactics(command.instruction, for: current.controlledClubID) else { return current }
         try ManagerMatchEngine.applyTacticsChange(&game, commandID: command.id,
-            batting: command.batting, pitching: command.pitching, defense: command.defense, attack: command.attack)
+            batting: command.batting, pitching: command.pitching, defense: command.defense, attack: command.attack,
+            batterID: command.batterID, fielderOrder: command.fielderOrder, battingChangesCount: command.battingChangesCount)
         let revision = current.revision + 1
         play.matches[index].game = game
         play.receipts.append(ManagerPlayReceipt(command: payload, resultRevision: revision,
