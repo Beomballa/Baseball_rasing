@@ -14,7 +14,8 @@ import XCTest
         proof.name = "isolated-host-arguments"; proof.lifetime = .keepAlways; add(proof)
     }
 
-    private func game(tactics: Bool = true, managed: Bool = true) throws -> ManagerMatchGame {
+    private func game(tactics: Bool = true, managed: Bool = true, opening: ManagerTacticsPlan? = nil,
+                      manageHome: Bool = false, seed: UInt64? = nil) throws -> ManagerMatchGame {
         let career = ManagerCareer(id: UUID(uuidString: "A3570000-0000-4000-8000-000000000004")!, name: "한지훈",
             teamID: "pro-stars", leagueID: "domestic-first", startDate: "2026-04-01", gameDate: "2026-04-01")
         let world = try ManagerWorldGeneration.make(for: career), fixture = try XCTUnwrap(world.fixtures.first)
@@ -23,9 +24,10 @@ import XCTest
             return ManagerMatchTeam(teamID: id, players: roster, lineup: lineup, starterID: lineup.rotation[0])
         }
         return try ManagerMatchEngine.make(fixture: fixture, home: team(fixture.homeID), away: team(fixture.awayID),
-            rules: ManagerMatchRules(version: tactics ? 4 : 3, maximumInnings: 9,
-                battingFatigueVersion: 1, pitchingVersion: 1, tacticsVersion: tactics ? 1 : nil),
-            seed: ManagerSeasonPlay.seed(world: world, fixture: fixture), managedTeamID: managed ? fixture.awayID : nil)
+            rules: ManagerMatchRules(version: opening != nil ? 5 : tactics ? 4 : 3, maximumInnings: 9,
+                battingFatigueVersion: 1, pitchingVersion: 1, tacticsVersion: tactics ? 1 : nil, battingChangeVersion: opening != nil ? 1 : nil),
+            seed: seed ?? ManagerSeasonPlay.seed(world: world, fixture: fixture),
+            managedTeamID: managed ? (manageHome ? fixture.homeID : fixture.awayID) : nil, openingTactics: opening)
     }
 
     func testNewPolicyRequiresItsStateAndLegacyNilRemainsDecodable() throws {
@@ -172,5 +174,135 @@ import XCTest
         XCTAssertNotNil(event.presentation?.play)
         XCTAssertNotNil(event.tactics)
         try sample.validate()
+    }
+
+    func testOpeningDeploymentChangesActualFieldersAndReplayAtTheSameContact() throws {
+        var paired = 0
+        for seed in 1...18 {
+            var normal = try game(opening: .balanced, manageHome: true, seed: UInt64(seed))
+            var shifted = try game(opening: ManagerTacticsPlan(batting: .balanced, pitching: .balanced, defense: .left),
+                                   manageHome: true, seed: UInt64(seed))
+            try ManagerMatchEngine.advancePlateAppearance(&normal, capturePresentation: true)
+            try ManagerMatchEngine.advancePlateAppearance(&shifted, capturePresentation: true)
+            let a = try XCTUnwrap(normal.events.first), b = try XCTUnwrap(shifted.events.first)
+            XCTAssertEqual(a.pitches, b.pitches)
+            XCTAssertEqual(a.rngAfter, b.rngAfter)
+            XCTAssertEqual(b.tactics?.defense, .left)
+            if let original = a.presentation?.play, let deployed = b.presentation?.play {
+                paired += 1
+                XCTAssertEqual(original.battedBall, deployed.battedBall)
+                XCTAssertEqual(deployed.fielders.compactMap { $0.first?.point }, ManagerDefensiveAlignment.left.positions)
+                XCTAssertNotEqual(original.fielders, deployed.fielders)
+                try shifted.validate()
+                var changed = shifted
+                changed.tactics?.openingPlan?.defense = .right
+                XCTAssertThrowsError(try changed.validate())
+            }
+        }
+        XCTAssertGreaterThan(paired, 0)
+        let base = DetailedFieldRules.positions
+        XCTAssertEqual(ManagerDefensiveAlignment.left.positions[5].x, base[5].x - 7)
+        XCTAssertEqual(ManagerDefensiveAlignment.right.positions[3].x, base[3].x + 7)
+        XCTAssertEqual(ManagerDefensiveAlignment.deep.positions[7].y, base[7].y + 14)
+        XCTAssertEqual(ManagerDefensiveAlignment.buntGuard.positions[4].y, base[4].y - 13)
+        XCTAssertEqual(ManagerDefensiveAlignment.infieldIn.positions[3].y, base[3].y - 8)
+    }
+
+    func testDeeperFieldingCanCatchIdenticalFlyThatNormalFieldingCannot() {
+        let hitter = FieldRunnerProfile(speed: 64, responsiblePitcher: "P")
+        func fly(_ alignment: ManagerDefensiveAlignment) -> MatchDetailedPlay {
+            DetailedFieldRules.resolveFly(half: 0, order: 0, landing: FieldPoint(x: 0, y: 86),
+                flight: 1.6, runners: [nil, nil, nil], batter: hitter, outs: 0, stats: nil,
+                defending: false, ownBatter: false, relayEnabled: true, positions: alignment.positions)
+        }
+        XCTAssertEqual(fly(.standard).fly?.caught, false)
+        XCTAssertEqual(fly(.deep).fly?.caught, true)
+    }
+
+    func testQueuedStrongSwingChangesTheSeededPAAndIsConsumedExactlyOnce() throws {
+        var changedResults = 0
+        for seed in 1...16 {
+            let plan = ManagerTacticsPlan(batting: .balanced, pitching: .balanced, preferredAttack: .aggressive)
+            var normal = try game(opening: plan, seed: UInt64(seed))
+            var ordered = normal
+            XCTAssertNil(normal.queuedAttack)
+            try ManagerMatchEngine.applyTacticsChange(&ordered, commandID: UUID(), batting: .balanced,
+                pitching: .balanced, attack: .aggressive)
+            XCTAssertEqual(ordered.rngState, normal.rngState)
+            XCTAssertTrue(ordered.events.isEmpty)
+            try ManagerMatchEngine.advancePlateAppearance(&ordered, capturePresentation: true)
+            try ManagerMatchEngine.advancePlateAppearance(&normal, capturePresentation: true)
+            let actual = try XCTUnwrap(ordered.events.first), control = try XCTUnwrap(normal.events.first)
+            if actual.pitches != control.pitches || actual.outcome != control.outcome
+                || actual.presentation?.play?.battedBall != control.presentation?.play?.battedBall { changedResults += 1 }
+            XCTAssertEqual(actual.tactics?.attack, .aggressive)
+            XCTAssertNil(ordered.queuedAttack)
+            try ManagerMatchEngine.advancePlateAppearance(&ordered)
+            XCTAssertNil(ordered.events.last?.tactics?.attack)
+            XCTAssertEqual(ordered.events.first, actual)
+            try ordered.validate()
+        }
+        XCTAssertGreaterThan(changedResults, 0)
+    }
+
+    func testBuntAndSacrificeFlyRequireLegalRunnersAndResolveThroughTheRealPitchLoop() throws {
+        var buntBalls = 0, sacrificeHits = 0
+        for seed in 1...35 {
+            var sample = try game(opening: .balanced, seed: UInt64(seed))
+            let command = UUID()
+            XCTAssertThrowsError(try ManagerMatchEngine.applyTacticsChange(&sample, commandID: command,
+                batting: .balanced, pitching: .balanced, attack: .bunt))
+            XCTAssertThrowsError(try ManagerMatchEngine.applyTacticsChange(&sample, commandID: command,
+                batting: .balanced, pitching: .balanced, attack: .sacrificeFly))
+            while sample.half == 0 && !sample.mayQueue(.bunt) {
+                try ManagerMatchEngine.advancePlateAppearance(&sample)
+            }
+            guard sample.mayQueue(.bunt) else { continue }
+            let history = sample.events
+            try ManagerMatchEngine.applyTacticsChange(&sample, commandID: command,
+                batting: .balanced, pitching: .balanced, attack: .bunt)
+            try ManagerMatchEngine.advancePlateAppearance(&sample, capturePresentation: true)
+            let event = try XCTUnwrap(sample.events.last)
+            XCTAssertEqual(Array(sample.events.dropLast()), history)
+            XCTAssertEqual(event.tactics?.attack, .bunt)
+            XCTAssertNotEqual(event.outcome, .homeRun)
+            if let ball = event.presentation?.play?.battedBall {
+                XCTAssertTrue(ball.kind == .bunt || ball.kind == .buntPop)
+                buntBalls += 1
+            }
+            if event.outcome == .sacrificeBunt {
+                let stats = sample.battingStats(for: event.batterID)
+                XCTAssertEqual(stats.sacrificeBunts, 1)
+                XCTAssertLessThan(stats.atBats, stats.plateAppearances)
+                try stats.validate()
+                sacrificeHits += 1
+            }
+            XCTAssertNil(sample.queuedAttack)
+            try sample.validate()
+        }
+        XCTAssertGreaterThan(buntBalls, 0)
+        XCTAssertGreaterThan(sacrificeHits, 0)
+        // Seek an actual legal 3B situation independently; the bunt probe stops at any first baserunner.
+        var lifted = 0
+        for seed in 1...40 {
+            var fly = try game(opening: .balanced, seed: UInt64(seed))
+            while fly.half == 0 && fly.outs < 2 && !fly.mayQueue(.sacrificeFly) {
+                try ManagerMatchEngine.advancePlateAppearance(&fly)
+            }
+            guard fly.mayQueue(.sacrificeFly) else { continue }
+            var control = fly
+            try ManagerMatchEngine.applyTacticsChange(&fly, commandID: UUID(), batting: .balanced,
+                pitching: .balanced, attack: .sacrificeFly)
+            try ManagerMatchEngine.advancePlateAppearance(&fly, capturePresentation: true)
+            try ManagerMatchEngine.advancePlateAppearance(&control, capturePresentation: true)
+            XCTAssertEqual(fly.events.last?.tactics?.attack, .sacrificeFly)
+            XCTAssertEqual(fly.events.last?.pitches, control.events.last?.pitches)
+            if let arced = fly.events.last?.presentation?.play?.battedBall,
+               let unaltered = control.events.last?.presentation?.play?.battedBall,
+               arced.angle > unaltered.angle { lifted += 1 }
+            let restored = try JSONDecoder().decode(ManagerMatchGame.self, from: JSONEncoder().encode(fly))
+            XCTAssertEqual(restored, fly); try restored.validate()
+        }
+        XCTAssertGreaterThan(lifted, 0)
     }
 }

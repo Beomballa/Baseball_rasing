@@ -119,6 +119,11 @@ import Foundation
         guard ManagerBattingSideTransition.permits(from: current, to: world, singleCommand: true) else {
             throw ManagerWorldError.conflict
         }
+        if let setups = current.preparation?.tacticsSetups {
+            guard Array((world.preparation?.tacticsSetups ?? []).prefix(setups.count)) == setups else {
+                throw ManagerWorldError.conflict
+            }
+        }
         if let training = current.training {
             guard let updated = world.training, updated.preservesPrefix(of: training) else { throw ManagerWorldError.conflict }
         }

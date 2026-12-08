@@ -85,6 +85,10 @@ import XCTest
         var rules = try XCTUnwrap(game["rules"] as? [String: Any])
         rules["version"] = 4; rules.removeValue(forKey: "battingChangeVersion")
         game["rules"] = rules; game.removeValue(forKey: "battingChanges")
+        var oldTactics = try XCTUnwrap(game["tactics"] as? [String: Any])
+        oldTactics.removeValue(forKey: "openingPlan")
+        oldTactics.removeValue(forKey: "openingSetupID")
+        game["tactics"] = oldTactics
         matches[0]["game"] = game; play["matches"] = matches; object["play"] = play
         let raw = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
         let legacy = try JSONDecoder().decode(ManagerWorld.self, from: raw)

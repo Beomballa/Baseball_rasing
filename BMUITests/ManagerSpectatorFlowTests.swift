@@ -1129,6 +1129,49 @@ final class ManagerSpectatorFlowTests: XCTestCase {
                 "oldScene": oldScene, "advanced": advanced, "reopened": official(app)], "actual-tactics-next-pa-and-readonly-current-scene")
     }
 
+    @MainActor private func tapLiveTacticsOption(_ id: String, _ app: XCUIApplication) {
+        let target = app.buttons[id], scroll = app.scrollViews["managerTacticsScroll"]
+        XCTAssertTrue(scroll.waitForExistence(timeout: 10))
+        for _ in 0..<8 where !target.exists { scroll.swipeUp(velocity: .slow) }
+        tap(target, app)
+    }
+
+    @MainActor func testLiveDefenseAndStrongAttackAffectSeparateActualPlateAppearances() {
+        let session = UUID(), app = launch("tactics", session: session); defer { app.terminate() }
+        let manager = open(app), initial = official(app)
+        seekLatest(app)
+        _ = openTactics(app)
+        tapLiveTacticsOption("managerLiveDefense-deep", app)
+        shot(app, "manager-live-deep-field-alignment")
+        tap(app.buttons["managerTacticsConfirm"], app, content: false)
+        let defensive = official(app)
+        assertTacticsKeepPA(initial, defensive)
+        XCTAssertEqual(defensive["nextDefensiveAlignment"], "deep")
+        XCTAssertEqual(number("receiptCount", defensive), number("receiptCount", initial) + 1)
+        tap(app.buttons["managerSpectatorNextHalf"], app, content: false)
+        wait("수비 반이닝 저장 및 공격 시작") { self.number("half", self.official(app)) == self.number("half", defensive) + 1 }
+        let offense = official(app)
+        XCTAssertEqual(offense["lastActualDefense"], "deep")
+        _ = openTactics(app)
+        tapLiveTacticsOption("managerLiveAttack-aggressive", app)
+        shot(app, "manager-live-next-pa-strong-attack")
+        tap(app.buttons["managerTacticsConfirm"], app, content: false)
+        let queued = official(app)
+        assertTacticsKeepPA(offense, queued)
+        XCTAssertEqual(queued["queuedAttack"], "aggressive")
+        tap(app.buttons["managerSpectatorPlayPause"], app, content: false)
+        wait("강공 지시한 실제 타석 저장") { self.number("events", self.official(app)) > self.number("events", queued) }
+        if spectator(app)["playing"] == "true" { tap(app.buttons["managerSpectatorPlayPause"], app, content: false) }
+        let actual = official(app)
+        XCTAssertEqual(number("events", actual), number("events", queued) + 1)
+        XCTAssertEqual(actual["lastActualAttack"], "aggressive")
+        XCTAssertEqual(actual["queuedAttack"], "")
+        app.terminate(); app.launch(); _ = open(app, manager: manager)
+        XCTAssertEqual(official(app), actual)
+        attach(["session": session.uuidString, "defensive": defensive, "offense": offense, "queued": queued,
+                "actual": actual], "manager-live-field-alignment-and-one-pa-order")
+    }
+
     @MainActor func testTacticsFailedWriteSameIntentRetryKeepsDraftAndAddsOneReceipt() {
         let session = UUID(), app = launch("tactics-failure", session: session); defer { app.terminate() }
         _ = open(app); let before = official(app)

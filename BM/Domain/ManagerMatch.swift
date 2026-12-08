@@ -103,7 +103,7 @@ enum ManagerMatchPitch: String, Codable {
 }
 
 enum ManagerMatchOutcome: String, Codable {
-    case walk, strikeout, single, double, triple, homeRun, groundOut, flyOut, fieldersChoice, sacrificeFly
+    case walk, strikeout, single, double, triple, homeRun, groundOut, flyOut, fieldersChoice, sacrificeFly, sacrificeBunt
 
     var hitBases: Int {
         switch self { case .single: 1; case .double: 2; case .triple: 3; case .homeRun: 4; default: 0 }
@@ -113,6 +113,7 @@ enum ManagerMatchOutcome: String, Codable {
         case .walk: "볼넷"; case .strikeout: "삼진"; case .single: "안타"; case .double: "2루타"
         case .triple: "3루타"; case .homeRun: "홈런"; case .groundOut: "땅볼 아웃"
         case .flyOut: "뜬공 아웃"; case .fieldersChoice: "야수 선택"; case .sacrificeFly: "희생 플라이"
+        case .sacrificeBunt: "희생 번트"
         }
     }
 }
@@ -162,6 +163,16 @@ struct ManagerMatchScene: Codable, Equatable {
             }
         }
         try play.validate()
+        if let alignment = event.tactics?.defense {
+            guard play.fielders.map({ $0.first?.point }) == alignment.positions.map(Optional.some) else {
+                throw ManagerMatchError.invalidRecord
+            }
+        }
+        if event.tactics?.attack == .bunt {
+            guard let kind = play.battedBall?.kind, kind == .bunt || kind == .buntPop else {
+                throw ManagerMatchError.invalidRecord
+            }
+        }
         let defenders = try game.defendingTeam.fielders(pitcherID: event.pitcherID)
         guard defenders.indices.contains(play.fielder),
               UUID(uuidString: defenders[play.fielder].id) == event.fielderID else { throw ManagerMatchError.invalidRecord }
@@ -223,7 +234,7 @@ struct ManagerMatchEvent: Codable, Equatable {
             switch pitch {
             case .ball: balls += 1
             case .calledStrike, .swingingStrike: strikes += 1
-            case .foul: strikes = min(2, strikes + 1)
+            case .foul: strikes = tactics?.attack == .bunt ? strikes + 1 : min(2, strikes + 1)
             case .inPlay: break
             }
             let terminal = balls == 4 || strikes == 3 || pitch == .inPlay
@@ -285,7 +296,9 @@ struct ManagerMatchGame: Codable, Equatable {
         } else if pitching != nil { throw ManagerMatchError.invalidRecord }
         if rules.tacticsVersion == 1 {
             guard let tactics, tactics.version == 1,
-                  tactics.managedTeamID == pitching?.managedTeamID else { throw ManagerMatchError.invalidRecord }
+                  tactics.managedTeamID == pitching?.managedTeamID,
+                  tactics.openingPlan == nil || (rules.version == 5 && tactics.managedTeamID != nil),
+                  tactics.openingSetupID == nil || tactics.openingPlan != nil else { throw ManagerMatchError.invalidRecord }
         } else if tactics != nil { throw ManagerMatchError.invalidRecord }
         if rules.battingChangeVersion == 1 {
             guard let battingChanges, battingChanges.version == 1,
@@ -294,7 +307,8 @@ struct ManagerMatchGame: Codable, Equatable {
         var replay = ManagerMatchGame(fixture: fixture, seed: seed, rngState: seed, rules: rules,
                                      home: home, away: away, inningRuns: Self.emptyInnings(rules))
         replay.pitching = pitching.map { ManagerMatchPitching(managedTeamID: $0.managedTeamID) }
-        replay.tactics = tactics.map { ManagerMatchTactics(managedTeamID: $0.managedTeamID) }
+        replay.tactics = tactics.map { ManagerMatchTactics(managedTeamID: $0.managedTeamID,
+            openingPlan: $0.openingPlan, openingSetupID: $0.openingSetupID) }
         replay.battingChanges = battingChanges.map { ManagerMatchBattingChanges(managedTeamID: $0.managedTeamID) }
         let changes = pitching?.changes ?? []
         let instructions = tactics?.changes ?? []
@@ -397,7 +411,7 @@ struct ManagerMatchGame: Codable, Equatable {
                   event.basesAfter == (outs == 2 ? [nil, nil, nil] : bases),
                   event.thirdOut == (outs == 2 ? .strikeout : .none) else { throw ManagerMatchError.invalidRecord }
         case .homeRun:
-            guard event.outsAdded == 0, after.isEmpty,
+            guard event.tactics?.attack != .bunt, event.outsAdded == 0, after.isEmpty,
                   event.scored == bases.reversed().compactMap({ $0 }) + [event.batterID],
                   event.rbi == event.scored.count, event.fielderID == nil else { throw ManagerMatchError.invalidRecord }
         default:
@@ -415,6 +429,15 @@ struct ManagerMatchGame: Codable, Equatable {
             }
             if event.outcome == .sacrificeFly {
                 guard !event.scored.isEmpty, outs < 2 else { throw ManagerMatchError.invalidRecord }
+            }
+            if event.outcome == .sacrificeBunt {
+                let advanced = !event.scored.isEmpty || bases.enumerated().contains { index, id in
+                    guard let id, let afterIndex = event.basesAfter.firstIndex(of: id) else { return false }
+                    return afterIndex > index
+                }
+                guard event.tactics?.attack == .bunt, outs < 2, retired == [event.batterID], advanced else {
+                    throw ManagerMatchError.invalidRecord
+                }
             }
             if wins { guard event.scored.count == awayScore - homeScore + 1, after.isEmpty else { throw ManagerMatchError.invalidRecord } }
         }
@@ -441,6 +464,7 @@ struct ManagerMatchGame: Codable, Equatable {
             counts.plateAppearances += 1; counts.rbi += event.rbi
             if event.outcome == .walk { counts.walks += 1; continue }
             if event.outcome == .sacrificeFly { counts.sacrificeFlies += 1; continue }
+            if event.outcome == .sacrificeBunt { counts.sacrificeBunts = (counts.sacrificeBunts ?? 0) + 1; continue }
             counts.atBats += 1
             switch event.outcome {
             case .single: counts.singles += 1

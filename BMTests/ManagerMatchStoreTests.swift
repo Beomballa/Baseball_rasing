@@ -620,4 +620,53 @@ import XCTest
         proof.name = "manager-training-legacy-and-new-match-state"; proof.lifetime = .keepAlways; add(proof)
     }
 
+
+    func testTacticsSetupSeparatesDefaultAndFixtureAndNeverRewritesStartedGame() throws {
+        let directory = try folder()
+        let profile = directory.appendingPathComponent("manager.json"), owner = career()
+        var reject = false
+        let store = ManagerWorldStore(profileURL: profile) { data, target in
+            if reject && target.pathExtension == "json" { throw CocoaError(.fileWriteNoPermission) }
+            try data.write(to: target, options: .atomic)
+        }
+        let world = try prepared(store, career: owner)
+        let fixture = try XCTUnwrap(world.nextFixture)
+        let team = ManagerTacticsPlan(batting: .contact, pitching: .attack, defense: .left, preferredAttack: .bunt)
+        let today = ManagerTacticsPlan(batting: .power, pitching: .lure, defense: .deep, preferredAttack: .aggressive)
+        func command(_ world: ManagerWorld, fixture: UUID? = nil, plan: ManagerTacticsPlan?) -> ManagerSaveTacticsSetup {
+            ManagerSaveTacticsSetup(id: UUID(), expectedRevision: world.revision, expectedGameDate: world.gameDate,
+                fixtureID: fixture, plan: plan)
+        }
+        let defaultCommand = command(world, plan: team)
+        reject = true
+        XCTAssertThrowsError(try store.saveTacticsSetup(defaultCommand, for: owner))
+        XCTAssertEqual(try store.load(for: owner), world)
+        reject = false
+        let defaultSaved = try store.saveTacticsSetup(defaultCommand, for: owner)
+        XCTAssertEqual(try store.saveTacticsSetup(defaultCommand, for: owner), defaultSaved)
+        XCTAssertEqual(defaultSaved.preparation?.confirmations, world.preparation?.confirmations)
+        let override = command(defaultSaved, fixture: fixture.id, plan: today)
+        let applied = try store.saveTacticsSetup(override, for: owner)
+        XCTAssertEqual(applied.preparation?.teamTacticsPlan, team)
+        XCTAssertEqual(applied.preparation?.effectiveTactics(fixture.id)?.plan, today)
+        let reset = try store.saveTacticsSetup(command(applied, fixture: fixture.id, plan: nil), for: owner)
+        XCTAssertEqual(reset.preparation?.effectiveTactics(fixture.id)?.plan, team)
+        let restoredOverride = try store.saveTacticsSetup(command(reset, fixture: fixture.id, plan: today), for: owner)
+        let started = try store.startMatch(startCommand(restoredOverride), for: owner)
+        let fixed = try XCTUnwrap(started.play?.activeMatch?.game)
+        XCTAssertEqual(fixed.currentTactics(for: owner.teamID), today)
+        XCTAssertNil(fixed.queuedAttack)
+        XCTAssertThrowsError(try store.saveTacticsSetup(command(started, fixture: fixture.id, plan: nil), for: owner))
+        let edited = try store.saveTacticsSetup(command(started, plan: .balanced), for: owner)
+        XCTAssertEqual(edited.play, started.play)
+        XCTAssertEqual(edited.preparation?.teamTacticsPlan, .balanced)
+        let next = try store.advancePlateAppearance(advanceCommand(edited), for: owner)
+        XCTAssertEqual(next.play?.activeMatch?.game.tactics?.openingPlan, today)
+        XCTAssertEqual(try ManagerWorldStore(profileURL: profile).load(for: owner), next)
+        var removedHistory = next
+        removedHistory.preparation?.tacticsSetups?.removeFirst()
+        removedHistory.revision += 1
+        XCTAssertThrowsError(try store.commit(removedHistory, for: owner, expectedRevision: next.revision))
+        XCTAssertEqual(try ManagerWorldStore(profileURL: profile).load(for: owner), next)
+    }
 }

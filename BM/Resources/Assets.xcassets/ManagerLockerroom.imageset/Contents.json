@@ -1,0 +1,6 @@
+{
+  "images" : [
+    { "filename" : "manager-lockerroom.png", "idiom" : "universal" }
+  ],
+  "info" : { "author" : "xcode", "version" : 1 }
+}

@@ -112,7 +112,7 @@ struct ManagerSeasonPlay: Codable, Equatable {
         try require(version == 1 && adopted >= GameDate(world.startDate) && adopted <= current)
         try require(!receipts.isEmpty && Set(receipts.map(\.id)).count == receipts.count)
         try require(Set(matches.map { $0.game.fixture.id }).count == matches.count)
-        let prepIDs = (world.preparation?.defaults.map { [$0.id] } ?? []) + (world.preparation?.confirmations.map(\.id) ?? [])
+        let prepIDs = world.preparation?.commandIDs ?? []
         try require(Set(receipts.map(\.id)).isDisjoint(with: Set(prepIDs)))
         try require(Set(receipts.map(\.id)).isDisjoint(with: Set(world.training?.receipts.map(\.id) ?? [])))
         try require(matches.filter { !$0.game.complete }.count <= 1)
@@ -131,6 +131,11 @@ struct ManagerSeasonPlay: Codable, Equatable {
             }
             if let tactics = game.tactics {
                 try require(tactics.managedTeamID == (game.fixture.includes(world.controlledClubID) ? world.controlledClubID : nil))
+                if let plan = tactics.openingPlan {
+                    guard let start = match.startCommand else { throw ManagerWorldError.invalidFile }
+                    let saved = world.preparation?.effectiveTactics(game.fixture.id, asOf: start.expectedRevision)
+                    try require(plan == (saved?.plan ?? .balanced) && tactics.openingSetupID == saved?.id)
+                }
             }
             if let battingChanges = game.battingChanges {
                 try require(battingChanges.managedTeamID == (game.fixture.includes(world.controlledClubID) ? world.controlledClubID : nil))
@@ -264,7 +269,7 @@ struct ManagerSeasonPlay: Codable, Equatable {
                 try require(receipt.closedDates.isEmpty && receipt.closedFixtureIDs.isEmpty)
                 try require(tactics.changes.filter {
                     $0.commandID == value.id && $0.eventCount == count
-                        && $0.batting == value.batting && $0.pitching == value.pitching
+                        && $0 == value.instruction
                 }.count == 1)
             case .changeBatter(let value):
                 guard let match = match(fixtureID: value.fixtureID), started.contains(value.fixtureID),
@@ -309,8 +314,7 @@ struct ManagerSeasonPlay: Codable, Equatable {
             }
             try require(instructions.count == commands.count)
             for (instruction, command) in zip(instructions, commands) {
-                try require(instruction.commandID == command.id && instruction.eventCount == command.expectedEventCount
-                    && instruction.batting == command.batting && instruction.pitching == command.pitching)
+                try require(instruction == command.instruction)
             }
         }
         for match in matches where match.game.fixture.includes(world.controlledClubID) {

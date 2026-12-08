@@ -598,6 +598,10 @@ EXACT_PATHS.add("BM/Resources/Assets.xcassets/ManagerStadiumA.imageset/Contents.
 ART_HASHES["BM/Resources/Assets.xcassets/ManagerStadiumA.imageset/stadium.png"] = "d020aae6bfa8bfe5ad6b91c1a35c90a3028094ddad787dee0874d055b8fcfb19"
 
 
+# Approved manager-only locker room artwork.
+EXACT_PATHS.add("BM/Resources/Assets.xcassets/ManagerLockerroom.imageset/Contents.json")
+ART_HASHES["BM/Resources/Assets.xcassets/ManagerLockerroom.imageset/manager-lockerroom.png"] = "94c3e230224edbbd8d23d4e97be9f4b9acef29fe9726e45b6c7c8282408c3f14"
+
 def main() -> int:
     names = git("diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z").split(b"\0")
     failures = []

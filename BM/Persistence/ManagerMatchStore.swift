@@ -24,11 +24,13 @@ import Foundation
         var decisions: [ManagerClubAILineupDecision] = []
         let home = try playTeam(fixture.homeID, in: starting, play: play, confirmation: confirmation, decisions: &decisions)
         let away = try playTeam(fixture.awayID, in: starting, play: play, confirmation: confirmation, decisions: &decisions)
+        let setup = current.preparation?.effectiveTactics(fixture.id)
         let game = try ManagerMatchEngine.make(fixture: fixture, home: home, away: away,
             rules: ManagerMatchRules(version: 5, maximumInnings: 9,
                                      battingFatigueVersion: current.training == nil ? nil : 1,
                                      pitchingVersion: 1, tacticsVersion: 1, battingChangeVersion: 1),
-            seed: ManagerSeasonPlay.seed(world: current, fixture: fixture), managedTeamID: current.controlledClubID)
+            seed: ManagerSeasonPlay.seed(world: current, fixture: fixture), managedTeamID: current.controlledClubID,
+            openingTactics: setup?.plan ?? .balanced, openingSetupID: setup?.id)
         let resultRevision = current.revision + 1
         play.matches.append(ManagerPlayedMatch(game: game, startCommand: command, confirmation: confirmation,
             startedRevision: resultRevision, completedRevision: nil,
@@ -167,10 +169,11 @@ import Foundation
             throw ManagerPlayError.invalidTransition
         }
         var game = play.matches[index].game
-        let plan = ManagerTacticsPlan(batting: command.batting, pitching: command.pitching)
-        guard game.currentTactics(for: current.controlledClubID) != plan else { return current }
+        guard game.tactics?.openingPlan != nil || (command.defense == nil && command.attack == nil),
+              command.attack.map({ game.mayQueue($0) }) ?? true else { throw ManagerPlayError.invalidTransition }
+        guard game.changesTactics(command.instruction, for: current.controlledClubID) else { return current }
         try ManagerMatchEngine.applyTacticsChange(&game, commandID: command.id,
-            batting: command.batting, pitching: command.pitching)
+            batting: command.batting, pitching: command.pitching, defense: command.defense, attack: command.attack)
         let revision = current.revision + 1
         play.matches[index].game = game
         play.receipts.append(ManagerPlayReceipt(command: payload, resultRevision: revision,
@@ -221,8 +224,7 @@ import Foundation
             guard receipt.command == command else { throw ManagerWorldError.conflict }
             return true
         }
-        guard world.preparation?.defaults?.id != command.id,
-              world.preparation?.confirmations.contains(where: { $0.id == command.id }) != true,
+        guard world.preparation?.commandIDs.contains(command.id) != true,
               world.training?.receipts.contains(where: { $0.id == command.id }) != true else { throw ManagerWorldError.conflict }
         return false
     }

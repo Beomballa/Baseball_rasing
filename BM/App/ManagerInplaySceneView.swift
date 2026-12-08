@@ -60,6 +60,11 @@ import SwiftUI
         let initial = half.isMultiple(of: 2) ? game.home : game.away
         return game.effectiveTeam(teamID: initial.teamID, atEventCount: event?.number ?? game.events.count) ?? initial
     }
+    private var defensiveAlignment: ManagerDefensiveAlignment {
+        if let event { return event.tactics?.defense ?? .standard }
+        return game.currentTactics(for: defending.teamID).alignment
+    }
+    private var fielderPositions: [FieldPoint] { defensiveAlignment.positions }
     private var ownFielding: Bool { (half.isMultiple(of: 2) ? game.home.teamID : game.away.teamID) == managedTeamID }
     private var stadium: StadiumIdentity { StadiumIdentity(homeTeamID: game.home.teamID) }
     private var fieldLayout: InplayFieldLayout { InplayStadiumArt.layout(for: stadium, requested: .portrait) }
@@ -187,10 +192,11 @@ import SwiftUI
             let batting = self.batting, defending = self.defending
             let board = InplayStadiumArt.draw(in: context, size: size, stadium: stadium)
             InplayStadiumArt.drawScore("PLAY BALL", in: context, size: size, board: board, homeRun: false)
-            for index in DetailedFieldRules.positions.indices {
+            let positions = fielderPositions
+            for index in positions.indices {
                 let position = DetailedFieldRules.names[index]
                 let id = position == "P" ? (event?.pitcherID ?? game.currentPitcherID(for: defending)) : defending.lineup.defense[position]
-                drawPreparedActor(context, point: DetailedFieldRules.positions[index], motion: preparationMotion(index),
+                drawPreparedActor(context, point: positions[index], motion: preparationMotion(index),
                           size: size, teamOwn: ownFielding, own: ownFielding && index == 0,
                           number: id.flatMap { defending.player($0)?.number } ?? index + 1, kind: index == 1 ? "catcher" : "fielder")
             }
@@ -237,7 +243,7 @@ import SwiftUI
         let fielders = DetailedFieldRules.names.map { position in
             (position == "P" ? (event?.pitcherID ?? game.currentPitcherID(for: defending)) : defending.lineup.defense[position])?.uuidString ?? ""
         }.joined(separator: ",")
-        return "\(game.fixture.id):\(event?.number ?? -1):\(managedTeamID):\(batterKey):\(fielders)"
+        return "\(game.fixture.id):\(event?.number ?? -1):\(managedTeamID):\(batterKey):\(fielders):\(defensiveAlignment.rawValue)"
     }
 
     private func preparationMotion(_ index: Int) -> FieldSpriteMotion {
@@ -337,7 +343,8 @@ import SwiftUI
                 requests[request.key] = request
             }
         }
-        for index in DetailedFieldRules.positions.indices {
+        let positions = fielderPositions
+        for index in positions.indices {
             let position = DetailedFieldRules.names[index]
             let id = position == "P" ? (event?.pitcherID ?? game.currentPitcherID(for: defending)) : defending.lineup.defense[position]
             let number = id.flatMap { defending.player($0)?.number } ?? index + 1
@@ -350,7 +357,7 @@ import SwiftUI
                 : index == 1 ? [0.0, 0.5, 1].map { FieldSpriteMotion(facing: .north, stage: .catchBall, progress: $0) }
                 : [.init(facing: .south, stage: .ready)]
             for motion in motions {
-                collect(point: DetailedFieldRules.positions[index], motion: motion, teamOwn: ownFielding,
+                collect(point: positions[index], motion: motion, teamOwn: ownFielding,
                         own: ownFielding && index == 0, number: number, kind: kind)
             }
         }

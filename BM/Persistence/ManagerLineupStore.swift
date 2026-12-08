@@ -9,7 +9,7 @@ import Foundation
             guard saved == command else { throw ManagerWorldError.conflict }
             return current
         }
-        guard !preparation.confirmations.contains(where: { $0.id == command.id }) else { throw ManagerWorldError.conflict }
+        guard !preparation.commandIDs.contains(command.id) else { throw ManagerWorldError.conflict }
         guard current.play?.activeMatch == nil else { throw ManagerPlayError.invalidTransition }
         guard current.play?.receipts.contains(where: { $0.id == command.id }) != true,
               current.training?.receipts.contains(where: { $0.id == command.id }) != true else { throw ManagerWorldError.conflict }
@@ -33,7 +33,7 @@ import Foundation
             guard saved == command else { throw ManagerWorldError.conflict }
             return current
         }
-        guard preparation.defaults?.id != command.id else { throw ManagerWorldError.conflict }
+        guard !preparation.commandIDs.contains(command.id) else { throw ManagerWorldError.conflict }
         guard current.play?.activeMatch == nil else { throw ManagerPlayError.invalidTransition }
         guard current.play?.receipts.contains(where: { $0.id == command.id }) != true,
               current.training?.receipts.contains(where: { $0.id == command.id }) != true else { throw ManagerWorldError.conflict }
@@ -53,6 +53,31 @@ import Foundation
         state.confirmations.append(command)
         next.preparation = state
         next.revision += 1
+        try commit(next, for: career, expectedRevision: command.expectedRevision)
+        return next
+    }
+
+    func saveTacticsSetup(_ command: ManagerSaveTacticsSetup, for career: ManagerCareer) throws -> ManagerWorld {
+        guard let current = try load(for: career) else { throw ManagerWorldError.missingWorld }
+        var state = current.preparation ?? ManagerPreparationState()
+        if let saved = state.tacticsSetups?.first(where: { $0.id == command.id }) {
+            guard saved == command else { throw ManagerWorldError.conflict }
+            return current
+        }
+        guard !state.commandIDs.contains(command.id),
+              current.play?.receipts.contains(where: { $0.id == command.id }) != true,
+              current.training?.receipts.contains(where: { $0.id == command.id }) != true else { throw ManagerWorldError.conflict }
+        try requireCurrent(command.expectedRevision, date: command.expectedGameDate, in: current)
+        if let fixture = command.fixtureID {
+            guard current.play?.activeMatch == nil, current.nextFixture?.id == fixture,
+                  current.play?.match(fixtureID: fixture) == nil else { throw ManagerLineupError.invalidFixture }
+            if state.fixtureTactics(fixture)?.plan == command.plan { return current }
+        } else {
+            guard let plan = command.plan else { throw ManagerWorldError.invalidFile }
+            if state.teamTacticsPlan == plan { return current }
+        }
+        state.tacticsSetups = (state.tacticsSetups ?? []) + [command]
+        var next = current; next.preparation = state; next.revision += 1
         try commit(next, for: career, expectedRevision: command.expectedRevision)
         return next
     }

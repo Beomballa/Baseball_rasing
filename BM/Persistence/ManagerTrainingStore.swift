@@ -8,8 +8,7 @@ import Foundation
             guard receipt.command == command else { throw ManagerWorldError.conflict }
             return current
         }
-        guard current.preparation?.defaults?.id != command.id,
-              current.preparation?.confirmations.contains(where: { $0.id == command.id }) != true,
+        guard current.preparation?.commandIDs.contains(command.id) != true,
               current.play?.receipts.contains(where: { $0.id == command.id }) != true else {
             throw ManagerWorldError.conflict
         }

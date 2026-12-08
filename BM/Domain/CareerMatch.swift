@@ -1204,6 +1204,7 @@ struct MatchBattingCounts:Codable,Equatable {
     var plateAppearances=0,atBats=0,singles=0,doubles=0,triples=0,homeRuns=0,walks=0,strikeouts=0
     var runs=0,rbi=0,sacrificeFlies=0,reachedOnError=0,fieldersChoices=0
     var hitByPitch: Int? = nil
+    var sacrificeBunts: Int? = nil
     var stolenBases: Int? = nil
     var caughtStealing: Int? = nil
     var hits:Int {singles+doubles+triples+homeRuns}
@@ -1217,13 +1218,14 @@ struct MatchBattingCounts:Codable,Equatable {
     mutating func add(_ other:Self) {
         for key in Self.keys { self[keyPath:key] += other[keyPath:key] }
         if hitByPitch != nil || other.hitByPitch != nil { hitByPitch = (hitByPitch ?? 0) + (other.hitByPitch ?? 0) }
+        if sacrificeBunts != nil || other.sacrificeBunts != nil { sacrificeBunts = (sacrificeBunts ?? 0) + (other.sacrificeBunts ?? 0) }
         if stolenBases != nil || other.stolenBases != nil { stolenBases = (stolenBases ?? 0) + (other.stolenBases ?? 0) }
         if caughtStealing != nil || other.caughtStealing != nil { caughtStealing = (caughtStealing ?? 0) + (other.caughtStealing ?? 0) }
     }
     func validate() throws {
         guard Self.keys.allSatisfy({(0...100_000).contains(self[keyPath:$0])}),
-              [stolenBases,caughtStealing].allSatisfy({(0...100_000).contains($0 ?? 0)}),
-              (0...100_000).contains(hitByPitch ?? 0), plateAppearances == atBats+walks+sacrificeFlies+(hitByPitch ?? 0),
+              [stolenBases,caughtStealing,sacrificeBunts].allSatisfy({(0...100_000).contains($0 ?? 0)}),
+              (0...100_000).contains(hitByPitch ?? 0), plateAppearances == atBats+walks+sacrificeFlies+(hitByPitch ?? 0)+(sacrificeBunts ?? 0),
               hits+strikeouts+reachedOnError+fieldersChoices <= atBats else {throw MatchError.invalidRecord}
     }
 }

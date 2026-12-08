@@ -12,6 +12,7 @@ struct ManagerHomeView: View {
     @State private var page: String?
     @State private var opener: String?
     @State private var showingPreparation = false
+    @State private var showingTactics = false
     @State private var gameRoute: GameRoute?
     @State private var showingSeason = false
     @State private var showingTraining = false
@@ -69,14 +70,14 @@ struct ManagerHomeView: View {
                         focused = new == nil ? opener : "destination"
                     }
             }
-            if let world, failure == nil, page == nil { dateFooter(world, width: viewport.size.width) }
+            if world != nil, failure == nil, page == nil { lockerDock }
           }.frame(width: viewport.size.width, height: viewport.size.height)
         }
         .foregroundStyle(ink).tint(gold)
         .background {
             if page == nil {
                 GeometryReader { viewport in
-                    Image("EntryLocker").resizable().interpolation(.none).scaledToFill()
+                    Image("ManagerLockerroom").resizable().interpolation(.none).scaledToFill()
                         .frame(width: viewport.size.width, height: viewport.size.height).clipped()
                 }.ignoresSafeArea()
             } else {
@@ -89,6 +90,12 @@ struct ManagerHomeView: View {
             if let world {
                 ManagerPreparationView(career: career, profileURL: profileURL, initialWorld: world, write: write,
                     onChange: { self.world = $0 }, onClose: { showingPreparation = false })
+            }
+        }
+        .fullScreenCover(isPresented: $showingTactics, onDismiss: { focused = "tactics" }) {
+            if let world {
+                ManagerTacticsSetupView(career: career, store: commandStore, world: world, fixture: nil,
+                    onChange: { accept($0) }, onClose: { showingTactics = false })
             }
         }
         .fullScreenCover(item: $gameRoute, onDismiss: gameDidClose) { route in
@@ -133,38 +140,30 @@ struct ManagerHomeView: View {
     }
 
     private func header(width: CGFloat) -> some View {
-        Group {
-            if typeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 8) {
-                    EntryBrand(width: min(180, width * 0.48), proportion: 1)
-                    navigationButton
-                }
-            } else {
-                HStack(spacing: 12) {
-                    EntryBrand(width: min(180, width * 0.46), proportion: 1)
-                    Spacer(minLength: 0)
-                    navigationButton
-                }
-            }
-        }.padding(12).frame(width: width).background(page == nil ? Color(hex: 0x2d2018) : ManagerInfoPalette.canvas)
-    }
-
-    @ViewBuilder private var navigationButton: some View {
-        if page != nil {
-            Button("감독실") { page = nil }
-                .buttonStyle(ManagementButtonStyle(variant: .secondary)).accessibilityIdentifier("managerWorldReturn")
-        } else {
-            Button("감독 선택", action: onReturn)
-                .buttonStyle(ManagementButtonStyle(variant: .secondary))
-                .accessibilityIdentifier("managerReturnToRoster").accessibilityValue(qaValue(career.id.uuidString))
-        }
+        HStack(spacing: 8) {
+            Button {
+                if page != nil { page = nil } else { onReturn() }
+            } label: {
+                HStack(spacing: 2) {
+                    Image(systemName: "chevron.left").foregroundStyle(gold).accessibilityHidden(true)
+                    EntryBrand(width: min(160, width * 0.46), proportion: 1)
+                        .accessibilityHidden(true)
+                }.frame(minHeight: 44).padding(.trailing, 8).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+                .accessibilityLabel("베이스볼 로드")
+                .accessibilityHint(page == nil ? "감독 선택으로 이동" : "라커룸으로 이동")
+                .accessibilityIdentifier(page == nil ? "managerReturnToRoster" : "managerWorldReturn")
+                .accessibilityValue(page == nil ? qaValue(career.id.uuidString) : "")
+            Spacer(minLength: 0)
+        }.padding(.horizontal, 12).padding(.vertical, 4)
+            .frame(width: width).background(ManagerInfoPalette.canvas)
     }
 
     private var identity: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 12) { clubIdentity; Spacer(minLength: 0); dateLabel }
             VStack(alignment: .leading, spacing: 8) { clubIdentity; dateLabel }
-        }.padding(16).background(page == nil ? panel : ManagerInfoPalette.panel)
+        }.padding(16).background(page == nil ? ManagerInfoPalette.canvas.opacity(0.86) : ManagerInfoPalette.panel)
             .id("worldTitle")
     }
 
@@ -193,7 +192,8 @@ struct ManagerHomeView: View {
     }
 
     private func dashboard(_ world: ManagerWorld) -> some View {
-        VStack(spacing: 0) {
+        VStack(spacing: 12) {
+            tacticsBoard(world.preparation?.teamTacticsPlan ?? .balanced)
             VStack(alignment: .leading, spacing: 14) {
                 if let startFailure {
                     Text(startFailure).managementFont(.body).fixedSize(horizontal: false, vertical: true)
@@ -240,8 +240,12 @@ struct ManagerHomeView: View {
                         Text(starter?.name ?? "미확정").accessibilityIdentifier("managerConfirmedStarter")
                             .accessibilityValue(qaValue(starter?.id.uuidString ?? ""))
                     }.managementFont(.label)
+                    if fixture.date > world.gameDate {
+                        dateButton(.nextGameDate, target: try? world.advanceDateTarget(kind: .nextGameDate))
+                    }
                     Button("경기 준비") { show("prepare") }
-                        .buttonStyle(ManagementButtonStyle()).accessibilityIdentifier("managerWorldPrepare")
+                        .buttonStyle(ManagementButtonStyle(variant: fixture.date == world.gameDate ? .primary : .secondary))
+                        .accessibilityIdentifier("managerWorldPrepare")
                         .disabled(world.play?.match(fixtureID: fixture.id) != nil || saving)
                         .accessibilityFocused($focused, equals: "prepare").id("prepare")
                     if let record = world.play?.match(fixtureID: fixture.id) {
@@ -268,7 +272,17 @@ struct ManagerHomeView: View {
                 } else {
                     Text("예정된 다음 경기가 없습니다. 저장된 결과는 시즌에서 확인할 수 있습니다.").managementFont(.body)
                 }
-            }.padding(16).background(panel)
+                if (displayFixture(world)?.date ?? world.gameDate) <= world.gameDate,
+                   let target = try? world.advanceDateTarget(kind: .nextGameDate) {
+                    dateButton(.nextGameDate, target: target)
+                }
+                if let day = try? world.advanceDateTarget(kind: .oneDay) {
+                    dateButton(.oneDay, target: day)
+                } else if world.play?.activeMatch == nil, world.nextFixture == nil {
+                    Text(dateLockReason(world)).managementFont(.helper)
+                }
+            }.padding(16).background(ManagerInfoPalette.canvas.opacity(0.94))
+                .overlay(Rectangle().strokeBorder(ManagerInfoPalette.rule))
             VStack(alignment: .leading, spacing: 8) {
                 Text("훈련·휴식").managementFont(.sectionTitle)
                 if let training = world.training {
@@ -280,19 +294,33 @@ struct ManagerHomeView: View {
                 }
             }.frame(maxWidth: .infinity, alignment: .leading).padding(16).background(panel)
                 .accessibilityIdentifier("managerTrainingHomeSummary")
-            VStack(spacing: 10) {
-                if typeSize.isAccessibilitySize {
-                    ForEach(["roster", "training", "market", "season"], id: \.self) { menu($0) }
-                } else {
-                    HStack(spacing: 10) { menu("roster"); menu("training") }
-                    HStack(spacing: 10) { menu("market"); menu("season") }
-                }
-            }.padding(16)
             Text("선수단 \(world.roster(career.teamID).count)명 · 시즌 \(world.rules.gamesPerTeam)경기")
                 .managementFont(.label).padding(12).background(Color(hex: 0x36271c))
                 .accessibilityIdentifier("managerWorldSummary")
                 .accessibilityValue(qaValue(world.id.uuidString + "/" + String(world.revision)))
-        }
+        }.padding(.horizontal, 16).padding(.vertical, 12)
+    }
+
+    private func tacticsBoard(_ plan: ManagerTacticsPlan) -> some View {
+        VStack(spacing: 8) {
+            Text("내 팀 전술").managementFont(.sectionTitle).foregroundStyle(gold)
+                .accessibilityAddTraits(.isHeader)
+            let values = ["타격 " + plan.batting.label, "투구 " + plan.pitching.label,
+                          "작전 " + plan.recommendation.label, "수비 " + plan.alignment.label]
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: typeSize.isAccessibilitySize ? 1 : 2)) {
+                ForEach(values, id: \.self) { value in
+                    Text(value).managementFont(.label).fixedSize(horizontal: false, vertical: true)
+                }
+            }.accessibilityElement(children: .ignore)
+                .accessibilityLabel("저장된 팀 기본 전술")
+                .accessibilityValue(values.joined(separator: ", "))
+                .accessibilityIdentifier("managerTeamTacticsSummary")
+            Button("전술 관리") { showingTactics = true }
+                .buttonStyle(ManagementButtonStyle(variant: .secondary, compact: true))
+                .accessibilityIdentifier("managerTeamTacticsOpen")
+                .accessibilityFocused($focused, equals: "tactics")
+        }.padding(12).background(ManagerInfoPalette.canvas.opacity(0.94))
+            .overlay(Rectangle().strokeBorder(Color(hex: 0xbd9362)))
     }
 
     private func team(_ id: String, role: String) -> some View {
@@ -305,15 +333,25 @@ struct ManagerHomeView: View {
         }.frame(maxWidth: .infinity)
     }
 
-    private func menu(_ key: String) -> some View {
+    private var lockerDock: some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 0), count: typeSize.isAccessibilitySize ? 2 : 4), spacing: 0) {
+            menu("roster", icon: "person.2.fill")
+            menu("training", icon: "figure.strengthtraining.traditional")
+            menu("schedule", icon: "calendar")
+            menu("season", icon: "chart.bar.fill")
+        }.background(ManagerInfoPalette.canvas)
+            .overlay(alignment: .top) { Rectangle().fill(ManagerInfoPalette.rule).frame(height: 1) }
+            .accessibilityIdentifier("managerLockerDock")
+    }
+
+    private func menu(_ key: String, icon: String) -> some View {
         Button { show(key) } label: {
-            VStack(alignment: .leading, spacing: 5) {
-                Text(title(key)).managementFont(.sectionTitle)
-                Text(["roster": "등록 명단", "training": "훈련 계획", "market": "영입 후보", "season": "일정과 순위"][key]!)
-                    .managementFont(.label).foregroundStyle(Color(hex: 0xe3caaa))
-            }.frame(maxWidth: .infinity, minHeight: 56, alignment: .leading).padding(12).contentShape(Rectangle())
-        }.buttonStyle(.plain).background(Color(hex: 0x36271c))
-            .overlay(Rectangle().strokeBorder(Color(hex: 0xbd9362), lineWidth: 1))
+            VStack(spacing: 4) {
+                Image(systemName: icon).foregroundStyle(gold).accessibilityHidden(true)
+                Text(title(key)).managementFont(.label).multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }.padding(5).frame(maxWidth: .infinity, minHeight: 48).contentShape(Rectangle())
+        }.buttonStyle(.plain)
             .accessibilityIdentifier("managerWorld-" + key).accessibilityFocused($focused, equals: key).id(key)
     }
 
@@ -329,6 +367,9 @@ struct ManagerHomeView: View {
                 Text("\(world.roster(career.teamID).count)명 · 투수 12명 · 야수 14명")
                     .managementFont(.label).accessibilityIdentifier("managerRosterCount")
                 ManagerInfoRosterView(world: world, teamID: career.teamID)
+                Button("영입 시장") { show("market") }
+                    .buttonStyle(ManagementButtonStyle(variant: .secondary))
+                    .accessibilityIdentifier("managerWorld-market")
             } else {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("영입·계약 명령 미연결")
@@ -355,26 +396,14 @@ struct ManagerHomeView: View {
                 .buttonStyle(ManagementButtonStyle()).disabled(confirmed == nil || saving || world.play?.activeMatch != nil)
                 .accessibilityIdentifier("managerMatchStart").accessibilityValue(qaValue(fixture.id.uuidString))
             if confirmed == nil { Text("오늘의 경기 편성을 확정하면 시작할 수 있습니다.").managementFont(.helper) }
-        } else { Text("미래 경기입니다. 경기일로 날짜를 진행한 뒤 시작할 수 있습니다.").managementFont(.helper) }
-    }
-
-    private func dateFooter(_ world: ManagerWorld, width: CGFloat) -> some View {
-        let day = try? world.advanceDateTarget(kind: .oneDay)
-        let next = try? world.advanceDateTarget(kind: .nextGameDate)
-        return VStack(alignment: .leading, spacing: 8) {
-            if typeSize.isAccessibilitySize || width < 360 {
-                VStack(spacing: 8) { dateButton(.oneDay, target: day); dateButton(.nextGameDate, target: next) }
-            } else { HStack(alignment: .top, spacing: 8) { dateButton(.oneDay, target: day); dateButton(.nextGameDate, target: next) } }
-            Text(day == nil && next == nil ? dateLockReason(world) : "경기는 자동으로 시작하지 않습니다.")
-                .managementFont(.helper).fixedSize(horizontal: false, vertical: true)
-        }.padding(12).frame(width: width).background(page == nil ? Color(hex: 0x2d2018) : ManagerInfoPalette.canvas)
+        }
     }
 
     private func dateButton(_ kind: ManagerAdvanceDateKind, target: String?) -> some View {
-        let title = kind == .oneDay ? "하루 진행" : "다음 경기일"
-        return Button(target.map { title + "\n" + $0 } ?? title) {
+        let title = kind == .oneDay ? "하루 넘기기" : "다음 경기일로 이동"
+        return Button(title) {
             requestedDateKind = kind; confirmingDate = true
-        }.buttonStyle(ManagementButtonStyle(variant: .secondary)).disabled(target == nil || saving)
+        }.buttonStyle(ManagementButtonStyle(variant: kind == .oneDay ? .secondary : .primary, compact: true)).disabled(target == nil || saving)
             .accessibilityIdentifier(kind == .oneDay ? "managerAdvanceOneDay" : "managerAdvanceNextGameDate")
             .accessibilityValue(target ?? "")
     }
@@ -437,20 +466,25 @@ struct ManagerHomeView: View {
         opener = key
         if key == "prepare" { showingPreparation = true }
         else if key == "training" { showingTraining = true }
-        else if key == "season" { showingSeason = true }
+        else if key == "season" || key == "schedule" {
+            if key == "schedule" || seasonNavigation.tab == .schedule {
+                seasonNavigation = ManagerSeasonNavigation(tab: key == "schedule" ? .schedule : .standings)
+            }
+            showingSeason = true
+        }
         else { page = key }
     }
     private func seasonDidClose() {
         if let fixture = pendingSeasonFixtureID {
             pendingSeasonFixtureID = nil; gameFromSeason = true; gameRoute = GameRoute(id: fixture)
-        } else { focused = "season" }
+        } else { focused = opener ?? "season" }
     }
     private func gameDidClose() {
         reloadWorld()
         if gameFromSeason { gameFromSeason = false; showingSeason = world != nil }
     }
     private func title(_ key: String) -> String {
-        ["prepare": "경기 준비", "roster": "선수단", "training": "훈련", "market": "영입 시장", "season": "시즌"] [key] ?? "감독실"
+        ["prepare": "경기 준비", "roster": "선수단", "training": "훈련", "market": "영입 시장", "schedule": "일정", "season": "시즌 기록"] [key] ?? "감독실"
     }
     private func clubName(_ id: String) -> String { ClubIdentity.resolve(teamID: id)?.name ?? id }
     private func qaValue(_ value: String) -> String {

@@ -29,7 +29,7 @@ final class ManagerLineupFlowTests: XCTestCase {
         let containing = scrolls.filter {
             $0.descendants(matching: .any).matching(NSPredicate(format: "identifier == %@", target.identifier)).firstMatch.exists
         }.min { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }
-        let known = ["managerLineupCandidateScroll", "managerPreparationScroll", "managerWorldScroll"]
+        let known = ["managerSetupScroll", "managerLineupCandidateScroll", "managerPreparationScroll", "managerWorldScroll"]
             .map { app.scrollViews[$0] }.first { $0.exists }
         guard let scroll = containing ?? known ?? scrolls.first else {
             navigationFailure(target, scroll: nil, trace: "No containing or fallback scroll", in: app)
@@ -93,7 +93,9 @@ final class ManagerLineupFlowTests: XCTestCase {
     }
 
     @MainActor @discardableResult private func openWorld(_ app: XCUIApplication, managerID: String? = nil) -> String {
-        tap(app.buttons["entryManagerMode"], in: app)
+        let mode = app.buttons["entryManagerMode"]
+        XCTAssertTrue(mode.waitForExistence(timeout: 10))
+        tap(mode.staticTexts["감독 모드"], in: app)
         let row = managerID.map { app.buttons[$0] } ?? firstManager(app)
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         let id = row.identifier
@@ -380,5 +382,80 @@ final class ManagerLineupFlowTests: XCTestCase {
         XCTAssertTrue(element.exists)
         XCTAssertGreaterThanOrEqual(element.frame.minX, app.frame.minX - 1)
         XCTAssertLessThanOrEqual(element.frame.maxX, app.frame.maxX + 1)
+    }
+
+    @MainActor private func setupElement(_ app: XCUIApplication, _ id: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: id).firstMatch
+    }
+
+    @MainActor private func tapSetupOption(_ id: String, in app: XCUIApplication) {
+        let target = app.buttons[id], scroll = app.scrollViews["managerSetupScroll"]
+        XCTAssertTrue(scroll.waitForExistence(timeout: 10))
+        for _ in 0..<8 where !target.exists { scroll.swipeUp(velocity: .slow) }
+        tap(target, in: app, content: true)
+    }
+
+    @MainActor private func assertSavedTeamDefense(_ defense: String, in app: XCUIApplication) {
+        let summary = setupElement(app, "managerTeamTacticsSummary")
+        let updated = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS %@", "수비 " + defense),
+                                               object: summary)
+        XCTAssertEqual(XCTWaiter.wait(for: [updated], timeout: 10), .completed)
+    }
+
+    @MainActor func testLockerDefaultsAndSingleGameOverrideReachActualMatchAndPersistIndependently() {
+        let app = launch("match-ready", session: UUID()); defer { app.terminate() }
+        _ = openWorld(app)
+        let dock = setupElement(app, "managerLockerDock")
+        XCTAssertTrue(dock.exists)
+        for id in ["roster", "training", "schedule", "season"] {
+            let button = dock.buttons["managerWorld-" + id]
+            XCTAssertTrue(button.isHittable)
+            XCTAssertGreaterThanOrEqual(button.frame.height, 44)
+        }
+        shot(app, "manager-locker-tactics-home")
+        tap(app.buttons["managerTeamTacticsOpen"], in: app, content: true)
+        tapSetupOption("managerSetupDefense-left", in: app)
+        tap(app.buttons["managerTacticsSetupSave"], in: app)
+        XCTAssertTrue(setupElement(app, "managerSetupNotice").waitForExistence(timeout: 10))
+        tap(app.buttons["managerTacticsSetupClose"], in: app)
+        assertSavedTeamDefense("좌측 시프트", in: app)
+        openPreparation(app)
+        tap(app.buttons["managerPreparationTactics"], in: app, content: true)
+        tap(app.buttons["managerSetupOverride"], in: app)
+        tapSetupOption("managerSetupAttack-aggressive", in: app)
+        tapSetupOption("managerSetupDefense-deep", in: app)
+        shot(app, "manager-single-game-alignment")
+        tap(app.buttons["managerTacticsSetupSave"], in: app)
+        let scope = app.staticTexts["managerPreparationTacticsScope"]
+        XCTAssertTrue(scope.waitForExistence(timeout: 10))
+        XCTAssertEqual(scope.label, "전술 · 이번 경기만")
+        tap(app.buttons["managerWorldReturn"], in: app)
+        tap(app.buttons["managerMatchStart"], in: app, content: true)
+        let game = setupElement(app, "managerGameIdentity")
+        XCTAssertTrue(game.waitForExistence(timeout: 15))
+        let text = game.value as? String ?? ""
+        XCTAssertTrue(text.contains("\"nextDefensiveAlignment\":\"deep\""))
+        XCTAssertTrue(text.contains("\"recommendedAttack\":\"aggressive\""))
+        XCTAssertTrue(text.contains("\"queuedAttack\":\"\""))
+    }
+
+    @MainActor func testLargestLockerKeepsDockAndTacticsSetupControlsReachable() {
+        let app = launch("match-ready", session: UUID(), large: true); defer { app.terminate() }
+        _ = openWorld(app)
+        for id in ["roster", "training", "schedule", "season"] {
+            let button = app.buttons["managerWorld-" + id]
+            XCTAssertTrue(button.isHittable)
+            XCTAssertGreaterThanOrEqual(button.frame.height, 44)
+            XCTAssertTrue(app.frame.contains(button.frame))
+        }
+        tap(app.buttons["managerTeamTacticsOpen"], in: app, content: true)
+        tapSetupOption("managerSetupDefense-right", in: app)
+        let save = app.buttons["managerTacticsSetupSave"]
+        XCTAssertTrue(save.isHittable)
+        XCTAssertTrue(app.frame.contains(save.frame))
+        shot(app, "manager-largest-tactics-setup")
+        tap(save, in: app)
+        tap(app.buttons["managerTacticsSetupClose"], in: app)
+        assertSavedTeamDefense("우측 시프트", in: app)
     }
 }

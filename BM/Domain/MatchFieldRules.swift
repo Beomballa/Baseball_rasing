@@ -651,7 +651,7 @@ enum DetailedFieldRules {
         var relay: FieldRelay?
     }
     private static func throwPlan(base:Int,receiver:Int,landing:FieldPoint,pickup:Double,handler:Int,
-                                  skills:[Skill],ownIndex:Int?,force:Bool,relayEnabled:Bool,legacyFly:Bool=false) -> Throw {
+                                  skills:[Skill],ownIndex:Int?,force:Bool,relayEnabled:Bool,positions:[FieldPoint],legacyFly:Bool=false) -> Throw {
         let skill=skills[handler],distance=landing.distance(to:bases[base])
         func flight(_ d:Double,_ skill:Skill) -> Double {
             d/skill.throwVelocity * (relayEnabled ? 1+max(0,d-40)/80 : 1)
@@ -680,7 +680,7 @@ enum DetailedFieldRules {
         }
         return best
     }
-    private static func relayNodes(_ relay:FieldRelay,skills:[Skill]) -> [FieldNode] {
+    private static func relayNodes(_ relay:FieldRelay,skills:[Skill],positions:[FieldPoint]) -> [FieldNode] {
         let i=relay.fielder
         return [FieldNode(at:0,point:positions[i]),FieldNode(at:skills[i].reaction,point:positions[i]),
             FieldNode(at:relay.readyAt-skills[i].pickup,point:relay.point)]
@@ -695,7 +695,8 @@ enum DetailedFieldRules {
     static func resolve(half: Int, order: Int, landing: FieldPoint, flight: Double, runners before: [FieldRunnerProfile?],
                         batter: FieldRunnerProfile, outs: Int, stats: MatchFieldStats?, defending: Bool, ownBatter: Bool,
                         doublePlayEnabled: Bool = false, groundBall: Bool = true,relayEnabled:Bool=false,npc:[MatchNPCPlayer]?=nil,
-                        continuationEnabled: Bool = false, specialContext: MatchSpecialContext? = nil) -> MatchDetailedPlay {
+                        continuationEnabled: Bool = false, specialContext: MatchSpecialContext? = nil,
+                        positions: [FieldPoint] = DetailedFieldRules.positions) -> MatchDetailedPlay {
         let ownIndex = defending ? names.firstIndex(of: stats?.position ?? "") : nil
         let specialTiming = specialContext?.timing
         let skills=DetailedFieldRules.skills(stats:stats,defending:defending,npc:npc)
@@ -709,7 +710,7 @@ enum DetailedFieldRules {
             let candidates = base == 1 ? [2,0,3] : base == 2 ? [3,5,0] : base == 3 ? [4,5,0] : [1,0,2]
             let receiver = candidates.first { $0 != handler }!
             return throwPlan(base:base,receiver:receiver,landing:landing,pickup:pickup,handler:handler,
-                skills:skills,ownIndex:ownIndex,force:force,relayEnabled:relayEnabled)
+                skills:skills,ownIndex:ownIndex,force:force,relayEnabled:relayEnabled,positions:positions)
         }
         func forced(_ from: Int, _ base: Int) -> Bool {
             base == from + 1 && (from == 0 || before.prefix(from).allSatisfy { $0 != nil })
@@ -846,7 +847,7 @@ enum DetailedFieldRules {
             fielderNodes[index].append(FieldNode(at:skills[index].reaction,point:positions[index]))
             fielderNodes[index].append(FieldNode(at:cover,point:bases[1]))
         }
-        if let relay=plan.relay { fielderNodes[relay.fielder]=relayNodes(relay,skills:skills) }
+        if let relay=plan.relay { fielderNodes[relay.fielder]=relayNodes(relay,skills:skills,positions:positions) }
         // Receiving alone or backing up does not award extra XP.
         for index in positions.indices where index != handler && index != plan.receiver && index != secondThrow?.receiver && index != plan.relay?.fielder {
             fielderNodes[index].append(FieldNode(at:pickup,point:positions[index].towards(landing,fraction:0.12)))
@@ -910,14 +911,15 @@ extension CareerMatch {
 extension DetailedFieldRules {
     // A caught fly removes the force. Runners wait on their original bag, then attempt one base.
     static func resolveFly(half:Int,order:Int,landing:FieldPoint,flight:Double,runners before:[FieldRunnerProfile?],
-                           batter:FieldRunnerProfile,outs:Int,stats:MatchFieldStats?,defending:Bool,ownBatter:Bool,relayEnabled:Bool=false,npc:[MatchNPCPlayer]?=nil) -> MatchDetailedPlay {
+                           batter:FieldRunnerProfile,outs:Int,stats:MatchFieldStats?,defending:Bool,ownBatter:Bool,relayEnabled:Bool=false,npc:[MatchNPCPlayer]?=nil,
+                           positions:[FieldPoint]=DetailedFieldRules.positions) -> MatchDetailedPlay {
         let ownIndex=defending ? names.firstIndex(of:stats?.position ?? "") : nil
         let skills=DetailedFieldRules.skills(stats:stats,defending:defending,npc:npc)
         func reach(_ index:Int) -> Double { skills[index].reaction + positions[index].distance(to:landing)/skills[index].velocity + skills[index].pickup }
         let handler=names.indices.min { reach($0) < reach($1) }!,skill=skills[handler],reachAt=reach(handler)
         guard reachAt <= flight else {
             var dropped=resolve(half:half,order:order,landing:landing,flight:flight,runners:before,batter:batter,outs:outs,
-                                stats:stats,defending:defending,ownBatter:ownBatter,doublePlayEnabled:true,groundBall:false,relayEnabled:relayEnabled,npc:npc)
+                                stats:stats,defending:defending,ownBatter:ownBatter,doublePlayEnabled:true,groundBall:false,relayEnabled:relayEnabled,npc:npc,positions:positions)
             dropped.version=relayEnabled ? 4:3;dropped.fly=FieldFlyPlay(caught:false,reachAt:reachAt)
             return dropped
         }
@@ -925,7 +927,7 @@ extension DetailedFieldRules {
             let candidates=base == 2 ? [3,5,0] : base == 3 ? [4,5,0] : [1,0,2]
             let receiver=candidates.first { $0 != handler }!
             return throwPlan(base:base,receiver:receiver,landing:landing,pickup:flight,handler:handler,
-                skills:skills,ownIndex:ownIndex,force:false,relayEnabled:relayEnabled,legacyFly:true)
+                skills:skills,ownIndex:ownIndex,force:false,relayEnabled:relayEnabled,positions:positions,legacyFly:true)
         }
         var runners:[DetailedRunner]=[]
         var attempts:[(from:Int,at:Double,plan:Throw)]=[]
@@ -981,7 +983,7 @@ extension DetailedFieldRules {
             fielders[receiver].append(FieldNode(at:skills[receiver].reaction,point:positions[receiver]))
             fielders[receiver].append(FieldNode(at:cover,point:bases[plan.base]))
             ball.append(FieldNode(at:plan.release,point:landing));ball += throwNodes(plan)
-            if let relay=plan.relay { fielders[relay.fielder]=relayNodes(relay,skills:skills) }
+            if let relay=plan.relay { fielders[relay.fielder]=relayNodes(relay,skills:skills,positions:positions) }
         }
         let end=chosen == nil ? flight:plan.control
         return MatchDetailedPlay(version:relayEnabled ? 4:3,half:half,order:order,landing:landing,flight:flight,fielder:handler,receiver:plan.receiver,

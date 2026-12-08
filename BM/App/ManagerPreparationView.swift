@@ -11,6 +11,7 @@ import SwiftUI
     @State private var draft: Draft
     @State private var baseline: Draft
     @State private var picker: CandidateRequest?
+    @State private var showingTactics = false
     @State private var saveIntent: ManagerSaveLineupCommand?
     @State private var confirmIntent: ManagerConfirmLineupCommand?
     @State private var lastCommandID: UUID?
@@ -130,6 +131,20 @@ import SwiftUI
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         fixtureSummary
+                        if let fixture = world.nextFixture {
+                            VStack(alignment: .leading, spacing: 6) {
+                                let selected = world.preparation?.fixtureTactics(fixture.id)?.plan
+                                Text(selected == nil ? "전술 · 팀 기본 사용" : "전술 · 이번 경기만")
+                                    .managementFont(.label).foregroundStyle(gold)
+                                    .accessibilityIdentifier("managerPreparationTacticsScope")
+                                let plan = selected ?? world.preparation?.teamTacticsPlan ?? .balanced
+                                Text("타격 " + plan.batting.label + " / 투구 " + plan.pitching.label + " / " + plan.alignment.label)
+                                    .managementFont(.helper)
+                                Button("이번 경기 전술") { showingTactics = true }
+                                    .buttonStyle(ManagementButtonStyle(variant: .secondary, compact: true))
+                                    .accessibilityIdentifier("managerPreparationTactics")
+                            }.disabled(preparationLocked || world.play?.activeMatch != nil)
+                        }
                         proposal.disabled(preparationLocked)
                         battingSection.disabled(preparationLocked)
                         defenseSection.disabled(preparationLocked)
@@ -150,6 +165,14 @@ import SwiftUI
         .foregroundStyle(ink).tint(gold).preferredColorScheme(.dark)
         .background(ManagerInfoPalette.canvas.ignoresSafeArea())
         .onChange(of: draft) { _, _ in invalidateChangedIntents(); failure = nil; notice = nil }
+        .fullScreenCover(isPresented: $showingTactics) {
+            if let fixture = world.nextFixture {
+                ManagerTacticsSetupView(career: career, store: ManagerWorldStore(profileURL: profileURL, write: write),
+                    world: world, fixture: fixture, onChange: { saved in
+                        world = saved; onChange(saved); invalidateChangedIntents()
+                    }, onClose: { showingTactics = false })
+            }
+        }
         .sheet(item: $picker) { request in candidateSheet(request) }
         .managementAlert("현재 초안을 제안으로 바꿀까요?", isPresented: $replacing, kind: .confirmation,
                          identifier: "managerLineupReplaceDialog") {
@@ -174,19 +197,18 @@ import SwiftUI
     }
 
     private func header(width: CGFloat) -> some View {
-        Group {
-            if typeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 8) { EntryBrand(width: min(150, width * 0.45), proportion: 1); closeButton }
-            } else {
-                HStack(spacing: 12) { EntryBrand(width: min(150, width * 0.42), proportion: 1); Spacer(minLength: 0); closeButton }
-            }
-        }.padding(12).frame(width: width).background(ManagerInfoPalette.canvas)
-    }
-
-    private var closeButton: some View {
-        Button("감독실") { if dirty { discarding = true } else { onClose() } }
-            .buttonStyle(ManagementButtonStyle(variant: .secondary))
-            .accessibilityIdentifier("managerWorldReturn")
+        HStack {
+            Button { if dirty { discarding = true } else { onClose() } } label: {
+                HStack(spacing: 2) {
+                    Image(systemName: "chevron.left").foregroundStyle(gold).accessibilityHidden(true)
+                    EntryBrand(width: min(155, width * 0.45), proportion: 1).accessibilityHidden(true)
+                }.frame(minHeight: 44).padding(.trailing, 8).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+                .accessibilityLabel("베이스볼 로드").accessibilityHint("라커룸으로 이동")
+                .accessibilityIdentifier("managerWorldReturn")
+            Spacer()
+        }.padding(.horizontal, 12).padding(.vertical, 4)
+            .frame(width: width).background(ManagerInfoPalette.canvas)
     }
 
     private var fixtureSummary: some View {
@@ -531,5 +553,233 @@ import SwiftUI
            ProcessInfo.processInfo.arguments.contains("-app-entry-verification") { return value }
         #endif
         return ""
+    }
+}
+
+/// Shared selectors keep the locker-room editor and the on-field instruction consistent.
+struct ManagerTacticsChoices<Value: Hashable>: View {
+    let values: [Value]
+    let selection: Value
+    let label: (Value) -> String
+    let enabled: (Value) -> Bool
+    let identifier: (Value) -> String
+    let select: (Value) -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        Grid(alignment: .topLeading, horizontalSpacing: 6, verticalSpacing: 6) {
+            ForEach(Array(stride(from: 0, to: values.count, by: columns)), id: \.self) { start in
+                GridRow {
+                    ForEach(Array(values[start..<min(start + columns, values.count)]), id: \.self) { value in
+                        choice(value)
+                    }
+                }
+            }
+        }
+    }
+
+    private func choice(_ value: Value) -> some View {
+        Button { select(value) } label: {
+            Text(label(value)).managementFont(.label).multilineTextAlignment(.center)
+                .foregroundStyle(selection == value ? ManagerInfoPalette.canvas : ManagerInfoPalette.ink)
+                .padding(8).frame(maxWidth: .infinity, minHeight: 44)
+                .background(selection == value ? ManagerInfoPalette.gold : ManagerInfoPalette.panel)
+                .overlay(Rectangle().strokeBorder(ManagerInfoPalette.rule))
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain)
+            .disabled(!enabled(value))
+            .opacity(enabled(value) ? 1 : 0.5)
+            .accessibilityAddTraits(selection == value ? .isSelected : [])
+            .accessibilityIdentifier(identifier(value))
+    }
+
+    private var columns: Int { typeSize.isAccessibilitySize ? 1 : 2 }
+
+}
+
+struct ManagerAlignmentDiagram: View {
+    let alignment: ManagerDefensiveAlignment
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Canvas { context, size in
+                let scale = min((size.width - 25) / 116, (size.height - 30) / 102)
+                guard scale > 0 else { return }
+                func project(_ field: FieldPoint) -> CGPoint {
+                    CGPoint(x: size.width / 2 + field.x * scale, y: size.height - 18 - field.y * scale)
+                }
+                let home = project(DetailedFieldRules.bases[0])
+                var park = Path()
+                park.move(to: home)
+                park.addLine(to: project(FieldPoint(x: -52, y: 65)))
+                park.addQuadCurve(to: project(FieldPoint(x: 52, y: 65)),
+                                  control: project(FieldPoint(x: 0, y: 124)))
+                park.closeSubpath()
+                context.fill(park, with: .color(Color(hex: 0x234740)))
+                context.stroke(park, with: .color(ManagerInfoPalette.rule), lineWidth: 1)
+                var bases = Path(); bases.addLines(DetailedFieldRules.bases.map(project))
+                context.stroke(bases, with: .color(Color(hex: 0xbca883)), lineWidth: 3)
+                for (index, point) in alignment.positions.enumerated() {
+                    let current = project(point)
+                    let original = project(DetailedFieldRules.positions[index])
+                    let moved = current != original
+                    let rect = CGRect(x: current.x - 9, y: current.y - 9, width: 18, height: 18)
+                    if moved {
+                        var route = Path(); route.move(to: original); route.addLine(to: current)
+                        context.stroke(route, with: .color(ManagerInfoPalette.gold), style: StrokeStyle(lineWidth: 1, dash: [2, 2]))
+                    }
+                    context.fill(Path(ellipseIn: rect), with: .color(moved ? ManagerInfoPalette.gold : ManagerInfoPalette.panel))
+                    context.stroke(Path(ellipseIn: rect), with: .color(ManagerInfoPalette.muted), lineWidth: 1)
+                    context.draw(Text(DetailedFieldRules.names[index]).font(.system(size: 8, weight: .bold, design: .monospaced))
+                        .foregroundStyle(moved ? ManagerInfoPalette.canvas : ManagerInfoPalette.ink), at: current)
+                }
+            }.frame(height: 162).background(ManagerInfoPalette.panel)
+                .accessibilityLabel(alignment.label + " · 투수 포함 9명 배치")
+                .accessibilityIdentifier("managerAlignmentDiagram")
+            Text("포수 시점 · 왼쪽 3루 / 오른쪽 1루").managementFont(.helper)
+            Text(alignment.guidance).managementFont(.helper)
+        }
+    }
+}
+
+/// Explicit saves use the same world store and revision as lineup and match commands.
+@MainActor struct ManagerTacticsSetupView: View {
+    let career: ManagerCareer
+    let store: ManagerWorldStore
+    let onChange: (ManagerWorld) -> Void
+    let onClose: () -> Void
+    let fixture: ManagerWorldFixture?
+    @State private var world: ManagerWorld
+    @State private var draft: ManagerTacticsPlan
+    @State private var override: Bool
+    @State private var intent: ManagerSaveTacticsSetup?
+    @State private var message: String?
+    @State private var failed = false
+    @State private var discarding = false
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    init(career: ManagerCareer, store: ManagerWorldStore, world: ManagerWorld, fixture: ManagerWorldFixture?,
+         onChange: @escaping (ManagerWorld) -> Void, onClose: @escaping () -> Void) {
+        self.career = career; self.store = store; self.fixture = fixture; self.onChange = onChange; self.onClose = onClose
+        let saved = fixture.flatMap { world.preparation?.fixtureTactics($0.id)?.plan }
+        _world = State(initialValue: world)
+        _draft = State(initialValue: saved ?? world.preparation?.teamTacticsPlan ?? .balanced)
+        _override = State(initialValue: saved != nil)
+    }
+
+    private var teamPlan: ManagerTacticsPlan { world.preparation?.teamTacticsPlan ?? .balanced }
+    private var editing: Bool { fixture == nil || override }
+    private var commandPlan: ManagerTacticsPlan? { editing ? draft : nil }
+    private var savedPlan: ManagerTacticsPlan? {
+        if let fixture { return world.preparation?.fixtureTactics(fixture.id)?.plan }
+        return teamPlan
+    }
+    private var dirty: Bool { savedPlan != commandPlan }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text(fixture == nil ? "팀 기본 전술" : "이번 경기 전술")
+                    .managementFont(.sectionTitle).foregroundStyle(ManagerInfoPalette.gold)
+                    .accessibilityAddTraits(.isHeader).accessibilityIdentifier("managerTacticsSetupHeading")
+                Spacer(minLength: 0)
+                Button("닫기") { if dirty { discarding = true } else { onClose() } }
+                    .buttonStyle(ManagementButtonStyle(variant: .secondary, compact: true))
+                    .fixedSize().accessibilityIdentifier("managerTacticsSetupClose")
+            }.padding(12)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if let fixture {
+                        Text(fixture.date + " · " + String(fixture.round) + "차전").managementFont(.helper)
+                        ManagerTacticsChoices(values: [false, true], selection: override,
+                            label: { $0 ? "이번 경기만" : "팀 기본 사용" }, enabled: { _ in intent == nil },
+                            identifier: { $0 ? "managerSetupOverride" : "managerSetupUseTeam" }) {
+                            override = $0
+                        }
+                    } else {
+                        Text("앞으로 새로 시작하는 경기에 적용합니다. 이미 시작한 경기와 과거 기록은 유지됩니다.")
+                            .managementFont(.helper)
+                    }
+                    Text("저장된 팀 기본 · " + summary(teamPlan))
+                        .managementFont(.helper).accessibilityIdentifier("managerSetupTeamSummary")
+                    if editing { selectors }
+                    else { ManagerAlignmentDiagram(alignment: teamPlan.alignment) }
+                    if let message {
+                        Text(message).managementFont(.helper)
+                            .foregroundStyle(failed ? Color(hex: 0xf0a099) : ManagerInfoPalette.gold)
+                            .accessibilityIdentifier("managerSetupNotice")
+                        if failed {
+                            Button("최신 저장 불러오기", action: reload)
+                                .buttonStyle(ManagementButtonStyle(variant: .secondary, compact: true))
+                        }
+                    }
+                }.padding(16).frame(maxWidth: 570)
+            }.accessibilityIdentifier("managerSetupScroll")
+            VStack(spacing: 6) {
+                Button(intent != nil ? "저장 재시도" : fixture == nil ? "팀 기본 전술 저장" : override ? "이번 경기만 적용" : "팀 기본 사용 적용",
+                       action: save)
+                    .buttonStyle(ManagementButtonStyle(compact: typeSize.isAccessibilitySize))
+                    .disabled(!dirty && intent == nil).accessibilityIdentifier("managerTacticsSetupSave")
+                Text(fixture == nil ? "진행 중인 경기는 그대로 유지" : "팀 기본값과 편성은 변경하지 않음")
+                    .managementFont(.helper)
+            }.padding(12).background(ManagerInfoPalette.panel)
+        }.foregroundStyle(ManagerInfoPalette.ink).preferredColorScheme(.dark)
+            .background(ManagerInfoPalette.canvas.ignoresSafeArea())
+            .managementAlert("저장하지 않은 전술을 닫을까요?", isPresented: $discarding, kind: .confirmation,
+                             identifier: "managerTacticsSetupDiscard") {
+                Button("초안 버리기", role: .destructive, action: onClose)
+                Button("계속 편집", role: .cancel) {}
+            } message: { Text("저장된 기본값과 경기 전술은 그대로 유지됩니다.") }
+    }
+
+    private var selectors: some View {
+        Group {
+            section("타격 성향")
+            ManagerTacticsChoices(values: ManagerBattingTactic.allCases, selection: draft.batting,
+                label: { $0.label }, enabled: { _ in intent == nil }, identifier: { "managerSetupBatting-" + $0.rawValue }) { draft.batting = $0 }
+            section("투구 성향")
+            ManagerTacticsChoices(values: ManagerPitchingTactic.allCases, selection: draft.pitching,
+                label: { $0.label }, enabled: { _ in intent == nil }, identifier: { "managerSetupPitching-" + $0.rawValue }) { draft.pitching = $0 }
+            section("공격 작전 추천")
+            Text("이번 경기 중 조건이 맞으면 전술 창에서 골라 지시합니다. 자동으로 실행하지 않습니다.").managementFont(.helper)
+            ManagerTacticsChoices(values: ManagerAttackOrder.allCases, selection: draft.recommendation,
+                label: { $0.label }, enabled: { _ in intent == nil }, identifier: { "managerSetupAttack-" + $0.rawValue }) {
+                draft.preferredAttack = $0 == .player ? nil : $0
+            }
+            Text(draft.recommendation.guidance).managementFont(.helper)
+            section("시작 수비 배치")
+            ManagerTacticsChoices(values: ManagerDefensiveAlignment.allCases, selection: draft.alignment,
+                label: { $0 == .deep ? "외야 후퇴 · 장타 대비" : $0.label }, enabled: { _ in intent == nil },
+                identifier: { "managerSetupDefense-" + $0.rawValue }) { draft.defense = $0 == .standard ? nil : $0 }
+            ManagerAlignmentDiagram(alignment: draft.alignment)
+        }
+    }
+
+    private func section(_ title: String) -> some View {
+        Text(title).managementFont(.label).foregroundStyle(ManagerInfoPalette.gold).accessibilityAddTraits(.isHeader)
+    }
+
+    private func summary(_ plan: ManagerTacticsPlan) -> String {
+        [plan.batting.label, plan.pitching.label, plan.recommendation.label, plan.alignment.label].joined(separator: " / ")
+    }
+
+    private func save() {
+        let command = intent ?? ManagerSaveTacticsSetup(id: UUID(), expectedRevision: world.revision,
+            expectedGameDate: world.gameDate, fixtureID: fixture?.id, plan: commandPlan)
+        intent = command
+        do {
+            world = try store.saveTacticsSetup(command, for: career)
+            onChange(world); intent = nil; failed = false
+            message = fixture == nil ? "팀 기본 전술을 저장했습니다." : "이 경기에만 적용했습니다."
+            if fixture != nil { onClose() }
+        } catch {
+            failed = true; message = "저장하지 못했습니다. 선택을 유지했습니다. " + error.localizedDescription
+        }
+    }
+
+    private func reload() {
+        do {
+            guard let latest = try store.load(for: career) else { throw ManagerWorldError.missingWorld }
+            world = latest; onChange(latest); intent = nil; failed = false; message = "최신 저장을 불러왔습니다. 선택을 확인해 주세요."
+        } catch { message = error.localizedDescription }
     }
 }

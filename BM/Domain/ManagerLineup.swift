@@ -26,16 +26,56 @@ struct ManagerPreparationState: Codable, Equatable {
     var version = 1
     var defaults: ManagerSaveLineupCommand?
     var confirmations: [ManagerConfirmLineupCommand] = []
+    var tacticsSetups: [ManagerSaveTacticsSetup]? = nil
+
+    var commandIDs: [UUID] {
+        (defaults.map { [$0.id] } ?? []) + confirmations.map(\.id) + (tacticsSetups ?? []).map(\.id)
+    }
+    var commandRevisions: [Int] {
+        (defaults.map { [$0.expectedRevision] } ?? []) + confirmations.map(\.expectedRevision)
+            + (tacticsSetups ?? []).map(\.expectedRevision)
+    }
+    func teamTactics(asOf revision: Int = .max) -> ManagerSaveTacticsSetup? {
+        tacticsSetups?.last { $0.fixtureID == nil && $0.expectedRevision < revision }
+    }
+    func fixtureTactics(_ id: UUID, asOf revision: Int = .max) -> ManagerSaveTacticsSetup? {
+        tacticsSetups?.last { $0.fixtureID == id && $0.expectedRevision < revision }
+    }
+    func effectiveTactics(_ id: UUID, asOf revision: Int = .max) -> ManagerSaveTacticsSetup? {
+        if let override = fixtureTactics(id, asOf: revision), override.plan != nil { return override }
+        return teamTactics(asOf: revision)
+    }
+    var teamTacticsPlan: ManagerTacticsPlan { teamTactics()?.plan ?? .balanced }
+
 
     @MainActor func validate(in world: ManagerWorld) throws {
         func require(_ value: Bool) throws {
             if !value { throw ManagerWorldError.invalidFile }
         }
         try require(version == 1)
-        let commandIDs = (defaults.map { [$0.id] } ?? []) + confirmations.map(\.id)
         try require(Set(commandIDs).count == commandIDs.count)
         try require(Set(confirmations.map(\.fixtureID)).count == confirmations.count)
         let start = try GameDate(world.startDate), current = try GameDate(world.gameDate)
+        let setupRevisions = (tacticsSetups ?? []).map(\.expectedRevision)
+        let existing = (defaults.map { [$0.expectedRevision] } ?? []) + confirmations.map(\.expectedRevision)
+            + (world.play?.receipts.map { $0.command.expectedRevision } ?? [])
+        try require(Set(setupRevisions).count == setupRevisions.count && setupRevisions == setupRevisions.sorted())
+        try require(Set(setupRevisions).isDisjoint(with: Set(existing)))
+        for setup in tacticsSetups ?? [] {
+            try require(setup.expectedRevision >= 0 && setup.expectedRevision < world.revision)
+            let date = try GameDate(setup.expectedGameDate)
+            try require(date >= start && date <= current)
+            if let fixtureID = setup.fixtureID {
+                let completed = world.play?.completedFixtureIDs(asOfRevision: setup.expectedRevision) ?? []
+                try require(world.controlledFixtures.first {
+                    $0.date >= setup.expectedGameDate && !completed.contains($0.id)
+                }?.id == fixtureID)
+                try require(world.play?.match(fixtureID: fixtureID).map { $0.startedRevision > setup.expectedRevision } ?? true)
+                try require(!(world.play?.matches.contains {
+                    $0.startedRevision <= setup.expectedRevision && ($0.completedRevision ?? Int.max) > setup.expectedRevision
+                } ?? false))
+            } else { try require(setup.plan != nil) }
+        }
         if let defaults {
             try require(defaults.expectedRevision >= 0 && defaults.expectedRevision < world.revision)
             let date = try GameDate(defaults.expectedGameDate)

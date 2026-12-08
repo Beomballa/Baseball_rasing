@@ -13,12 +13,16 @@ struct ManagerMatchProjection: Equatable {
 
 @MainActor enum ManagerMatchEngine {
     static func make(fixture: ManagerWorldFixture, home: ManagerMatchTeam, away: ManagerMatchTeam,
-                     rules: ManagerMatchRules, seed: UInt64, managedTeamID: String? = nil) throws -> ManagerMatchGame {
+                     rules: ManagerMatchRules, seed: UInt64, managedTeamID: String? = nil,
+                     openingTactics: ManagerTacticsPlan? = nil, openingSetupID: UUID? = nil) throws -> ManagerMatchGame {
         try rules.validate()
         var game = ManagerMatchGame(fixture: fixture, seed: seed, rngState: seed, rules: rules,
                                    home: home, away: away, inningRuns: ManagerMatchGame.emptyInnings(rules))
         if rules.pitchingVersion == 1 { game.pitching = ManagerMatchPitching(managedTeamID: managedTeamID) }
-        if rules.tacticsVersion == 1 { game.tactics = ManagerMatchTactics(managedTeamID: managedTeamID) }
+        if rules.tacticsVersion == 1 {
+            game.tactics = ManagerMatchTactics(managedTeamID: managedTeamID,
+                openingPlan: openingTactics, openingSetupID: openingSetupID)
+        }
         if rules.battingChangeVersion == 1 { game.battingChanges = ManagerMatchBattingChanges(managedTeamID: managedTeamID) }
         try game.validate()
         return game
@@ -60,11 +64,12 @@ struct ManagerMatchProjection: Equatable {
     }
 
     static func applyTacticsChange(_ game: inout ManagerMatchGame, commandID: UUID,
-                                   batting: ManagerBattingTactic, pitching: ManagerPitchingTactic) throws {
+                                   batting: ManagerBattingTactic, pitching: ManagerPitchingTactic,
+                                   defense: ManagerDefensiveAlignment? = nil, attack: ManagerAttackOrder? = nil) throws {
         try game.validate()
         var next = game
         try next.recordTacticsChange(ManagerTacticsChange(eventCount: game.events.count,
-            commandID: commandID, batting: batting, pitching: pitching))
+            commandID: commandID, batting: batting, pitching: pitching, defense: defense, attack: attack))
         try next.validate()
         game = next
     }
@@ -101,6 +106,7 @@ struct ManagerMatchProjection: Equatable {
                                               policyVersion: game.rules.battingFatigueVersion)
         let batter = ManagerTacticsRules.effectiveBatter(fatigueAdjusted, using: game.activeTactics?.batting ?? .balanced)
         let pitchingTactic = game.activeTactics?.pitching ?? .balanced
+        let attack = game.queuedAttack
         let workload = game.pitchingStats(for: pitcher.id).pitches
         let pressure = game.bases.contains { $0 != nil } || game.half >= 16
         var rng = game.rngState, balls = 0, strikes = 0
@@ -110,16 +116,18 @@ struct ManagerMatchProjection: Equatable {
         for count in 0..<maximumPitches {
             projection = project(batter: batter, pitcher: pitcher, pitches: workload + count, pressure: pressure, pitching: pitchingTactic)
             let zone = draw(&rng) < projection.zoneChance
-            let swing = draw(&rng) < (zone ? 1 - projection.takeChance : projection.chaseChance)
+            let swingChance = zone ? 1 - projection.takeChance : projection.chaseChance
+            let initiative = attack == .aggressive ? (zone ? 0.14 : 0.07) : 0.0
+            let swing = draw(&rng) < min(1, swingChance + initiative)
             let pitch: ManagerMatchPitch
             if !swing { pitch = zone ? .calledStrike : .ball }
-            else if draw(&rng) >= projection.contactChance { pitch = .swingingStrike }
+            else if draw(&rng) >= projection.contactChance - (attack == .aggressive ? 0.035 : 0) { pitch = .swingingStrike }
             else { pitch = draw(&rng) < projection.foulChance ? .foul : .inPlay }
             pitches.append(pitch)
             switch pitch {
             case .ball: balls += 1
             case .calledStrike, .swingingStrike: strikes += 1
-            case .foul: strikes = min(2, strikes + 1)
+            case .foul: strikes = attack == .bunt ? strikes + 1 : min(2, strikes + 1)
             case .inPlay: break
             }
             if balls == 4 { outcome = .walk; break }
@@ -199,7 +207,10 @@ struct ManagerMatchProjection: Equatable {
     private static func fairBall(in game: ManagerMatchGame, batter: ManagerWorldPlayer, pitcher: ManagerWorldPlayer,
                                  pitches: [ManagerMatchPitch], projection: ManagerMatchProjection,
                                  rng: inout UInt64, capturePresentation: Bool) throws -> ManagerMatchEvent {
-        if draw(&rng) < projection.homeRunChance {
+        let attack = game.queuedAttack
+        let homeRunDraw = draw(&rng)
+        let homeRunChance = projection.homeRunChance * (attack == .aggressive ? 1.2 : 1)
+        if attack != .bunt, homeRunDraw < min(0.12, homeRunChance) {
             let scored = game.bases.reversed().compactMap { $0 } + [batter.id]
             return ManagerMatchEvent(number: game.events.count, half: game.half, batterID: batter.id, pitcherID: pitcher.id,
                 pitches: pitches, outcome: .homeRun, outsBefore: game.outs, outsAdded: 0, basesBefore: game.bases,
@@ -212,20 +223,24 @@ struct ManagerMatchProjection: Equatable {
         }
         let before = try game.bases.map { try $0.map { try runner($0) } }
         let speed = draw(&rng), angle = draw(&rng), direction = draw(&rng)
-        let ball = MatchBattedBall.make(quality: projection.battedQuality, contact: batter.abilities.contact,
-            power: batter.abilities.power, bunt: false, speedDraw: speed, angleDraw: angle, directionDraw: direction)
+        let quality = projection.battedQuality + (attack == .aggressive ? 0.06 : 0)
+        let ball = MatchBattedBall.make(quality: quality, contact: batter.abilities.contact,
+            power: batter.abilities.power, bunt: attack == .bunt, offsetY: attack == .sacrificeFly ? 0.32 : 0,
+            speedDraw: speed, angleDraw: angle, directionDraw: direction)
+        let positions = (game.activeTactics?.defense ?? .standard).positions
         let defenders = try game.defendingTeam.fielders(pitcherID: pitcher.id), hitter = try runner(batter.id)
         var play = ball.kind.airborne
             ? DetailedFieldRules.resolveFly(half: game.half, order: game.nextOrder, landing: ball.landing, flight: ball.flight,
                 runners: before, batter: hitter, outs: game.outs, stats: nil, defending: false, ownBatter: false,
-                relayEnabled: true, npc: defenders)
+                relayEnabled: true, npc: defenders, positions: positions)
             : DetailedFieldRules.resolve(half: game.half, order: game.nextOrder, landing: ball.landing, flight: ball.flight,
                 runners: before, batter: hitter, outs: game.outs, stats: nil, defending: false, ownBatter: false,
-                doublePlayEnabled: true, groundBall: true, relayEnabled: true, npc: defenders, continuationEnabled: true)
+                doublePlayEnabled: true, groundBall: ball.kind != .bunt, relayEnabled: true, npc: defenders,
+                continuationEnabled: true, positions: positions)
+        play.battedBall = ball
         var event = try compact(play, in: game, batter: batter.id, pitcher: pitcher.id, pitches: pitches,
                                 fielder: UUID(uuidString: defenders[play.fielder].id), rngAfter: rng)
         if capturePresentation {
-            play.battedBall = ball
             play.ball = ball.nodes + play.ball.filter { $0.at > ball.flight }
             event.presentation = ManagerMatchScene(play: play,
                 stopAt: try ManagerMatchScene.stopTime(for: play, event: event, in: game))
@@ -272,7 +287,10 @@ struct ManagerMatchProjection: Equatable {
         case 2: outcome = .double
         case 3: outcome = .triple
         default:
-            if play.fly?.caught == true && !scoredIDs.isEmpty && game.outs < 2 { outcome = .sacrificeFly }
+            let sacrificeBunt = game.queuedAttack == .bunt && play.battedBall?.kind == .bunt
+                && retiredIDs == [batter] && play.runners.contains { $0.from > 0 && !$0.out && $0.destination > $0.from }
+            if sacrificeBunt { outcome = .sacrificeBunt }
+            else if play.fly?.caught == true && !scoredIDs.isEmpty && game.outs < 2 { outcome = .sacrificeFly }
             else if retiredIDs.contains(batter) { outcome = play.fly?.caught == true ? .flyOut : .groundOut }
             else { outcome = .fieldersChoice }
         }

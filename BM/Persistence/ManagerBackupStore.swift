@@ -811,6 +811,11 @@ fileprivate struct ManagerRecoveryJournal: Codable, Equatable {
                 guard ManagerBattingSideTransition.permits(from: old, to: next, singleCommand: false) else {
                     throw ManagerBackupError.invalidArchive
                 }
+                if let setups = old.preparation?.tacticsSetups {
+                    guard Array((next.preparation?.tacticsSetups ?? []).prefix(setups.count)) == setups else {
+                        throw ManagerBackupError.invalidArchive
+                    }
+                }
                 if let play = old.play {
                     guard let updated = next.play, Array(updated.receipts.prefix(play.receipts.count)) == play.receipts else { throw ManagerBackupError.invalidArchive }
                     for match in play.matches {

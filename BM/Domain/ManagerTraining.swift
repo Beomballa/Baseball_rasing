@@ -147,11 +147,9 @@ struct ManagerTrainingState: Codable, Equatable {
             (0...100).contains($0.fatigue) && $0.abilities.values.allSatisfy { $0.isFinite && (0...100).contains($0) }
         })
         try require(!receipts.isEmpty && Set(receipts.map(\.id)).count == receipts.count)
-        let otherIDs = (world.preparation?.defaults.map { [$0.id] } ?? [])
-            + (world.preparation?.confirmations.map(\.id) ?? []) + (world.play?.receipts.map(\.id) ?? [])
+        let otherIDs = (world.preparation?.commandIDs ?? []) + (world.play?.receipts.map(\.id) ?? [])
         try require(Set(receipts.map(\.id)).isDisjoint(with: Set(otherIDs)))
-        let preparationRevisions = (world.preparation?.defaults.map { [$0.expectedRevision] } ?? [])
-            + (world.preparation?.confirmations.map(\.expectedRevision) ?? [])
+        let preparationRevisions = world.preparation?.commandRevisions ?? []
         let otherRevisions = preparationRevisions.compactMap { $0 >= 0 && $0 < Int.max ? $0 + 1 : nil }
             + (world.play?.receipts.map(\.resultRevision) ?? [])
         try require(Set(receipts.map(\.resultRevision)).isDisjoint(with: Set(otherRevisions)))

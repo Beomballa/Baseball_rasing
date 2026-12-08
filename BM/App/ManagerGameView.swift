@@ -21,6 +21,7 @@ import QuartzCore
     @State private var batterChangeFailure: String?
     @State private var pendingTactics: ManagerSetTacticsCommand?
     @State private var tacticsDraft = ManagerTacticsPlan.balanced
+    @State private var attackDraft: ManagerAttackOrder = .player
     @State private var tacticsOpen = false
     @State private var tacticsFailure: String?
     @AccessibilityFocusState private var tacticsTitleFocused: Bool
@@ -539,8 +540,12 @@ import QuartzCore
             guard !pitchingOpen, !saving, pendingChange == nil, pendingBatter == nil, pending == nil, pendingHalf == nil,
                   !replaying, let live = self.game, !live.complete, live.rules.tacticsVersion == 1 else { return }
             pause()
-            tacticsDraft = pendingTactics.map { ManagerTacticsPlan(batting: $0.batting, pitching: $0.pitching) }
-                ?? game.currentTactics(for: career.teamID)
+            tacticsDraft = game.currentTactics(for: career.teamID)
+            if let pendingTactics {
+                tacticsDraft.batting = pendingTactics.batting; tacticsDraft.pitching = pendingTactics.pitching
+                if let defense = pendingTactics.defense { tacticsDraft.defense = defense }
+            }
+            attackDraft = pendingTactics?.attack ?? game.queuedAttack ?? .player
             tacticsOpen = true
         }.disabled(saving || pending != nil || pendingHalf != nil || pendingChange != nil || pendingBatter != nil || replaying
                    || game.complete || game.rules.tacticsVersion != 1)
@@ -566,7 +571,9 @@ import QuartzCore
                         Text("다음에 판정할 타석부터 적용합니다. 이미 저장한 공과 현재 재생 장면은 바뀌지 않습니다.")
                             .managementFont(.helper).fixedSize(horizontal: false, vertical: true)
                         if let event = selectedEvent, let actual = event.tactics {
-                            Text("현재 장면 · \(actual.batting.label) / \(actual.pitching.label)")
+                            let pieces = [actual.batting.label, actual.pitching.label]
+                                + [actual.attack?.label, actual.defense?.label].compactMap { $0 }
+                            Text("현재 장면 · " + pieces.joined(separator: " / "))
                                 .managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
@@ -576,13 +583,33 @@ import QuartzCore
                         }
                         Text("타격 성향").managementFont(.label).foregroundStyle(gold)
                         ForEach(ManagerBattingTactic.allCases, id: \.rawValue) { value in
-                            tacticOption(value.label, selected: tacticsDraft.batting == value) { tacticsDraft = ManagerTacticsPlan(batting: value, pitching: tacticsDraft.pitching) }
+                            tacticOption(value.label, selected: tacticsDraft.batting == value) { tacticsDraft.batting = value }
                                 .accessibilityIdentifier("managerTacticsBatting-" + value.rawValue)
                         }
                         Text("투구 성향").managementFont(.label).foregroundStyle(gold)
                         ForEach(ManagerPitchingTactic.allCases, id: \.rawValue) { value in
-                            tacticOption(value.label, selected: tacticsDraft.pitching == value) { tacticsDraft = ManagerTacticsPlan(batting: tacticsDraft.batting, pitching: value) }
+                            tacticOption(value.label, selected: tacticsDraft.pitching == value) { tacticsDraft.pitching = value }
                                 .accessibilityIdentifier("managerTacticsPitching-" + value.rawValue)
+                        }
+                        if let game, game.tactics?.openingPlan != nil {
+                            if game.battingTeam.teamID == career.teamID {
+                                Text("이번 타석 공격 작전").managementFont(.label).foregroundStyle(gold)
+                                if tacticsDraft.recommendation != .player {
+                                    Text("경기 준비 추천 · " + tacticsDraft.recommendation.label).managementFont(.helper)
+                                }
+                                ManagerTacticsChoices(values: ManagerAttackOrder.allCases, selection: attackDraft,
+                                    label: { $0.label }, enabled: { game.mayQueue($0) && pendingTactics == nil && !saving },
+                                    identifier: { "managerLiveAttack-" + $0.rawValue }) { attackDraft = $0 }
+                                Text(attackDraft.guidance).managementFont(.helper)
+                                Text("확정한 공격 작전은 다음 한 타석에만 적용합니다.")
+                                    .managementFont(.helper)
+                            }
+                            Text("수비 배치").managementFont(.label).foregroundStyle(gold)
+                            ManagerTacticsChoices(values: ManagerDefensiveAlignment.allCases, selection: tacticsDraft.alignment,
+                                label: { $0 == .deep ? "외야 후퇴 · 장타 대비" : $0.label },
+                                enabled: { _ in pendingTactics == nil && !saving },
+                                identifier: { "managerLiveDefense-" + $0.rawValue }) { tacticsDraft.defense = $0 }
+                            ManagerAlignmentDiagram(alignment: tacticsDraft.alignment)
                         }
                         gameDetails("전술 효과", identifier: "managerTacticsEffectsToggle") {
                             Text("정교형은 컨택과 파워를 최대 10점 교환하고 장타형은 반대로 교환합니다. 승부·유인은 기존 존 진입률을 ±2.5%p 조절합니다. 상하한 안의 임시 변화이며 원능력과 피로는 바뀌지 않습니다. 상대 구단은 균형을 유지합니다.")
@@ -626,14 +653,12 @@ import QuartzCore
     private var canConfirmTactics: Bool {
         guard !saving, pendingBatter == nil, !replaying, let game, !game.complete, game.rules.tacticsVersion == 1,
               game.tactics?.managedTeamID == career.teamID else { return false }
-        return pendingTactics != nil || game.currentTactics(for: career.teamID) != tacticsDraft
+        return pendingTactics != nil || game.changesTactics(tacticsCommand(for: game, id: fixtureID).instruction, for: career.teamID)
     }
 
     private func confirmTactics() {
         guard canConfirmTactics, let game else { return }
-        let command = pendingTactics ?? ManagerSetTacticsCommand(id: UUID(), expectedRevision: world.revision,
-            expectedGameDate: world.gameDate, fixtureID: fixtureID, expectedEventCount: game.events.count,
-            batting: tacticsDraft.batting, pitching: tacticsDraft.pitching)
+        let command = pendingTactics ?? tacticsCommand(for: game)
         pendingTactics = command; saving = true
         defer { saving = false }
         do {
@@ -642,6 +667,16 @@ import QuartzCore
         } catch {
             tacticsFailure = "전술 저장에 실패했습니다. 선택과 같은 요청을 유지했습니다. 다시 시도하거나 정보 화면에서 최신 저장을 불러와 주세요.\n" + error.localizedDescription
         }
+    }
+
+    private func tacticsCommand(for game: ManagerMatchGame, id: UUID = UUID()) -> ManagerSetTacticsCommand {
+        let current = game.currentTactics(for: career.teamID)
+        let defense = current.alignment == tacticsDraft.alignment ? nil : tacticsDraft.alignment
+        let currentAttack = game.queuedAttack ?? .player
+        let attack = attackDraft == currentAttack ? nil : attackDraft
+        return ManagerSetTacticsCommand(id: id, expectedRevision: world.revision, expectedGameDate: world.gameDate,
+            fixtureID: fixtureID, expectedEventCount: game.events.count, batting: tacticsDraft.batting,
+            pitching: tacticsDraft.pitching, defense: defense, attack: attack)
     }
 
     private func tacticsMetadata() -> String {
@@ -1559,6 +1594,8 @@ import QuartzCore
         #endif
         values["actualBattingTactic"] = selectedEvent?.tactics?.batting.rawValue ?? ""
         values["actualPitchingTactic"] = selectedEvent?.tactics?.pitching.rawValue ?? ""
+        values["actualDefensiveAlignment"] = selectedEvent?.tactics?.defense?.rawValue ?? ""
+        values["actualAttackOrder"] = selectedEvent?.tactics?.attack?.rawValue ?? ""
         values["homeRunPhase"] = ""
         values["homeRunEventVisible"] = "false"
         values["homeRunFlightAt"] = ""
@@ -1617,6 +1654,11 @@ import QuartzCore
         values["nextPitchingTactic"] = game.currentTactics(for: career.teamID).pitching.rawValue
         values["lastActualBattingTactic"] = game.events.last?.tactics?.batting.rawValue ?? ""
         values["lastActualPitchingTactic"] = game.events.last?.tactics?.pitching.rawValue ?? ""
+        values["nextDefensiveAlignment"] = game.currentTactics(for: career.teamID).alignment.rawValue
+        values["recommendedAttack"] = game.currentTactics(for: career.teamID).recommendation.rawValue
+        values["queuedAttack"] = game.queuedAttack?.rawValue ?? ""
+        values["lastActualDefense"] = game.events.last?.tactics?.defense?.rawValue ?? ""
+        values["lastActualAttack"] = game.events.last?.tactics?.attack?.rawValue ?? ""
         values["lastTacticsBattingTeamID"] = game.events.last?.tactics?.battingTeamID ?? ""
         values["lastTacticsPitchingTeamID"] = game.events.last?.tactics?.pitchingTeamID ?? ""
         values["worldVersion"] = String(world.version)
