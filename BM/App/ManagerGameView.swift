@@ -10,6 +10,8 @@ import QuartzCore
     let onChange: (ManagerWorld) -> Void
     let onClose: () -> Void
     @State private var world: ManagerWorld
+    @State private var commandStore: ManagerWorldStore
+    @State private var terminalStill = false
     @State private var pending: ManagerAdvanceMatchCommand?
     @State private var pendingHalf: ManagerAdvanceMatchCommand?
     @State private var pendingChange: ManagerChangePitcherCommand?
@@ -50,6 +52,7 @@ import QuartzCore
     @State private var informationMusicTrack = ""
     @State private var audioOutputProfile = ""
     @StateObject private var playbackProbe = ManagerPlaybackProbe()
+    @State private var storageReadValidations = 0
     #endif
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -69,10 +72,12 @@ import QuartzCore
 
     init(career: ManagerCareer, profileURL: URL, initialWorld: ManagerWorld, fixtureID: UUID,
          write: @escaping ManagerWorldStore.Write = { try $0.write(to: $1, options: .atomic) },
-         onChange: @escaping (ManagerWorld) -> Void, onClose: @escaping () -> Void) {
+         commandStore: ManagerWorldStore? = nil, onChange: @escaping (ManagerWorld) -> Void, onClose: @escaping () -> Void) {
         self.career = career; self.profileURL = profileURL; self.fixtureID = fixtureID
         self.write = write; self.onChange = onChange; self.onClose = onClose
         _world = State(initialValue: initialWorld)
+        _commandStore = State(initialValue: commandStore ?? ManagerWorldStore(profileURL: profileURL, write: write))
+        _terminalStill = State(initialValue: initialWorld.play?.match(fixtureID: fixtureID)?.game.complete == true)
     }
 
     private var selectedEvent: ManagerMatchEvent? {
@@ -404,7 +409,8 @@ import QuartzCore
             ManagerInplaySceneView(game: official, event: selectedEvent, elapsed: min(sceneElapsed, sceneDuration),
                                    width: width, managedTeamID: career.teamID,
                                    stadiumOverlay: AnyView(stadiumScoreboard(shown, fieldWidth: width)), pitch: pitchFrame,
-                                   onPitchPreparationCompleted: { preparedPitchEvent = $0 })
+                                   onPitchPreparationCompleted: { preparedPitchEvent = $0 },
+                                   stillFrameTime: terminalStill && !replaying ? min(sceneElapsed, sceneDuration) : nil)
                 .overlay(alignment: .bottomTrailing) {
                     if selectedEvent != nil {
                         compactNavigation("스킵", action: skipScene).disabled(sceneFinished)
@@ -630,7 +636,7 @@ import QuartzCore
         pendingTactics = command; saving = true
         defer { saving = false }
         do {
-            let saved = try ManagerWorldStore(profileURL: profileURL, write: write).setTactics(command, for: career)
+            let saved = try commandStore.setTactics(command, for: career)
             world = saved; pendingTactics = nil; tacticsFailure = nil; tacticsOpen = false; onChange(saved)
         } catch {
             tacticsFailure = "전술 저장에 실패했습니다. 선택과 같은 요청을 유지했습니다. 다시 시도하거나 정보 화면에서 최신 저장을 불러와 주세요.\n" + error.localizedDescription
@@ -1043,7 +1049,7 @@ import QuartzCore
         pendingBatter = command; saving = true
         defer { saving = false }
         do {
-            let saved = try ManagerWorldStore(profileURL: profileURL, write: write).changeBatter(command, for: career)
+            let saved = try commandStore.changeBatter(command, for: career)
             world = saved; pendingBatter = nil; self.selectedBatterID = nil; batterChangeFailure = nil
             pitchingOpen = false; onChange(saved)
         } catch {
@@ -1134,7 +1140,7 @@ import QuartzCore
         pendingChange = command; saving = true
         defer { saving = false }
         do {
-            let saved = try ManagerWorldStore(profileURL: profileURL, write: write).changePitcher(command, for: career)
+            let saved = try commandStore.changePitcher(command, for: career)
             world = saved; pendingChange = nil; self.selectedPitcherID = nil; changeFailure = nil
             pitchingOpen = false; onChange(saved)
         } catch { changeFailure = "투수 교체 저장 실패\n선택과 교체 요청을 유지했습니다. 같은 교체를 다시 시도하거나 경기 화면으로 돌아가 최신 저장을 불러와 주세요.\n" + error.localizedDescription }
@@ -1265,6 +1271,7 @@ import QuartzCore
     }
 
     private func prepareProjection() {
+        guard projectionRevision != world.revision || projectionWorldID != world.id || cachedProjection?.eventNumber != displayedEvent else { return }
         guard let game else { cachedProjection = nil; projectionRevision = -1; return }
         cachedProjection = ManagerSpectatorPlayback.PreparedProjection(game: game, eventNumber: displayedEvent)
         projectionRevision = world.revision
@@ -1316,6 +1323,7 @@ import QuartzCore
     private func previousPlay() {
         guard !saving, !tacticsOpen, pendingTactics == nil, pendingBatter == nil, pending == nil, pendingHalf == nil, let game, !game.events.isEmpty else { return }
         pause()
+        terminalStill = false
         if replaying || !sceneFinished { displayedEvent = max(0, (displayedEvent ?? game.events.count) - 1) }
         else { displayedEvent = game.events.last?.number }
         replaying = true; elapsed = 0; segmentHalf = nil; scoreboardOverride = nil
@@ -1328,6 +1336,7 @@ import QuartzCore
     }
 
     private func showLatest(_ game: ManagerMatchGame) {
+        terminalStill = game.complete
         pause(); replaying = false; segmentHalf = nil; scoreboardOverride = nil
         displayedEvent = game.events.last?.number
         let last = game.events.last
@@ -1359,7 +1368,7 @@ import QuartzCore
         #endif
         defer { saving = false }
         do {
-            let saved = try ManagerWorldStore(profileURL: profileURL, write: write).advanceMatch(command, for: career)
+            let saved = try commandStore.advanceMatch(command, for: career)
             world = saved; pendingHalf = nil; failure = nil; changeFailure = nil
             if let completedHalf = saved.play?.match(fixtureID: fixtureID)?.game { showLatest(completedHalf) }
             onChange(saved)
@@ -1462,8 +1471,13 @@ import QuartzCore
         #endif
         defer { saving = false }
         do {
-            let saved = try ManagerWorldStore(profileURL: profileURL, write: write).advancePlateAppearance(command, for: career)
-            world = saved; pending = nil; failure = nil; changeFailure = nil
+            let store = commandStore
+            #if DEBUG
+            let previousValidations = store.fullReadValidationCount
+            defer { storageReadValidations += store.fullReadValidationCount - previousValidations }
+            #endif
+            let saved = try store.advancePlateAppearance(command, for: career)
+            world = saved; pending = nil; failure = nil; changeFailure = nil; terminalStill = false
             displayedEvent = saved.play?.match(fixtureID: fixtureID)?.game.events.last?.number
             elapsed = 0; replaying = false; resetCues(); onChange(saved)
         } catch {
@@ -1475,12 +1489,13 @@ import QuartzCore
         pause()
         defer { prepareProjection() }
         do {
-            guard let saved = try ManagerWorldStore(profileURL: profileURL, write: write).load(for: career) else { throw ManagerWorldError.missingWorld }
+            guard let saved = try commandStore.load(for: career) else { throw ManagerWorldError.missingWorld }
             world = saved; pending = nil; pendingHalf = nil; pendingChange = nil; pendingTactics = nil; tacticsFailure = nil; pendingBatter = nil; selectedBatterID = nil; batterChangeFailure = nil; selectedPitcherID = nil; scoreboardOverride = nil
             pitchingOpen = false; failure = nil; changeFailure = nil; replaying = false; segmentHalf = nil
             if let savedGame = saved.play?.match(fixtureID: fixtureID)?.game,
                let event = savedGame.events.last, event.presentation != nil {
                 displayedEvent = event.number
+                terminalStill = savedGame.complete
                 elapsed = ManagerSpectatorPlayback.initialElapsed(in: savedGame)
             } else { displayedEvent = nil; elapsed = 0 }
             resetCues()
@@ -1507,6 +1522,9 @@ import QuartzCore
             "sceneAvailable": String(selectedEvent?.presentation != nil),
             "savedSceneCount": String(game.events.filter { $0.presentation != nil }.count)
         ]
+        #if DEBUG
+        values["storageReadValidations"] = String(storageReadValidations)
+        #endif
         values["pendingHalfCommandID"] = pendingHalf?.id.uuidString ?? ""
         values["pitchSequenceOffset"] = String(pitchOffset)
         values["pitchPreparedEvent"] = preparedPitchEvent.map(String.init) ?? ""

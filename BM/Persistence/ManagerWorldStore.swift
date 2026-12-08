@@ -173,13 +173,21 @@ import Foundation
     }
 
     private func persist(_ world: ManagerWorld, for career: ManagerCareer, validated: Bool = false) throws {
-        if checkWorkspace { try ManagerBackupStore.assertActiveProfile(profileURL) }
-        // Only commit can pass true, after validating this unchanged value before connection writes.
-        if !validated { try world.validate(for: career) }
-        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
-        let data = try encoder.encode(world)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try write(data, url(for: career.id))
+        do {
+            if checkWorkspace { try ManagerBackupStore.assertActiveProfile(profileURL) }
+            // Only commit can pass true, after validating this unchanged value before connection writes.
+            if !validated { try world.validate(for: career) }
+            let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+            let data = try encoder.encode(world)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try write(data, url(for: career.id))
+            // The next load still reads disk and connection proof before reusing these exact validated bytes.
+            validatedRead = ValidatedRead(career: career, data: data, world: world)
+        } catch {
+            // A writer can commit and then throw; let the next load establish what actually reached disk.
+            validatedRead = nil
+            throw error
+        }
     }
 }
 

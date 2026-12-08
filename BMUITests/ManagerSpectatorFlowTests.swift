@@ -608,6 +608,23 @@ final class ManagerSpectatorFlowTests: XCTestCase {
             "saved": saved, "atSave": atSave, "reopened": official(app)], "spectator-largest-result-and-bounds")
     }
 
+    @MainActor private func fieldReadiness(_ app: XCUIApplication, name: String) -> [String: Any] {
+        let began = ProcessInfo.processInfo.systemUptime
+        var result: [String: Any] = [:]
+        wait("실제 최종 장면의 이미지·텍스처·scene 준비", seconds: 60) {
+            guard let raw = app.descendants(matching: .any)["managerFieldReadiness"].firstMatch.value as? String,
+                  let data = raw.data(using: .utf8),
+                  let value = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
+            result = value
+            return value["ready"] as? Bool == true
+        }
+        result["observedWaitSeconds"] = ProcessInfo.processInfo.systemUptime - began
+        XCTAssertGreaterThan(result["imageCount"] as? Int ?? 0, 0)
+        XCTAssertGreaterThanOrEqual(result["totalSeconds"] as? Double ?? -1, 0)
+        attach(result, name)
+        return result
+    }
+
     @MainActor func testNinthInningLastOutRemainsCompleteAfterRepeatedControlsReloadAndReopen() {
         let session = UUID(), app = launch("inplay-ending", session: session)
         defer { app.terminate() }
@@ -636,6 +653,7 @@ final class ManagerSpectatorFlowTests: XCTestCase {
             return value["finished"] == "true" && value["playing"] == "false"
         }
         let finished = completedCurrent(app, saved: saved)
+        let finalScene = fieldReadiness(app, name: "terminal-natural-scene-preparation")
         shot(app, "manager-spectator-terminal-last-out-complete")
 
         let play = app.buttons["managerSpectatorPlayPause"]
@@ -670,14 +688,18 @@ final class ManagerSpectatorFlowTests: XCTestCase {
         tap(app.buttons["managerGameReturn"], app, content: false)
         tap(app.buttons["managerMatchResult"], app)
         let returned = completedCurrent(app, saved: saved)
+        let returnedScene = fieldReadiness(app, name: "terminal-returned-scene-preparation")
+        shot(app, "manager-terminal-returned-actual-ready-actors")
         app.terminate(); app.launch()
         XCTAssertEqual(open(app, manager: manager, completed: true), manager)
         let reopened = completedCurrent(app, saved: saved)
+        let reopenedScene = fieldReadiness(app, name: "terminal-relaunched-scene-preparation")
         shot(app, "manager-spectator-terminal-reopened-same-complete-result")
         attach(["session": session.uuidString, "manager": manager, "before": before, "saved": saved,
             "atSave": atSave, "finished": finished, "repeated": repeated, "explicitReplay": replay,
             "reloaded": reloaded, "returned": returned, "reopened": reopened,
-            "officialAfterReopen": official(app)], "spectator-terminal-out-no-implicit-rewind-or-duplicate-write")
+            "officialAfterReopen": official(app), "finalScene": finalScene,
+            "returnedScene": returnedScene, "reopenedScene": reopenedScene], "spectator-terminal-out-no-implicit-rewind-or-duplicate-write")
     }
 
     @MainActor func testRecordedPitchSequenceCountsCuesPauseAndSilentSeekAreReadOnly() {
@@ -868,7 +890,7 @@ final class ManagerSpectatorFlowTests: XCTestCase {
         XCTAssertEqual((cadence["commands"] as? [[String: Any]])?.count, 0)
 
         seekLatest(app)
-        tap(app.buttons["managerSpectatorSpeed-4"], app, content: false)
+        tap(app.buttons["managerSpectatorSpeed-1"], app, content: false)
         tap(app.buttons["managerSpectatorPlayPause"], app, content: false)
         wait("기존 명령으로 실제 타석 한 번 저장", seconds: 30) {
             self.number("events", self.official(app)) == self.number("events", before) + 1
@@ -888,6 +910,25 @@ final class ManagerSpectatorFlowTests: XCTestCase {
         XCTAssertEqual(commands.count, 1)
         XCTAssertEqual(commands.first?["kind"] as? String, "plateAppearance")
         XCTAssertGreaterThan((commands.first?["seconds"] as? NSNumber)?.doubleValue ?? -1, 0)
+
+        // Measure the next real command in the same screen, separately from the cold first PA.
+        seekLatest(app)
+        tap(app.buttons["managerSpectatorPlayPause"], app, content: false)
+        wait("같은 화면에서 두 번째 실제 타석 저장", seconds: 30) {
+            self.number("events", self.official(app)) == self.number("events", saved) + 1
+        }
+        if spectator(app)["playing"] == "true" {
+            tap(app.buttons["managerSpectatorPlayPause"], app, content: false)
+        }
+        let second = official(app), secondViewer = spectator(app)
+        XCTAssertEqual(number("events", second), number("events", saved) + 1)
+        XCTAssertEqual(number("revision", second), number("revision", saved) + 1)
+        XCTAssertEqual(number("receiptCount", second), number("receiptCount", saved) + 1)
+        XCTAssertEqual(second["gameDate"], saved["gameDate"])
+        XCTAssertEqual((playbackProfile(secondViewer)["commands"] as? [[String: Any]])?.count, 2)
+        attach(["session": session.uuidString, "manager": manager, "before": before,
+            "first": saved, "second": second, "firstViewer": after, "secondViewer": secondViewer,
+            "profile": playbackProfile(secondViewer)], "playback-two-real-pa-storage-and-callback-profile")
     }
 
     private func audioOutputProfile(_ value: [String: String]) -> [[String: Any]] {

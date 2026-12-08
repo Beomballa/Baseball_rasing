@@ -7,6 +7,7 @@ struct ManagerHomeView: View {
     var write: ManagerWorldStore.Write = { try $0.write(to: $1, options: .atomic) }
     let onReturn: () -> Void
     @State private var world: ManagerWorld?
+    @State private var commandStore: ManagerWorldStore
     @State private var failure: String?
     @State private var page: String?
     @State private var opener: String?
@@ -31,6 +32,13 @@ struct ManagerHomeView: View {
     private let gold = Color(hex: 0xffda89)
     private let panel = Color(hex: 0x17334e)
     private struct GameRoute: Identifiable { let id: UUID }
+
+    init(career: ManagerCareer, profileURL: URL,
+         write: @escaping ManagerWorldStore.Write = { try $0.write(to: $1, options: .atomic) },
+         onReturn: @escaping () -> Void) {
+        self.career = career; self.profileURL = profileURL; self.write = write; self.onReturn = onReturn
+        _commandStore = State(initialValue: ManagerWorldStore(profileURL: profileURL, write: write))
+    }
 
     var body: some View {
         GeometryReader { viewport in
@@ -85,7 +93,7 @@ struct ManagerHomeView: View {
         }
         .fullScreenCover(item: $gameRoute, onDismiss: gameDidClose) { route in
             if let world {
-                ManagerGameView(career: career, profileURL: profileURL, initialWorld: world, fixtureID: route.id, write: write,
+                ManagerGameView(career: career, profileURL: profileURL, initialWorld: world, fixtureID: route.id, write: write, commandStore: commandStore,
                     onChange: { accept($0) }, onClose: { gameRoute = nil })
             }
         }
@@ -93,7 +101,7 @@ struct ManagerHomeView: View {
             if let world {
                 ManagerSeasonView(career: career, initialWorld: world, navigation: $seasonNavigation,
                     onReload: {
-                        guard let latest = try ManagerWorldStore(profileURL: profileURL, write: write).load(for: career) else {
+                        guard let latest = try commandStore.load(for: career) else {
                             throw ManagerWorldError.missingWorld
                         }
                         self.world = latest
@@ -402,7 +410,7 @@ struct ManagerHomeView: View {
         startIntent = command; saving = true
         defer { saving = false }
         do {
-            let saved = try ManagerWorldStore(profileURL: profileURL, write: write).startMatch(command, for: career)
+            let saved = try commandStore.startMatch(command, for: career)
             accept(saved); gameRoute = GameRoute(id: fixture.id)
         } catch { startFailure = "경기 시작 저장 실패\n" + error.localizedDescription }
     }
@@ -416,7 +424,7 @@ struct ManagerHomeView: View {
         dateIntent = command; saving = true
         defer { saving = false }
         do {
-            accept(try ManagerWorldStore(profileURL: profileURL, write: write).advanceDate(command, for: career))
+            accept(try commandStore.advanceDate(command, for: career))
             requestedDateKind = nil
         } catch { dateFailure = "날짜 진행 실패\n" + error.localizedDescription }
     }
@@ -454,12 +462,12 @@ struct ManagerHomeView: View {
     }
     private func load() {
         do {
-            accept(try ManagerWorldStore(profileURL: profileURL, write: write).open(for: career))
+            accept(try commandStore.open(for: career))
         } catch { failure = error.localizedDescription; world = nil }
     }
     private func reloadWorld() {
         do {
-            guard let stored = try ManagerWorldStore(profileURL: profileURL, write: write).load(for: career) else {
+            guard let stored = try commandStore.load(for: career) else {
                 throw ManagerWorldError.missingWorld
             }
             accept(stored); focused = "prepare"

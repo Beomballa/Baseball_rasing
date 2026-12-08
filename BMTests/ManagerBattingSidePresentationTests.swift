@@ -98,4 +98,45 @@ import UIKit
         XCTAssertNotEqual(PlayerMotionArt.cacheKey(role: .batter, appearance: appearance, number: 13, hand: "left"),
             PlayerMotionArt.cacheKey(role: .batter, appearance: appearance, number: 13, hand: "left", mirroredBatter: true))
     }
+
+    func testFrozenSavedFrameMatchesMovingRendererAtFullAndEarlyStopsWithoutFallbackTextures() async throws {
+        var saved = try game(recorded: true)
+        for _ in 0..<20 where saved.events.allSatisfy({ $0.presentation?.play == nil }) {
+            try ManagerMatchEngine.advancePlateAppearance(&saved, capturePresentation: true)
+        }
+        let play = try XCTUnwrap(saved.events.compactMap { $0.presentation?.play }.first)
+        let original = saved, replay = InplayReplay.field(play), layout = InplayFieldLayout.portrait
+        let sprites = FieldReplaySprites(appearance: PlayerAppearance(), jerseyNumber: 27,
+            ownPosition: "P", throwingHand: "right", ownTeamFielding: true)
+        let routes = replay.backupRoutes
+        let planned = await sprites.requests(duration: replay.duration, reduced: false,
+            layout: layout, actorsAt: { replay.actors(sprites, time: $0, reduced: false, finished: false, backupRoutes: routes) })
+        let fullRequests = try XCTUnwrap(planned), rendered = await FieldRasterArt.prepare(fullRequests)
+        let fullImages = try XCTUnwrap(rendered)
+        for time in [play.duration, play.duration * 0.55] {
+            let requested = await sprites.requests(forStill: replay, at: time, layout: layout, backupRoutes: routes)
+            let poses = try XCTUnwrap(requested), images = await FieldRasterArt.prepare(poses)
+            let prepared = try XCTUnwrap(images)
+            for reduced in [false, true] {
+                let finished = time >= play.duration
+                let moving = InplayFieldScene(replay: replay, sprites: sprites, prepared: fullImages,
+                    scoreText: "실제 기록", stadium: .legacy, backupRoutes: routes, layout: layout)
+                let still = InplayFieldScene(replay: replay, sprites: sprites, prepared: prepared,
+                    scoreText: "실제 기록", stadium: .legacy, backupRoutes: routes, layout: layout)
+                moving.setReduced(reduced); still.setReduced(reduced)
+                await moving.preload(displayTime: time, finished: finished)
+                await still.preload(displayTime: time, finished: finished)
+                XCTAssertEqual(still.actorFrames, moving.actorFrames)
+                XCTAssertEqual(still.actorPositions, moving.actorPositions)
+                XCTAssertEqual(still.ballPosition, moving.ballPosition)
+                XCTAssertEqual(still.ballVisible, moving.ballVisible)
+                XCTAssertEqual(still.resultVisible, moving.resultVisible)
+                XCTAssertEqual(still.hitSafeVisible, moving.hitSafeVisible)
+                XCTAssertGreaterThan(still.visibleActorCount, 0)
+                XCTAssertEqual(still.fallbackTextures, 0, "The final frame must not request 0-second poses during preload.")
+                XCTAssertEqual(saved, original)
+            }
+        }
+    }
+
 }

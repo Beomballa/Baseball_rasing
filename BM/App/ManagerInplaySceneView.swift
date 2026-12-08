@@ -34,9 +34,14 @@ import SwiftUI
     var stadiumOverlay: AnyView? = nil
     var pitch: ManagerSpectatorPlayback.PitchFrame? = nil
     var onPitchPreparationCompleted: (Int) -> Void = { _ in }
+    var stillFrameTime: Double? = nil
     @State private var preparedFieldArt: FieldRasterArt.Prepared?
     @State private var batterFrames: [UIImage] = []
     @State private var preparedKey = ""
+    #if DEBUG
+    @State private var fieldPreparation: FieldReplayPreparationReport?
+    @State private var fieldPreparationTime: Double?
+    #endif
     private static let batterCache: NSCache<NSString, NSArray> = {
         let cache = NSCache<NSString, NSArray>()
         cache.totalCostLimit = 12 * 1024 * 1024
@@ -72,6 +77,31 @@ import SwiftUI
         return min(1, max(0, elapsed / max(0.001, scene.stopAt)))
     }
 
+    @ViewBuilder private var fieldVerification: some View {
+        #if DEBUG
+        if Bundle.main.bundleIdentifier == "dev.bm.career.performanceqa",
+           ProcessInfo.processInfo.arguments.contains("-app-entry-verification") {
+            let expected = (event?.presentation?.play).map { InplayReplay.field($0).eventID } ?? ""
+            let ready = fieldPreparation?.eventID == expected && fieldPreparationTime == stillFrameTime && !expected.isEmpty
+            Color.clear.frame(width: 1, height: 1).accessibilityElement()
+                .accessibilityIdentifier("managerFieldReadiness")
+                .accessibilityValue(qaFieldReadiness(expected: expected, ready: ready))
+        }
+        #endif
+    }
+    #if DEBUG
+    private func qaFieldReadiness(expected: String, ready: Bool) -> String {
+        let report = ready ? fieldPreparation : nil
+        let values: [String: Any] = ["eventID": expected, "eventNumber": event?.number ?? -1,
+            "ready": ready, "sceneElapsed": elapsed, "stopAt": event?.presentation?.stopAt ?? 0,
+            "planSeconds": report?.planSeconds ?? -1, "rasterSeconds": report?.rasterSeconds ?? -1,
+            "sceneSeconds": report?.sceneSeconds ?? -1, "totalSeconds": report?.totalSeconds ?? -1,
+            "imageCount": report?.imageCount ?? 0, "preparationMode": stillFrameTime == nil ? "timeline" : "finalFrame"]
+        return (try? JSONSerialization.data(withJSONObject: values, options: [.sortedKeys]))
+            .flatMap { String(data: $0, encoding: .utf8) } ?? ""
+    }
+    #endif
+
     private var preparingPitch: Bool {
         pitch.map { [.ready, .flight, .call].contains($0.phase) } ?? false
     }
@@ -86,9 +116,15 @@ import SwiftUI
                     canvasWidth: max(1, width), layout: fieldLayout, showsHitReceipt: false,
                     showsPhase: false, contentPadding: 0, canvasIdentifier: "managerSpectatorCanvas",
                     canvasOverlay: preparingPitch ? nil : stadiumOverlay,
-                    officialRecordLabel: elapsed >= scene.stopAt ? event.outcome.label : "인플레이", complete: {}
+                    officialRecordLabel: elapsed >= scene.stopAt ? event.outcome.label : "인플레이",
+                    stillFrameTime: stillFrameTime, onPreparationCompleted: { report in
+                        #if DEBUG
+                        fieldPreparation = report
+                        fieldPreparationTime = stillFrameTime
+                        #endif
+                    }, complete: {}
                 )
-                .id("manager-field-\(game.fixture.id)-\(event.number)")
+                .id("manager-field-\(game.fixture.id)-\(event.number)-\(stillFrameTime == nil ? "timeline" : "final")")
                 // Mount once during the pitch prefix so field assets prepare before contact.
                 .opacity(preparingPitch ? 0 : 1)
                 .accessibilityHidden(preparingPitch)
@@ -111,6 +147,7 @@ import SwiftUI
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("managerSpectatorField")
         .overlay(alignment: .topLeading) { batterVerification }
+        .overlay(alignment: .topLeading) { fieldVerification }
         .overlay(alignment: .bottomLeading) {
             preparedBatterBounds.frame(width: max(1, width), height: max(1, width) / fieldLayout.aspectRatio)
                 .allowsHitTesting(false)

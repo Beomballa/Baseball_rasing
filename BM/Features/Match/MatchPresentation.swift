@@ -1898,6 +1898,22 @@ private struct InplayGraphicOverlay<Content:View>:View {
     }
 }
 
+extension FieldReplaySprites {
+    /// Match both motion policies at the exact saved time; a frozen walk-off can precede play.duration.
+    func requests(forStill replay: InplayReplay, at time: Double, layout: InplayFieldLayout,
+                  backupRoutes: [Int: FieldBackupRoutes.Route]) async -> [String: FieldRasterArt.Request]? {
+        var frames: [String: FieldRasterArt.Request] = [:]
+        for reduced in [false, true] {
+            guard let poses = await requests(duration: 0, reduced: reduced, layout: layout, actorsAt: {
+                _ in replay.actors(self, time: time, reduced: reduced,
+                    finished: time >= replay.duration, backupRoutes: backupRoutes)
+            }) else { return nil }
+            frames.merge(poses) { original, _ in original }
+        }
+        return frames
+    }
+}
+
 @MainActor final class FieldReplayPreparation {
     let eventID:String
     let layout:InplayFieldLayout
@@ -1923,6 +1939,15 @@ private struct InplayGraphicOverlay<Content:View>:View {
     }
     func cancel() {cancelled=true;task.cancel()}
     deinit {task.cancel()}
+}
+
+struct FieldReplayPreparationReport {
+    let eventID: String
+    let planSeconds: Double
+    let rasterSeconds: Double
+    let sceneSeconds: Double
+    let totalSeconds: Double
+    let imageCount: Int
 }
 
 struct DetailedFieldReplayBoard:View {
@@ -1951,6 +1976,9 @@ struct DetailedFieldReplayBoard:View {
     var canvasIdentifier = "fieldReplayCanvas"
     var canvasOverlay: AnyView? = nil
     var officialRecordLabel: String? = nil
+    /// A fixed saved frame needs only its actual actor poses. Moving previews keep the full timeline.
+    var stillFrameTime: Double? = nil
+    var onPreparationCompleted: @MainActor (FieldReplayPreparationReport) -> Void = { _ in }
     var onProgress: @MainActor (Double) -> Void = { _ in }
     var onResolved:@MainActor () -> Void = {}
     let complete:@MainActor () -> Void
@@ -1959,6 +1987,11 @@ struct DetailedFieldReplayBoard:View {
     @Environment(\.dynamicTypeSize) private var typeSize
     private var reduced:Bool {playbackMode.reducesMovement(system:systemReduced)}
     private var replay:InplayReplay {.field(play)}
+    private var fixedTime: Double? {
+        guard !animated, let stillFrameTime, stillFrameTime.isFinite,
+              previewTime == stillFrameTime else { return nil }
+        return min(play.duration, max(0, stillFrameTime))
+    }
     private var effectsReduced:Bool {dimFlashingLights || (reduceMotionOverride ?? (systemReduced || reduced))}
     @State private var scene:InplayFieldScene?
     @State private var prepared:FieldRasterArt.Prepared?
@@ -1988,7 +2021,7 @@ struct DetailedFieldReplayBoard:View {
                 TimelineView(.animation(minimumInterval:reduced ? 0.15:1.0/30,paused:previewTime != nil || !animated || resolved || prepared == nil)) {_ in frame(now:ProcessInfo.processInfo.systemUptime)}
             }
         }
-        .task(id:replay.eventID+(animated ? ":live":":still")) {
+        .task(id:replay.eventID+(animated ? ":live":":still")+(fixedTime.map { ":frame-\($0)" } ?? "")) {
             let began=ProcessInfo.processInfo.systemUptime
             let playback = replay
             let matchingPreparation = preparation.flatMap { $0.eventID == playback.eventID && $0.layout == layout ? $0 : nil }
@@ -1996,16 +2029,28 @@ struct DetailedFieldReplayBoard:View {
             #if DEBUG
             MatchRenderMetrics.mark("requestBegin")
             #endif
+            var plannedAt = began
             let images:FieldRasterArt.Prepared?
             if let matchingPreparation {images=await matchingPreparation.images(for:playback.eventID)}
             else {
-                guard let requests=await sprites.requests(duration:playback.duration,reduced:false,layout:layout,actorsAt:{playback.actors(sprites,time:$0,reduced:false,finished:false,backupRoutes:routes)}) else {return}
+                let requests: [String: FieldRasterArt.Request]
+                if let fixedTime {
+                    guard let frame = await sprites.requests(forStill: playback, at: fixedTime,
+                        layout: layout, backupRoutes: routes) else { return }
+                    requests = frame
+                } else {
+                    guard let timeline = await sprites.requests(duration: playback.duration, reduced: false, layout: layout,
+                        actorsAt: { playback.actors(sprites, time: $0, reduced: false, finished: false, backupRoutes: routes) }) else { return }
+                    requests = timeline
+                }
+                plannedAt = ProcessInfo.processInfo.systemUptime
                 images=await FieldRasterArt.prepare(requests)
             }
             #if DEBUG
             MatchRenderMetrics.mark("requestsReady")
             #endif
             guard let images,!Task.isCancelled else {return}
+            let rasterReadyAt = ProcessInfo.processInfo.systemUptime
             #if DEBUG
             MatchRenderMetrics.mark("imagesReady")
             #endif
@@ -2014,13 +2059,14 @@ struct DetailedFieldReplayBoard:View {
                 #if DEBUG
                 MatchRenderMetrics.mark("sceneCreated")
                 #endif
-                await next.preload()
+                next.setReduced(reduced)
+                await next.preload(displayTime: fixedTime, finished: fixedTime.map { $0 >= playback.duration } ?? false)
                 #if DEBUG
                 MatchRenderMetrics.mark("texturesReady")
                 #endif
                 guard !Task.isCancelled else {return}
-                let initialTime=replay.time(elapsed:handoff?.elapsed(at:began) ?? 0,reduced:reduced)
-                next.display(time:initialTime,finished:false)
+                let initialTime = fixedTime ?? replay.time(elapsed: handoff?.elapsed(at: began) ?? 0, reduced: reduced)
+                next.display(time: initialTime, finished: fixedTime.map { $0 >= playback.duration } ?? false)
                 scene=next
                 #if DEBUG
                 MatchRenderMetrics.mark("scenePublished")
@@ -2034,6 +2080,10 @@ struct DetailedFieldReplayBoard:View {
             MatchRenderMetrics.motionPolicy=MatchRenderMetrics.MotionPolicy(effectiveReduced:reduced,effectsReduced:effectsReduced,swiftUIReduced:systemReduced,uiReduced:UIAccessibility.isReduceMotionEnabled,lowPower:ProcessInfo.processInfo.isLowPowerModeEnabled)
             MatchRenderMetrics.prepared(seconds:preparationDelay,images:images)
             #endif
+            onPreparationCompleted(FieldReplayPreparationReport(eventID: playback.eventID,
+                planSeconds: plannedAt - began, rasterSeconds: rasterReadyAt - plannedAt,
+                sceneSeconds: ProcessInfo.processInfo.systemUptime - rasterReadyAt,
+                totalSeconds: preparationDelay, imageCount: images.images.count))
             start=ProcessInfo.processInfo.systemUptime;resolved=false
             scene?.setClock(start:start!,handoff:playbackHandoff,reduced:reduced)
             guard animated,previewTime == nil else {return}
@@ -3040,7 +3090,7 @@ struct InplayStartupReadiness {
             note.position=convertPoint(CGPoint(x:frame.midX,y:home ? frame.minY+frame.height*0.75:frame.minY+50));note.zPosition=1;result.addChild(note)
         }
     }
-    func preload() async {
+    func preload(displayTime: Double? = nil, finished: Bool? = nil) async {
         #if DEBUG
         MatchRenderMetrics.mark("scenePreload.begin")
         #endif
@@ -3050,7 +3100,7 @@ struct InplayStartupReadiness {
         if MatchRenderMetrics.enabled {MatchRenderMetrics.spriteTextureCount=values.count}
         #endif
         await withCheckedContinuation {continuation in SKTexture.preload(values) {continuation.resume()}}
-        display(time:displayedTime,finished:finished)
+        display(time: displayTime ?? displayedTime, finished: finished ?? self.finished)
     }
     func setClock(start:Double,handoff:FieldContactHandoff?,reduced:Bool) {
         started=start;self.handoff=handoff;self.reduced=reduced

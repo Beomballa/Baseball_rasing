@@ -139,6 +139,88 @@ import XCTest
     }
 
     #if DEBUG
+    private func startGameForCache(_ store: ManagerWorldStore, career: ManagerCareer) throws -> ManagerWorld {
+        let world = try store.open(for: career), fixture = try XCTUnwrap(world.nextFixture)
+        let lineup = ManagerLineupRules.suggest(in: world)
+        let confirmation = ManagerConfirmLineupCommand(id: UUID(), expectedRevision: world.revision,
+            expectedGameDate: world.gameDate, fixtureID: fixture.id, lineup: lineup, starterID: lineup.rotation[0])
+        let prepared = try store.confirmFixture(confirmation, for: career)
+        return try store.startMatch(ManagerStartMatchCommand(id: UUID(), expectedRevision: prepared.revision,
+            expectedGameDate: prepared.gameDate, fixtureID: fixture.id, confirmationID: confirmation.id), for: career)
+    }
+
+    private func nextPA(_ world: ManagerWorld) throws -> ManagerAdvanceMatchCommand {
+        let game = try XCTUnwrap(world.play?.activeMatch?.game)
+        return ManagerAdvanceMatchCommand(id: UUID(), expectedRevision: world.revision, expectedGameDate: world.gameDate,
+            fixtureID: game.fixture.id, expectedEventCount: game.events.count)
+    }
+
+    func testCommittedCacheCarriesConsecutivePAsButExternalCommandStillInvalidatesAndEnforcesCAS() throws {
+        let folder = try folder(); defer { try? FileManager.default.removeItem(at: folder) }
+        let career = career(), file = folder.appendingPathComponent("profiles.json")
+        let store = ManagerWorldStore(profileURL: file)
+        var current = try startGameForCache(store, career: career)
+        XCTAssertEqual(store.fullReadValidationCount, 0)
+        for _ in 0..<2 {
+            let before = try XCTUnwrap(current.play?.activeMatch?.game)
+            let saved = try store.advancePlateAppearance(nextPA(current), for: career)
+            let after = try XCTUnwrap(saved.play?.activeMatch?.game)
+            XCTAssertEqual(after.events.count, before.events.count + 1)
+            XCTAssertEqual(Array(after.events.dropLast()), before.events)
+            XCTAssertEqual(saved.revision, current.revision + 1)
+            XCTAssertEqual(try store.load(for: career), saved)
+            XCTAssertEqual(store.fullReadValidationCount, 0, "Successful commits remain verified without re-decoding their unchanged disk bytes.")
+            current = saved
+        }
+        let stale = try nextPA(current), otherStore = ManagerWorldStore(profileURL: file)
+        let external = try otherStore.advancePlateAppearance(nextPA(current), for: career)
+        let externalBytes = try Data(contentsOf: store.url(for: career.id))
+        XCTAssertThrowsError(try store.advancePlateAppearance(stale, for: career))
+        XCTAssertEqual(store.fullReadValidationCount, 1, "An external writer changed the exact disk bytes.")
+        XCTAssertEqual(try store.load(for: career), external)
+        XCTAssertEqual(try Data(contentsOf: store.url(for: career.id)), externalBytes)
+        XCTAssertEqual(store.fullReadValidationCount, 1)
+        let continued = try store.advancePlateAppearance(nextPA(external), for: career)
+        XCTAssertEqual(continued.revision, external.revision + 1)
+        XCTAssertEqual(try store.load(for: career), continued)
+        XCTAssertEqual(store.fullReadValidationCount, 1)
+    }
+
+    func testFailedPersistDiscardsCacheBeforeAndAfterActualWriteThenExactRetryUsesOneReceipt() throws {
+        let folder = try folder(); defer { try? FileManager.default.removeItem(at: folder) }
+        let career = career(), file = folder.appendingPathComponent("profiles.json")
+        var failBeforeWrite = false, failAfterWrite = false, writes = 0
+        let store = ManagerWorldStore(profileURL: file, write: { data, url in
+            if failBeforeWrite { failBeforeWrite = false; throw CocoaError(.fileWriteOutOfSpace) }
+            try data.write(to: url, options: .atomic); writes += 1
+            if failAfterWrite { failAfterWrite = false; throw CocoaError(.fileWriteUnknown) }
+        })
+        let before = try startGameForCache(store, career: career), first = try nextPA(before)
+        let originalBytes = try Data(contentsOf: store.url(for: career.id)), originalWrites = writes
+        XCTAssertEqual(store.fullReadValidationCount, 0)
+        failBeforeWrite = true
+        XCTAssertThrowsError(try store.advancePlateAppearance(first, for: career))
+        XCTAssertEqual(writes, originalWrites); XCTAssertEqual(try Data(contentsOf: store.url(for: career.id)), originalBytes)
+        XCTAssertEqual(try store.load(for: career), before)
+        XCTAssertEqual(store.fullReadValidationCount, 1, "Even an unchanged file is revalidated after a failed persist.")
+        let saved = try store.advancePlateAppearance(first, for: career)
+        XCTAssertEqual(try store.load(for: career), saved)
+        XCTAssertEqual(store.fullReadValidationCount, 1)
+
+        let second = try nextPA(saved)
+        failAfterWrite = true
+        XCTAssertThrowsError(try store.advancePlateAppearance(second, for: career))
+        let actual = try XCTUnwrap(store.load(for: career)), game = try XCTUnwrap(actual.play?.activeMatch?.game)
+        XCTAssertEqual(store.fullReadValidationCount, 2, "A committed-then-thrown write is established from disk, never from the attempted world.")
+        XCTAssertEqual(actual.revision, saved.revision + 1)
+        XCTAssertEqual(game.events.count, (saved.play?.activeMatch?.game.events.count ?? 0) + 1)
+        XCTAssertEqual(actual.play?.receipts.filter { $0.id == second.id }.count, 1)
+        let actualBytes = try Data(contentsOf: store.url(for: career.id)), count = writes
+        XCTAssertEqual(try store.advancePlateAppearance(second, for: career), actual)
+        XCTAssertEqual(writes, count); XCTAssertEqual(try Data(contentsOf: store.url(for: career.id)), actualBytes)
+        XCTAssertEqual(store.fullReadValidationCount, 2)
+    }
+
     func testValidatedReadReusesExactBytesAndWholeCareerWithoutSharingMutations() throws {
         let folder = try folder(); defer { try? FileManager.default.removeItem(at: folder) }
         let career = career(), store = ManagerWorldStore(profileURL: folder.appendingPathComponent("profiles.json"))
@@ -170,24 +252,24 @@ import XCTest
         let career = career(), store = ManagerWorldStore(profileURL: folder.appendingPathComponent("profiles.json"))
         let world = try store.open(for: career)
         XCTAssertEqual(try store.load(for: career), world)
-        XCTAssertEqual(store.fullReadValidationCount, 1)
+        XCTAssertEqual(store.fullReadValidationCount, 0, "A successful persist supplies the exact validated-read value.")
         var replacement = world; replacement.revision += 1; replacement.gameDate = "2026-04-02"
         let replacementBytes = try writeLegacy(replacement, store: store)
         XCTAssertEqual(try store.load(for: career), replacement)
-        XCTAssertEqual(store.fullReadValidationCount, 2)
+        XCTAssertEqual(store.fullReadValidationCount, 1)
         XCTAssertEqual(try store.load(for: career), replacement)
-        XCTAssertEqual(store.fullReadValidationCount, 2)
+        XCTAssertEqual(store.fullReadValidationCount, 1)
 
         var invalid = try XCTUnwrap(JSONSerialization.jsonObject(with: replacementBytes) as? [String: Any])
         invalid["version"] = 99
         let invalidBytes = try JSONSerialization.data(withJSONObject: invalid, options: [.sortedKeys])
         try invalidBytes.write(to: store.url(for: career.id), options: .atomic)
         XCTAssertThrowsError(try store.load(for: career))
-        XCTAssertEqual(store.fullReadValidationCount, 3)
+        XCTAssertEqual(store.fullReadValidationCount, 2)
         XCTAssertEqual(try Data(contentsOf: store.url(for: career.id)), invalidBytes)
         try replacementBytes.write(to: store.url(for: career.id), options: .atomic)
         XCTAssertEqual(try store.load(for: career), replacement)
-        XCTAssertEqual(store.fullReadValidationCount, 4)
+        XCTAssertEqual(store.fullReadValidationCount, 3)
     }
 
     func testValidatedReadStillChecksChangedAndMissingConnectionEveryTime() throws {
