@@ -132,19 +132,7 @@ import SwiftUI
                     VStack(alignment: .leading, spacing: 16) {
                         fixtureSummary
                         if let fixture = world.nextFixture {
-                            VStack(alignment: .leading, spacing: 6) {
-                                let selected = world.preparation?.fixtureTactics(fixture.id)?.plan
-                                let teamLabel = world.preparation?.defaultPreset().map { "전술 · 팀 기본 \($0.label)" } ?? "전술 · 팀 기본 사용"
-                                Text(selected == nil ? teamLabel : "전술 · 이번 경기만")
-                                    .managementFont(.label).foregroundStyle(gold)
-                                    .accessibilityIdentifier("managerPreparationTacticsScope")
-                                let plan = selected ?? world.preparation?.teamTacticsPlan ?? .balanced
-                                Text("타격 " + plan.batting.label + " / 투구 " + plan.pitching.label + " / " + plan.alignment.label)
-                                    .managementFont(.helper)
-                                Button("이번 경기 전술") { showingTactics = true }
-                                    .buttonStyle(ManagementButtonStyle(variant: .secondary, compact: true))
-                                    .accessibilityIdentifier("managerPreparationTactics")
-                            }.disabled(preparationLocked || world.play?.activeMatch != nil)
+                            fixtureTacticsCard(fixture).disabled(preparationLocked || world.play?.activeMatch != nil)
                         }
                         proposal.disabled(preparationLocked)
                         battingSection.disabled(preparationLocked)
@@ -210,6 +198,30 @@ import SwiftUI
             Spacer()
         }.padding(.horizontal, 12).padding(.vertical, 4)
             .frame(width: width).background(ManagerInfoPalette.canvas)
+    }
+
+    private func fixtureTacticsCard(_ fixture: ManagerWorldFixture) -> some View {
+        let state = world.preparation
+        let selected = state?.fixtureTactics(fixture.id)?.plan
+        let plan = selected ?? state?.teamTacticsPlan ?? .balanced
+        let scope = state?.defaultPreset().map { "전술 · 팀 기본 \($0.label)" } ?? "전술 · 팀 기본 사용"
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("경기 시작 시 적용").managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
+            Text(selected == nil ? scope : "전술 · 이번 경기만")
+                .managementFont(.label).foregroundStyle(gold).fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("managerPreparationTacticsScope")
+            Text(ManagerTacticsDisplay.summary(plan)).managementFont(.helper)
+                .fixedSize(horizontal: false, vertical: true)
+            DisclosureGroup {
+                ManagerAlignmentDiagram(alignment: plan.alignment, placements: plan.fieldingPlacements).padding(.top, 6)
+            } label: {
+                Text("시작 수비 위치 보기").managementFont(.label).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .accessibilityIdentifier("managerPreparationFieldPreview")
+            }
+            Button("이번 경기 전술") { showingTactics = true }
+                .buttonStyle(ManagementButtonStyle(variant: .secondary, compact: true))
+                .accessibilityIdentifier("managerPreparationTactics")
+        }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(ManagerInfoPalette.panel)
     }
 
     private var fixtureSummary: some View {
@@ -729,6 +741,19 @@ struct ManagerFieldPositionNudges: View {
     }
 }
 
+enum ManagerTacticsDisplay {
+    static func defaultName(_ slot: ManagerTacticsPresetSlot?) -> String { slot?.label ?? "직접 설정" }
+
+    static func values(_ plan: ManagerTacticsPlan) -> [String] {
+        var result = ["타격 " + plan.batting.label, "투구 " + plan.pitching.label,
+                      "수비 " + plan.alignment.label, "작전 " + plan.recommendation.label]
+        if let placements = plan.fieldingPlacements { result.append("직접 배치 \(placements.count)자리") }
+        return result
+    }
+
+    static func summary(_ plan: ManagerTacticsPlan) -> String { values(plan).joined(separator: " · ") }
+}
+
 /// Explicit saves use the same world store and revision as lineup and match commands.
 @MainActor struct ManagerTacticsSetupView: View {
     let career: ManagerCareer
@@ -761,6 +786,7 @@ struct ManagerFieldPositionNudges: View {
         _world = State(initialValue: world)
         _draft = State(initialValue: saved ?? world.preparation?.teamTacticsPlan ?? .balanced)
         _override = State(initialValue: saved != nil)
+        _editingPreset = State(initialValue: fixture == nil ? world.preparation?.defaultPreset() : nil)
     }
 
     private var teamPlan: ManagerTacticsPlan { world.preparation?.teamTacticsPlan ?? .balanced }
@@ -798,20 +824,17 @@ struct ManagerFieldPositionNudges: View {
             }.padding(12)
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    if let fixture {
-                        Text(fixture.date + " · " + String(fixture.round) + "차전").managementFont(.helper)
+                    savedScopePanel
+                    if fixture == nil {
+                        teamPresetEditor
+                    } else {
                         ManagerTacticsChoices(values: [false, true], selection: override,
                             label: { $0 ? "이번 경기만" : "팀 기본 사용" }, enabled: { _ in intent == nil },
                             identifier: { $0 ? "managerSetupOverride" : "managerSetupUseTeam" }) {
                             override = $0
                         }
-                    } else {
-                        Text("앞으로 새로 시작하는 경기에 적용합니다. 이미 시작한 경기와 과거 기록은 유지됩니다.")
-                            .managementFont(.helper)
-                        teamPresetEditor
                     }
-                    Text("저장된 팀 기본 · " + (defaultSlot.map { $0.label + " · " } ?? "") + summary(teamPlan))
-                        .managementFont(.helper).accessibilityIdentifier("managerSetupTeamSummary")
+                    editingScopePanel
                     if fixture != nil && override { fixturePresetPicker }
                     if editing { selectors }
                     else { ManagerAlignmentDiagram(alignment: teamPlan.alignment, placements: teamPlan.fieldingPlacements) }
@@ -831,8 +854,13 @@ struct ManagerFieldPositionNudges: View {
                     .buttonStyle(ManagementButtonStyle(compact: typeSize.isAccessibilitySize))
                     .disabled(!dirty && intent == nil && !(editingPreset != nil && savedPlan == nil))
                     .accessibilityIdentifier("managerTacticsSetupSave")
-                Text(fixture == nil ? "진행 중인 경기는 그대로 유지" : "팀 기본값과 편성은 변경하지 않음")
-                    .managementFont(.helper)
+                if fixture == nil, editingPreset != defaultSlot, savedPlan != nil {
+                    Button(typeSize.isAccessibilitySize ? "팀 기본 지정" : editor.label + "을 팀 기본으로 지정") {
+                        save(action: editingPreset.map(ManagerTacticsSetupAction.defaultPreset) ?? .useCustom)
+                    }.buttonStyle(ManagementButtonStyle(variant: .secondary, compact: true))
+                        .disabled(intent != nil || dirty).accessibilityIdentifier("managerTacticsPresetSetDefault")
+                        .accessibilityLabel(editor.label + "을 팀 기본으로 지정")
+                }
             }.padding(12).background(ManagerInfoPalette.panel)
         }.foregroundStyle(ManagerInfoPalette.ink).preferredColorScheme(.dark)
             .background(ManagerInfoPalette.canvas.ignoresSafeArea())
@@ -848,8 +876,6 @@ struct ManagerFieldPositionNudges: View {
     private var teamPresetEditor: some View {
         Group {
             section("내 전술 프리셋")
-            Text("슬롯 저장과 팀 기본 지정은 따로 합니다. 기본으로 지정한 슬롯을 다시 저장하면 새 경기부터 바뀝니다.")
-                .managementFont(.helper)
             ManagerTacticsChoices(values: [.custom] + ManagerTacticsPresetSlot.allCases.map(EditorChoice.preset),
                 selection: editor, label: { choice in
                     guard let slot = choice.slot else { return choice.label + (defaultSlot == nil ? " · 기본" : "") }
@@ -858,13 +884,52 @@ struct ManagerFieldPositionNudges: View {
                     if choice == editor { return }
                     if dirty { switchTarget = choice; discarding = true } else { switchEditor(to: choice) }
                 }
-            if editingPreset != defaultSlot && savedPlan != nil {
-                Button(editor.label + "을 팀 기본으로 지정") {
-                    save(action: editingPreset.map(ManagerTacticsSetupAction.defaultPreset) ?? .useCustom)
-                }.buttonStyle(ManagementButtonStyle(variant: .secondary, compact: true))
-                    .disabled(intent != nil || dirty).accessibilityIdentifier("managerTacticsPresetSetDefault")
-            }
         }
+    }
+
+    private var savedScopePanel: some View {
+        let team = ManagerTacticsDisplay.defaultName(defaultSlot)
+        return VStack(alignment: .leading, spacing: 4) {
+            if let fixture {
+                Text(fixture.date + " · " + String(fixture.round) + "차전").managementFont(.helper)
+                Text("저장된 적용 전술 · " + (savedPlan == nil ? "팀 기본 사용" : "이번 경기만"))
+                    .managementFont(.label).foregroundStyle(ManagerInfoPalette.gold)
+                    .accessibilityIdentifier("managerSetupSavedFixtureScope")
+                Text(ManagerTacticsDisplay.summary(savedPlan ?? teamPlan)).managementFont(.helper)
+                Text("팀 기본 · " + team).managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
+                    .accessibilityIdentifier("managerSetupTeamSummary")
+            } else {
+                Text("팀 기본 · " + team).managementFont(.label).foregroundStyle(ManagerInfoPalette.gold)
+                    .accessibilityIdentifier("managerSetupTeamSummary")
+                Text(ManagerTacticsDisplay.summary(teamPlan)).managementFont(.helper)
+            }
+        }.fixedSize(horizontal: false, vertical: true)
+            .padding(10).frame(maxWidth: .infinity, alignment: .leading).background(ManagerInfoPalette.panel)
+    }
+
+    private var editingScopePanel: some View {
+        let name = fixture == nil ? editor.label : (override ? "이번 경기만" : "팀 기본 사용")
+        return VStack(alignment: .leading, spacing: 4) {
+            Text("편집 중 · " + name).managementFont(.label)
+                .accessibilityIdentifier("managerSetupEditingScope")
+            Text(editStatus).managementFont(.helper)
+                .foregroundStyle(dirty ? ManagerInfoPalette.gold : ManagerInfoPalette.muted)
+                .accessibilityIdentifier("managerSetupDraftStatus")
+        }.fixedSize(horizontal: false, vertical: true)
+            .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+            .overlay(Rectangle().strokeBorder(ManagerInfoPalette.rule))
+    }
+
+    private var editStatus: String {
+        if fixture != nil {
+            if dirty { return override ? "미저장 · 이 경기만 바뀝니다" : "미저장 · 팀 기본으로 되돌리기" }
+            return override ? "저장됨 · 팀 기본은 그대로" : "팀 기본값을 사용합니다"
+        }
+        if editingPreset == defaultSlot {
+            return dirty ? "미저장 · 저장 후 새 경기부터 적용" : "팀 기본과 일치 · 진행 중 경기는 유지"
+        }
+        if dirty { return "미저장 · 먼저 이 전술을 저장하세요" }
+        return savedPlan == nil ? "빈 슬롯 · 시작값은 팀 기본" : "저장됨 · 기본으로 지정하기 전에는 적용되지 않음"
     }
 
     @ViewBuilder private var fixturePresetPicker: some View {
@@ -948,10 +1013,6 @@ struct ManagerFieldPositionNudges: View {
         Text(title).managementFont(.label).foregroundStyle(ManagerInfoPalette.gold).accessibilityAddTraits(.isHeader)
     }
 
-    private func summary(_ plan: ManagerTacticsPlan) -> String {
-        [plan.batting.label, plan.pitching.label, plan.recommendation.label, plan.alignment.label].joined(separator: " / ")
-    }
-
     private func save(action: ManagerTacticsSetupAction? = nil) {
         let operation = action ?? editingPreset.map(ManagerTacticsSetupAction.savePreset)
         let command = intent ?? ManagerSaveTacticsSetup(id: UUID(), expectedRevision: world.revision,
@@ -961,11 +1022,13 @@ struct ManagerFieldPositionNudges: View {
             world = try store.saveTacticsSetup(command, for: career)
             onChange(world); intent = nil; failed = false
             switch command.action {
-            case .savePreset(let slot): message = slot.label + "을 저장했습니다."
+            case .savePreset(let slot): message = slot.label + (slot == defaultSlot
+                ? " 저장 완료 · 새 경기부터 적용" : " 저장 완료 · 팀 기본은 그대로")
             case .defaultPreset(let slot): message = slot.label + "을 팀 기본으로 지정했습니다."
             case .useCustom: message = "직접 설정을 팀 기본으로 지정했습니다."
             case nil: message = fixture == nil
-                ? (defaultSlot == nil ? "팀 기본 전술을 저장했습니다." : "직접 설정을 저장했습니다.") : "이 경기에만 적용했습니다."
+                ? (defaultSlot == nil ? "팀 기본 전술을 저장했습니다." : "직접 설정을 저장했습니다.")
+                : (command.plan == nil ? "이 경기의 팀 기본 사용을 저장했습니다." : "이 경기에만 적용했습니다.")
             }
             if fixture != nil { onClose() }
         } catch {

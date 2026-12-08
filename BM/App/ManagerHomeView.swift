@@ -193,7 +193,7 @@ struct ManagerHomeView: View {
 
     private func dashboard(_ world: ManagerWorld) -> some View {
         VStack(spacing: 12) {
-            tacticsBoard(world.preparation?.teamTacticsPlan ?? .balanced)
+            tacticsBoard(world)
             VStack(alignment: .leading, spacing: 14) {
                 if let startFailure {
                     Text(startFailure).managementFont(.body).fixedSize(horizontal: false, vertical: true)
@@ -301,25 +301,41 @@ struct ManagerHomeView: View {
         }.padding(.horizontal, 16).padding(.vertical, 12)
     }
 
-    private func tacticsBoard(_ plan: ManagerTacticsPlan) -> some View {
-        VStack(spacing: 8) {
+    private func tacticsBoard(_ world: ManagerWorld) -> some View {
+        let state = world.preparation
+        let plan = state?.teamTacticsPlan ?? .balanced
+        let base = ManagerTacticsDisplay.defaultName(state?.defaultPreset())
+        let values = ManagerTacticsDisplay.values(plan)
+        return VStack(alignment: .leading, spacing: 8) {
             Text("내 팀 전술").managementFont(.sectionTitle).foregroundStyle(gold)
                 .accessibilityAddTraits(.isHeader)
-            let values = ["타격 " + plan.batting.label, "투구 " + plan.pitching.label,
-                          "작전 " + plan.recommendation.label, "수비 " + plan.alignment.label]
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: typeSize.isAccessibilitySize ? 1 : 2)) {
-                ForEach(values, id: \.self) { value in
-                    Text(value).managementFont(.label).fixedSize(horizontal: false, vertical: true)
-                }
+            VStack(alignment: .leading, spacing: 4) {
+                Text("팀 기본 · " + base).managementFont(.label).foregroundStyle(gold)
+                Text(values.joined(separator: " · ")).managementFont(.helper)
+                    .fixedSize(horizontal: false, vertical: true)
             }.accessibilityElement(children: .ignore)
-                .accessibilityLabel("저장된 팀 기본 전술")
+                .accessibilityLabel("팀 기본 · " + base)
                 .accessibilityValue(values.joined(separator: ", "))
                 .accessibilityIdentifier("managerTeamTacticsSummary")
+            if let active = world.play?.activeMatch {
+                let sourceID = active.game.tactics?.openingSetupID
+                let singleGame = state?.fixtureTactics(active.game.fixture.id, asOf: active.startedRevision)?.id == sourceID
+                    && sourceID != nil
+                Text(singleGame ? "진행 중 · 이번 경기만 변경" : "진행 중 · 시작 전술 유지")
+                    .managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
+                    .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("managerLockerFixtureTacticsScope")
+            } else if let fixture = world.nextFixture {
+                let changed = state?.fixtureTactics(fixture.id)?.plan != nil
+                Text((fixture.date == world.gameDate ? "오늘 경기" : "다음 경기") + (changed ? " · 이번 경기만 변경" : " · 팀 기본 사용"))
+                    .managementFont(.helper).foregroundStyle(changed ? gold : ManagerInfoPalette.muted)
+                    .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("managerLockerFixtureTacticsScope")
+            }
             Button("전술 관리") { showingTactics = true }
                 .buttonStyle(ManagementButtonStyle(variant: .secondary, compact: true))
                 .accessibilityIdentifier("managerTeamTacticsOpen")
                 .accessibilityFocused($focused, equals: "tactics")
-        }.padding(12).background(ManagerInfoPalette.canvas.opacity(0.94))
+        }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
+            .background(ManagerInfoPalette.canvas.opacity(0.94))
             .overlay(Rectangle().strokeBorder(Color(hex: 0xbd9362)))
     }
 

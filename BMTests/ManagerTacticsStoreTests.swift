@@ -201,6 +201,75 @@ import XCTest
         XCTAssertEqual(try ManagerWorldStore(profileURL: profile).load(for: career), world)
     }
 
+    func testFixtureOnlyManualPlacementAndOnePAOrderDoNotLeakToFollowingGame() throws {
+        let (folder, profile, career) = try fixture(); defer { try? FileManager.default.removeItem(at: folder) }
+        let store = ManagerWorldStore(profileURL: profile)
+        var world = try store.open(for: career)
+        let first = try XCTUnwrap(world.nextFixture)
+        func setup(_ plan: ManagerTacticsPlan?, fixtureID: UUID? = nil,
+                   action: ManagerTacticsSetupAction? = nil) -> ManagerSaveTacticsSetup {
+            ManagerSaveTacticsSetup(id: UUID(), expectedRevision: world.revision, expectedGameDate: world.gameDate,
+                fixtureID: fixtureID, plan: plan, action: action)
+        }
+        let center = FieldPosition.center
+        var team = ManagerTacticsPlan(batting: .balanced, pitching: .lure, defense: .deep)
+        team.setFieldingPoint(FieldPoint(x: 3, y: 83), for: center)
+        let preset = setup(team, action: .savePreset(.two))
+        world = try store.saveTacticsSetup(preset, for: career)
+        world = try store.saveTacticsSetup(setup(nil, action: .defaultPreset(.two)), for: career)
+
+        var override = ManagerTacticsPlan(batting: .power, pitching: .attack, defense: .right)
+        override.setFieldingPoint(FieldPoint(x: -5, y: 76), for: center)
+        let fixtureSetup = setup(override, fixtureID: first.id)
+        world = try store.saveTacticsSetup(fixtureSetup, for: career)
+        let cold = ManagerWorldStore(profileURL: profile)
+        XCTAssertEqual(try cold.load(for: career), world)
+        XCTAssertEqual(world.preparation?.teamTacticsPlan, team)
+        XCTAssertEqual(world.preparation?.effectiveTactics(first.id)?.plan, override)
+
+        let (_, start) = try ready(cold, career)
+        let started = try cold.startMatch(start, for: career)
+        let opening = try XCTUnwrap(started.play?.activeMatch?.game)
+        XCTAssertEqual(opening.tactics?.openingPlan, override)
+        XCTAssertEqual(opening.tactics?.openingSetupID, fixtureSetup.id)
+        XCTAssertEqual(opening.defendingTeam.teamID, career.teamID)
+        let player = try XCTUnwrap(opening.defendingTeam.lineup.defense[center.rawValue])
+        let order = ManagerFielderPositionOrder(playerID: player, position: center, alignment: .standard,
+                                                location: FieldPoint(x: 5, y: 88))
+        var command = try request(started, batting: override.batting, pitching: override.pitching)
+        command.fielderOrder = order
+        command.battingChangesCount = opening.battingChanges?.changes.count ?? 0
+        let ordered = try cold.setTactics(command, for: career)
+        let queued = try XCTUnwrap(ordered.play?.activeMatch?.game)
+        XCTAssertEqual(queued.events, opening.events)
+        XCTAssertEqual(queued.rngState, opening.rngState)
+        XCTAssertEqual(queued.queuedFielderOrder, order)
+        let advanced = try pa(ordered, store: cold, career: career)
+        let played = try XCTUnwrap(advanced.play?.activeMatch?.game)
+        let event = try XCTUnwrap(played.events.last)
+        XCTAssertEqual(event.tactics?.fielderOrder, order)
+        let index = try XCTUnwrap(order.index)
+        XCTAssertEqual(event.tactics?.fieldingPositions[index], order.location)
+        XCTAssertNil(played.queuedFielderOrder)
+        XCTAssertEqual(played.currentTactics(for: career.teamID), override)
+
+        let completed = try finish(advanced, store: cold, career: career)
+        let history = try XCTUnwrap(completed.play?.matches)
+        let moved = try cold.advanceDate(ManagerAdvanceDateCommand(id: UUID(), expectedRevision: completed.revision,
+            expectedGameDate: completed.gameDate, kind: .nextGameDate), for: career)
+        let next = try XCTUnwrap(moved.nextFixture)
+        XCTAssertNotEqual(next.id, first.id)
+        XCTAssertEqual(moved.preparation?.effectiveTactics(next.id)?.plan, team)
+        let (_, nextStart) = try ready(cold, career)
+        let nextWorld = try cold.startMatch(nextStart, for: career)
+        let nextGame = try XCTUnwrap(nextWorld.play?.activeMatch?.game)
+        XCTAssertEqual(nextGame.tactics?.openingPlan, team)
+        XCTAssertEqual(nextGame.tactics?.openingSetupID, preset.id)
+        XCTAssertNil(nextGame.queuedFielderOrder)
+        XCTAssertEqual(Array(try XCTUnwrap(nextWorld.play?.matches).prefix(history.count)), history)
+        XCTAssertEqual(try ManagerWorldStore(profileURL: profile).load(for: career), nextWorld)
+    }
+
     func testLegacyActiveAndItsAutomaticBatchStayUntouchedUntilNextNewMatch() throws {
         let (folder, profile, career) = try fixture(); defer { try? FileManager.default.removeItem(at: folder) }
         let store = ManagerWorldStore(profileURL: profile), old = try legacyActive(store, career)
