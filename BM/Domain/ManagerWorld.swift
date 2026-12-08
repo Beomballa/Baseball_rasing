@@ -130,6 +130,7 @@ struct ManagerWorld: Codable, Equatable, Identifiable {
     var play: ManagerSeasonPlay? = nil
     var training: ManagerTrainingState? = nil
     var battingSides: ManagerBattingSides? = nil
+    var coachStaff: ManagerCoachStaff? = nil
 
     func roster(_ teamID: String) -> [ManagerWorldPlayer] { players.filter { $0.teamID == teamID } }
     var controlledFixtures: [ManagerWorldFixture] { fixtures.filter { $0.includes(controlledClubID) } }
@@ -197,6 +198,7 @@ struct ManagerWorld: Codable, Equatable, Identifiable {
         try preparation?.validate(in: self)
         try play?.validate(in: self, reusing: completedGames)
         try training?.validate(in: self)
+        try coachStaff?.validate(in: self)
     }
 }
 
@@ -262,7 +264,7 @@ enum ManagerWorldError: LocalizedError {
             rules: ManagerWorldRules(version: 1, teamIDs: teams, gamesPerTeam: 30, gapDays: 6, pitchersPerTeam: 12, battersPerTeam: 14),
             revision: 0, gameDate: career.gameDate,
             clubs: teams.map { team in ManagerWorldClub(id: team, playerIDs: players.filter { $0.teamID == team }.map(\.id)) },
-            players: players, fixtures: fixtures)
+            players: players, fixtures: fixtures, coachStaff: ManagerCoachStaff.opening(for: career.teamID, withPresets: true))
         try result.validate(for: career)
         return result
     }

@@ -99,11 +99,110 @@ final class ManagerTrainingFlowTests: XCTestCase {
     }
 
     @MainActor @discardableResult private func openHome(_ app: XCUIApplication, id: String? = nil) -> String {
-        tap(app.buttons["entryManagerMode"], in: app, content: false)
+        tap(app.buttons["entryManagerMode"].staticTexts["감독 모드"], in: app, content: false)
         let target = id.map { app.buttons[$0] } ?? app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'managerCareer-'" )).firstMatch
         XCTAssertTrue(target.waitForExistence(timeout: 10)); let selected = target.identifier
         tap(target, in: app); tap(app.buttons["managerContinue"], in: app)
         XCTAssertTrue(app.staticTexts["managerWorldSummary"].waitForExistence(timeout: 10)); return selected
+    }
+
+    @MainActor func testCoachPresetSavesAppliesReopensAndConfirmsDismissal() {
+        let app = launch("training-ready", session: UUID()); defer { app.terminate() }
+        let manager = openHome(app), original = openTraining(app)
+        tap(app.buttons["managerCoachOpen"], in: app)
+        let heading = app.staticTexts["managerCoachHeading"], close = app.buttons["managerCoachClose"]
+        XCTAssertTrue(heading.waitForExistence(timeout: 10))
+        let one = app.buttons["managerCoachPreset-1"], two = app.buttons["managerCoachPreset-2"]
+        XCTAssertTrue(one.label.contains("적용 중"))
+        let count = app.staticTexts["managerCoachDraftCount"]
+        XCTAssertEqual(count.label, "2 / 3 배치")
+        shot(app, "manager-coach-preset-board-opening")
+        tap(two, in: app)
+        XCTAssertEqual(count.label, "0 / 3 배치")
+        let library = app.buttons["managerCoachLibraryTab"], card = app.buttons["managerCoachCard-hitting-C"]
+        tap(library, in: app, content: false)
+        XCTAssertTrue(app.staticTexts["managerCoachLibraryCount"].label.contains("2명"))
+        shot(app, "manager-coach-library")
+        tap(card, in: app)
+        tap(app.buttons["managerCoachGrowth"], in: app)
+        XCTAssertTrue(app.staticTexts["managerCoachGrowthNotice"].waitForExistence(timeout: 10))
+        tap(app.buttons["managerCoachCardClose"], in: app)
+        tap(card, in: app)
+        let placement = app.buttons["managerCoachPlace"]
+        XCTAssertTrue(placement.waitForExistence(timeout: 10))
+        XCTAssertEqual(placement.label, "등록")
+        shot(app, "manager-coach-card-actions")
+        tap(placement, in: app)
+        XCTAssertEqual(count.label, "1 / 3 배치")
+        let save = app.buttons["managerCoachSave"], apply = app.buttons["managerCoachApply"]
+        XCTAssertFalse(apply.isEnabled)
+        tap(save, in: app, content: false)
+        XCTAssertTrue(one.label.contains("적용 중"))
+        XCTAssertFalse(two.label.contains("적용 중"))
+        tap(apply, in: app, content: false)
+        XCTAssertTrue(two.label.contains("적용 중"))
+        shot(app, "manager-coach-preset-board-applied")
+        tap(close, in: app, content: false)
+        let saved = state(app)
+        XCTAssertEqual(number("revision", in: saved), number("revision", in: original) + 2)
+        app.terminate(); app.launch()
+        _ = openHome(app, id: manager); _ = openTraining(app)
+        tap(app.buttons["managerCoachOpen"], in: app)
+        XCTAssertTrue(two.waitForExistence(timeout: 10))
+        XCTAssertTrue(two.label.contains("적용 중")); XCTAssertEqual(count.label, "1 / 3 배치")
+        tap(library, in: app, content: false)
+        tap(card, in: app)
+        tap(app.buttons["managerCoachDismiss"], in: app)
+        let impact = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "프리셋 1, 프리셋 2")).firstMatch
+        XCTAssertTrue(impact.waitForExistence(timeout: 10))
+        shot(app, "manager-coach-dismiss-confirmation")
+        tap(app.buttons["managerCoachCardClose"], in: app)
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        tap(card, in: app); tap(app.buttons["managerCoachDismiss"], in: app)
+        tap(app.buttons["managerCoachConfirmDismiss"], in: app)
+        XCTAssertTrue(app.staticTexts["managerCoachLibraryCount"].label.contains("1명"))
+        XCTAssertFalse(card.exists)
+        tap(app.buttons["managerCoachBoardTab"], in: app, content: false)
+        XCTAssertEqual(count.label, "0 / 3 배치")
+        tap(one, in: app)
+        XCTAssertEqual(count.label, "1 / 3 배치")
+        tap(close, in: app, content: false)
+        let dismissed = state(app)
+        XCTAssertEqual(number("revision", in: dismissed), number("revision", in: original) + 3)
+        for key in ["gameDate", "dayCount", "focus", "planReceiptCount", "recordsFingerprint", "draftFingerprint"] {
+            XCTAssertNotNil(original[key], key)
+            XCTAssertEqual(dismissed[key], original[key], key)
+        }
+        attach(["before": original, "afterPresets": saved, "afterDismissal": dismissed], "manager-coach-official-boundaries")
+    }
+
+    @MainActor func testLargestCoachStaffCanReachLastSlotAndCardActions() {
+        let app = launch("training-ready", session: UUID(), large: true); defer { app.terminate() }
+        _ = openHome(app); _ = openTraining(app)
+        tap(app.buttons["managerCoachOpen"], in: app)
+        let heading = app.staticTexts["managerCoachHeading"], close = app.buttons["managerCoachClose"]
+        XCTAssertTrue(heading.waitForExistence(timeout: 10))
+        XCTAssertGreaterThanOrEqual(close.frame.height, 44)
+        XCTAssertTrue(app.frame.contains(close.frame))
+        let scroll = app.scrollViews["managerCoachScroll"], last = app.buttons["managerCoachField-baserunning"]
+        for _ in 0..<8 where !last.isHittable { scroll.swipeUp(velocity: .slow) }
+        XCTAssertTrue(last.label.contains("공석"))
+        XCTAssertTrue(last.frame.intersects(scroll.frame.intersection(app.frame)))
+        XCTAssertTrue(close.isHittable)
+        shot(app, "manager-coach-largest-last-slot")
+        tap(app.buttons["managerCoachLibraryTab"], in: app, content: false)
+        let card = app.buttons["managerCoachCard-hitting-C"]
+        tap(card, in: app)
+        let sheetClose = app.buttons["managerCoachCardClose"]
+        XCTAssertTrue(sheetClose.waitForExistence(timeout: 10))
+        XCTAssertGreaterThanOrEqual(sheetClose.frame.height, 44)
+        XCTAssertTrue(app.frame.contains(sheetClose.frame))
+        tap(app.buttons["managerCoachGrowth"], in: app)
+        XCTAssertTrue(app.staticTexts["managerCoachGrowthNotice"].waitForExistence(timeout: 10))
+        shot(app, "manager-coach-largest-growth")
+        tap(sheetClose, in: app)
+        tap(close, in: app, content: false)
+        XCTAssertTrue(app.staticTexts["managerTrainingHeading"].waitForExistence(timeout: 10))
     }
 
     @MainActor private func openTraining(_ app: XCUIApplication) -> [String: String] {

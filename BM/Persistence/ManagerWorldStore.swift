@@ -116,7 +116,8 @@ import Foundation
                   world.players.first(where: { $0.id == original.id }).map { original.hasSameIdentity(as: $0) } == true
               }),
               current.fixtures == world.fixtures, world.gameDate >= current.gameDate else { throw ManagerWorldError.conflict }
-        guard ManagerBattingSideTransition.permits(from: current, to: world, singleCommand: true) else {
+        guard ManagerBattingSideTransition.permits(from: current, to: world, singleCommand: true),
+              ManagerCoachStaff.permitsTransition(from: current, to: world) else {
             throw ManagerWorldError.conflict
         }
         if let setups = current.preparation?.tacticsSetups {

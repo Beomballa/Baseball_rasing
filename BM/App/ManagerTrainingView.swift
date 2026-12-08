@@ -25,6 +25,7 @@ import CryptoKit
     @State private var showingRules = false
     @State private var showingClubAIDetails = false
     @State private var showingSettlementDetails = false
+    @State private var showingCoaches = false
     @AccessibilityFocusState private var focused: String?
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -65,6 +66,7 @@ import CryptoKit
                     ScrollView {
                         VStack(alignment: .leading, spacing: 16) {
                             summary
+                            coachesLink
                             clubAISection
                             planControls
                             settlementSummary
@@ -86,6 +88,11 @@ import CryptoKit
         .background(ManagerInfoPalette.canvas.ignoresSafeArea())
         .task { refreshPreview() }
         .sheet(item: $editor) { request in editorView(request) }
+        .fullScreenCover(isPresented: $showingCoaches, onDismiss: { focused = "managerCoachOpen" }) {
+            ManagerCoachManagementView(world: world, career: career, store: ManagerWorldStore(profileURL: profileURL, write: write),
+                                       trainingDraftPending: dirty || intent != nil || saving,
+                                       onSave: { saved in world = saved; onChange(saved) })
+        }
         .managementAlert("저장하지 않은 계획을 닫을까요?", isPresented: $discarding, kind: .confirmation,
                          identifier: "managerTrainingDiscardDialog") {
             Button("초안 버리기", role: .destructive, action: onClose).accessibilityIdentifier("managerTrainingDiscard")
@@ -96,6 +103,24 @@ import CryptoKit
             Button("최신 자료 불러오기", action: reload).accessibilityIdentifier("managerTrainingConfirmReload")
             Button("계속 편집", role: .cancel) { }.accessibilityIdentifier("managerTrainingKeepEditing")
         } message: { Text("현재 초안 대신 마지막으로 저장된 계획과 선수 상태를 불러옵니다.") }
+    }
+
+    private var coachesLink: some View {
+        let staff = world.coachStaff
+        let assigned = staff?.assignmentCount ?? 0
+        return Button { showingCoaches = true } label: {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("코치 관리").managementFont(.label).foregroundStyle(ManagerInfoPalette.ink)
+                    Text("보유 \(staff?.presetState.available.count ?? 0)명 · 배치 \(assigned)명 · 공석 \(4 - assigned)칸")
+                        .managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
+                }.fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").foregroundStyle(ManagerInfoPalette.gold).accessibilityHidden(true)
+            }.padding(12).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .background(ManagerInfoPalette.panel).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+            .accessibilityIdentifier("managerCoachOpen").accessibilityFocused($focused, equals: "managerCoachOpen")
     }
 
     private func header(width: CGFloat) -> some View {

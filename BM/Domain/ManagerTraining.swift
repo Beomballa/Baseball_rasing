@@ -1,5 +1,249 @@
 import Foundation
 
+enum ManagerCoachSpecialty: String, Codable, CaseIterable, Identifiable {
+    case hitting, pitching, outfield, baserunning
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .hitting: "정밀 타격"
+        case .pitching: "투구 설계"
+        case .outfield: "외야 수비"
+        case .baserunning: "주루 판단"
+        }
+    }
+    var coachName: String {
+        switch self {
+        case .hitting: "한도준"
+        case .pitching: "서이현"
+        case .outfield: "레오 마틴"
+        case .baserunning: "유태겸"
+        }
+    }
+    var target: String {
+        switch self {
+        case .hitting, .baserunning: "전체 야수"
+        case .pitching: "전체 투수"
+        case .outfield: "외야수"
+        }
+    }
+    func applies(to player: ManagerWorldPlayer) -> Bool {
+        switch self {
+        case .hitting, .baserunning: player.role == .batter
+        case .pitching: player.role == .pitcher
+        case .outfield: player.role == .batter && ["LF", "CF", "RF"].contains(player.position)
+        }
+    }
+}
+
+enum ManagerCoachGrade: String, Codable, CaseIterable {
+    case D, C, B, A, S, SS, SSS
+}
+
+struct ManagerCoachCard: Codable, Equatable, Identifiable {
+    let specialty: ManagerCoachSpecialty
+    let grade: ManagerCoachGrade
+    var id: String { specialty.rawValue + "-" + grade.rawValue }
+}
+
+struct ManagerCoachPlacementCommand: Codable, Equatable, Identifiable {
+    let id: UUID
+    let expectedRevision: Int
+    let expectedGameDate: String
+    let specialty: ManagerCoachSpecialty
+    let coachID: String?
+}
+
+enum ManagerCoachPresetSlot: Int, Codable, CaseIterable, Identifiable {
+    case one = 1, two, three
+    var id: Int { rawValue }
+    var label: String { "프리셋 " + String(rawValue) }
+}
+
+enum ManagerCoachPresetAction: Codable, Equatable {
+    case save(slot: ManagerCoachPresetSlot, coachIDs: [String])
+    case activate(ManagerCoachPresetSlot)
+    case dismiss(coachID: String)
+}
+
+struct ManagerCoachPresetCommand: Codable, Equatable, Identifiable {
+    let id: UUID
+    let expectedRevision: Int
+    let expectedGameDate: String
+    let action: ManagerCoachPresetAction
+}
+
+struct ManagerCoachPresetState: Equatable {
+    static let capacity = 3
+    private(set) var available: [ManagerCoachCard]
+    private(set) var presets: [ManagerCoachPresetSlot: [String]] = [:]
+    private(set) var active: ManagerCoachPresetSlot?
+    private(set) var legacyIDs: [String] = []
+    private var appliedIDs: [String] = []
+
+    init(owned: [ManagerCoachCard], assignments: [ManagerCoachCard], newOpening: Bool) {
+        available = owned
+        if newOpening || assignments.count <= Self.capacity {
+            appliedIDs = Array(assignments.prefix(Self.capacity)).map(\.id)
+            presets[.one] = appliedIDs
+            active = .one
+        } else {
+            legacyIDs = assignments.map(\.id)
+        }
+    }
+
+    var activeIDs: [String] { active == nil ? legacyIDs : appliedIDs }
+
+    func isApplied(_ slot: ManagerCoachPresetSlot) -> Bool {
+        active == slot && Set(presets[slot] ?? []) == Set(appliedIDs)
+    }
+
+    func cards(for ids: [String]) -> [ManagerCoachCard] {
+        ids.compactMap { id in available.first { $0.id == id } }
+    }
+
+    mutating func apply(_ action: ManagerCoachPresetAction) throws {
+        switch action {
+        case let .save(slot, ids):
+            let selected = cards(for: ids)
+            guard ids.count <= Self.capacity, selected.count == ids.count,
+                  Set(selected.map(\.specialty)).count == ids.count else { throw ManagerWorldError.conflict }
+            presets[slot] = ids
+        case let .activate(slot):
+            guard let ids = presets[slot] else { throw ManagerWorldError.conflict }
+            guard !isApplied(slot) else { return }
+            active = slot
+            appliedIDs = ids
+            legacyIDs = []
+        case let .dismiss(id):
+            guard available.contains(where: { $0.id == id }) else { throw ManagerWorldError.conflict }
+            available.removeAll { $0.id == id }
+            for slot in Array(presets.keys) { presets[slot]?.removeAll { $0 == id } }
+            legacyIDs.removeAll { $0 == id }
+            appliedIDs.removeAll { $0 == id }
+        }
+    }
+}
+
+struct ManagerCoachStaff: Codable, Equatable {
+    var version = 1
+    let clubID: String
+    let owned: [ManagerCoachCard]
+    let openingAssignments: [ManagerCoachCard]
+    var changes: [ManagerCoachPlacementCommand] = []
+    var presetOpening: Bool? = nil
+    var presetCommands: [ManagerCoachPresetCommand]? = nil
+
+    // Preview opening-clubs.js and opening-budget.js use this authored domestic order.
+    static func opening(for clubID: String, withPresets: Bool = false) -> Self? {
+        let clubs = CareerTeamDirectory.expandedDomesticFirstIDs
+        guard clubs.count == 10, let index = clubs.firstIndex(of: clubID) else { return nil }
+        func prestige(_ i: Int) -> Int { (i * 37 + 73) % 91 + 9 }
+        func form(_ i: Int) -> Int { prestige(i) + 3 * ((i * 71 + 41) % 101) }
+        let ranks = clubs.indices.sorted { form($0) == form($1) ? $0 < $1 : form($0) > form($1) }
+        guard let rank = ranks.firstIndex(of: index) else { return nil }
+        let score = 0.55 * (1 - Double(rank) / 9) + 0.45 * Double(prestige(index)) / 100
+        let tier = score >= 0.75 ? 3 : score >= 0.55 ? 2 : score >= 0.32 ? 1 : 0
+        let grades: [[ManagerCoachGrade]] = [[.B, .C], [.B, .B, .C], [.A, .B, .B], [.A, .A, .B, .B]]
+        let fields: [ManagerCoachSpecialty] = index.isMultiple(of: 2)
+            ? [.hitting, .pitching, .outfield, .baserunning] : [.pitching, .hitting, .baserunning, .outfield]
+        var active = zip(fields, grades[tier]).map { ManagerCoachCard(specialty: $0.0, grade: $0.1) }
+        if rank == 0, prestige(index) >= 75 { active[0] = ManagerCoachCard(specialty: fields[0], grade: .S) }
+        var reserve: [ManagerCoachCard] = []
+        if tier >= 2 { reserve.append(ManagerCoachCard(specialty: fields[0], grade: .C)) }
+        if tier == 3 { reserve.append(ManagerCoachCard(specialty: fields[1], grade: .C)) }
+        return Self(clubID: clubID, owned: active + reserve, openingAssignments: active,
+                    presetOpening: withPresets ? true : nil)
+    }
+
+    private func legacyAssignment(in specialty: ManagerCoachSpecialty) -> ManagerCoachCard? {
+        if let change = changes.last(where: { $0.specialty == specialty }) {
+            return owned.first { $0.id == change.coachID }
+        }
+        return openingAssignments.first { $0.specialty == specialty }
+    }
+
+    private var openingState: ManagerCoachPresetState {
+        // Keep the authored batting/pitching ordering; in old four-coach saves keep every assignment.
+        let fields = openingAssignments.map(\.specialty)
+        let ordered = fields + ManagerCoachSpecialty.allCases.filter { !fields.contains($0) }
+        return .init(owned: owned, assignments: ordered.compactMap(legacyAssignment), newOpening: presetOpening == true)
+    }
+
+    var presetState: ManagerCoachPresetState {
+        var state = openingState
+        for command in presetCommands ?? [] { try? state.apply(command.action) } // The saved journal is validated at load/commit.
+        return state
+    }
+
+    func assigned(in specialty: ManagerCoachSpecialty) -> ManagerCoachCard? {
+        let state = presetState
+        return state.cards(for: state.activeIDs).first { $0.specialty == specialty }
+    }
+    func choices(in specialty: ManagerCoachSpecialty) -> [ManagerCoachCard] { presetState.available.filter { $0.specialty == specialty } }
+    var assignmentCount: Int { presetState.activeIDs.count }
+
+    func validate(in world: ManagerWorld) throws {
+        guard version == 1, clubID == world.controlledClubID,
+              Set(owned.map(\.id)).count == owned.count, !owned.isEmpty, owned.count <= 6,
+              Set(openingAssignments.map(\.specialty)).count == openingAssignments.count,
+              openingAssignments.allSatisfy(owned.contains), presetOpening != false else {
+            throw ManagerWorldError.invalidFile
+        }
+        let commands = presetCommands ?? []
+        let ids = changes.map(\.id) + commands.map(\.id)
+        guard Set(ids).count == ids.count else { throw ManagerWorldError.invalidFile }
+        guard !ids.isEmpty else { return }
+        let prep = world.preparation
+        let existingIDs = Set((prep?.commandIDs ?? []) + (world.play?.receipts.map(\.id) ?? []) + (world.training?.receipts.map(\.id) ?? []))
+        let existingRevisions = Set((prep?.commandRevisions ?? []).compactMap { (0..<Int.max).contains($0) ? $0 + 1 : nil }
+            + (world.play?.receipts.map(\.resultRevision) ?? []) + (world.training?.receipts.map(\.resultRevision) ?? []))
+        var previousRevision = -1
+        var previousDate = world.startDate
+        var placements = Dictionary(uniqueKeysWithValues: openingAssignments.map { ($0.specialty, $0.id) })
+        for change in changes {
+            guard change.expectedRevision > previousRevision, change.expectedRevision < world.revision,
+                  !existingRevisions.contains(change.expectedRevision + 1), !existingIDs.contains(change.id),
+                  change.expectedGameDate >= previousDate, change.expectedGameDate <= world.gameDate,
+                  (try? GameDate(change.expectedGameDate)) != nil,
+                  change.coachID.map({ id in owned.contains { $0.specialty == change.specialty && $0.id == id } }) ?? true,
+                  change.coachID != placements[change.specialty] else { throw ManagerWorldError.invalidFile }
+            placements[change.specialty] = change.coachID
+            previousRevision = change.expectedRevision
+            previousDate = change.expectedGameDate
+        }
+        var state = openingState
+        for command in commands {
+            guard command.expectedRevision > previousRevision, command.expectedRevision < world.revision,
+                  !existingRevisions.contains(command.expectedRevision + 1), !existingIDs.contains(command.id),
+                  command.expectedGameDate >= previousDate, command.expectedGameDate <= world.gameDate,
+                  (try? GameDate(command.expectedGameDate)) != nil else { throw ManagerWorldError.invalidFile }
+            let before = state
+            do { try state.apply(command.action) } catch { throw ManagerWorldError.invalidFile }
+            guard before != state else { throw ManagerWorldError.invalidFile }
+            previousRevision = command.expectedRevision
+            previousDate = command.expectedGameDate
+        }
+    }
+
+    static func permitsTransition(from old: ManagerWorld, to new: ManagerWorld) -> Bool {
+        if old.coachStaff == new.coachStaff { return true }
+        guard let prior = old.coachStaff, let updated = new.coachStaff, old.play?.activeMatch == nil else { return false }
+        var expectedStaff = prior
+        if (updated.presetCommands?.count ?? 0) == (prior.presetCommands?.count ?? 0) + 1,
+           let command = updated.presetCommands?.last, command.expectedRevision == old.revision,
+           command.expectedGameDate == old.gameDate {
+            expectedStaff.presetCommands = (prior.presetCommands ?? []) + [command]
+        } else if prior.presetCommands == nil, let command = updated.changes.last,
+                  command.expectedRevision == old.revision, command.expectedGameDate == old.gameDate {
+            expectedStaff.changes.append(command)
+        } else { return false }
+        var expectedWorld = old
+        expectedWorld.revision = new.revision
+        expectedWorld.coachStaff = expectedStaff
+        return new == expectedWorld
+    }
+}
+
 enum ManagerTrainingAbility: String, Codable, CaseIterable, Equatable, Identifiable {
     case contact, power, discipline, speed, defense, arm, velocity, control, stuff, stamina
     var id: String { rawValue }

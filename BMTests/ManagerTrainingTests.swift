@@ -17,6 +17,181 @@ import XCTest
         ManagerCareer(id: UUID(uuidString: "A3560000-0000-4000-8000-000000000001")!, name: "한지훈", teamID: "pro-stars",
                       leagueID: "domestic-first", startDate: "2026-04-01", gameDate: "2026-04-01")
     }
+
+    func testDomesticCoachOpeningMatchesTheAuthoredTeamsAndSpecialtyTargets() throws {
+        let clubs = ManagerCareerStore.teamIDs
+        let expected = ["A-B-B--", "C-B----", "A-A-B-B", "C-B----", "B-B-C--",
+                        "A-S-B-B", "B-B-C--", "B-B---C", "B-C----", "B-A---B"]
+        let reserveCounts = [1, 0, 2, 0, 0, 2, 0, 0, 0, 1]
+        XCTAssertEqual(clubs.count, expected.count)
+        for (offset, club) in clubs.enumerated() {
+            let staff = try XCTUnwrap(ManagerCoachStaff.opening(for: club))
+            let actual = ManagerCoachSpecialty.allCases.map { staff.assigned(in: $0)?.grade.rawValue ?? "-" }.joined(separator: "-")
+            XCTAssertEqual(actual, expected[offset], club)
+            XCTAssertEqual(staff.owned.count - staff.assignmentCount, reserveCounts[offset], club)
+        }
+        let initial = try ManagerWorldGeneration.make(for: career())
+        let roster = initial.roster(initial.controlledClubID)
+        XCTAssertEqual(initial.coachStaff?.assignmentCount, 2)
+        XCTAssertEqual(roster.filter(ManagerCoachSpecialty.hitting.applies).count, 14)
+        XCTAssertEqual(roster.filter(ManagerCoachSpecialty.pitching.applies).count, 12)
+        XCTAssertTrue(roster.filter(ManagerCoachSpecialty.outfield.applies).allSatisfy { ["LF", "CF", "RF"].contains($0.position) })
+        XCTAssertEqual(roster.filter(ManagerCoachSpecialty.baserunning.applies).count, 14)
+    }
+
+    func testCoachPlacementPersistsOnlyOwnedSameSpecialtyAndIsIsolatedFromTrainingAndMatches() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("coach-state-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let profiles = folder.appendingPathComponent("managers.json")
+        let source = career()
+        let manager = ManagerCareer(id: source.id, name: source.name, teamID: "pro-falcons", leagueID: source.leagueID,
+                                    startDate: source.startDate, gameDate: source.gameDate)
+        let store = ManagerWorldStore(profileURL: profiles)
+        let started = try store.open(for: manager)
+        let trained = try store.saveTrainingPlan(ManagerSaveTrainingPlanCommand(id: UUID(), expectedRevision: started.revision,
+            expectedGameDate: started.gameDate, plan: ManagerTrainingPlan()), for: manager)
+        let pool = try XCTUnwrap(trained.coachStaff)
+        XCTAssertEqual(pool.assigned(in: .pitching)?.grade, .S)
+        func request(_ world: ManagerWorld, specialty: ManagerCoachSpecialty, id: String?, uuid: UUID = UUID()) -> ManagerCoachPlacementCommand {
+            .init(id: uuid, expectedRevision: world.revision, expectedGameDate: world.gameDate, specialty: specialty, coachID: id)
+        }
+        let reserve = try XCTUnwrap(pool.choices(in: .pitching).first { $0.grade == .C })
+        let wrong = request(trained, specialty: .hitting, id: reserve.id)
+        XCTAssertThrowsError(try store.saveCoachPlacement(wrong, for: manager))
+
+        let change = request(trained, specialty: .pitching, id: reserve.id)
+        let saved = try store.saveCoachPlacement(change, for: manager)
+        XCTAssertEqual(try store.saveCoachPlacement(change, for: manager), saved)
+        XCTAssertEqual(saved.coachStaff?.assigned(in: .pitching), reserve)
+        XCTAssertEqual(saved.coachStaff?.owned, pool.owned)
+        var withoutCoachPatch = saved
+        withoutCoachPatch.coachStaff = trained.coachStaff; withoutCoachPatch.revision = trained.revision
+        XCTAssertEqual(withoutCoachPatch, trained)
+        XCTAssertThrowsError(try store.saveCoachPlacement(request(trained, specialty: .pitching, id: nil), for: manager))
+        XCTAssertThrowsError(try store.saveCoachPlacement(request(saved, specialty: .pitching, id: nil, uuid: change.id), for: manager))
+
+        let unset = try store.saveCoachPlacement(request(saved, specialty: .pitching, id: nil), for: manager)
+        XCTAssertNil(unset.coachStaff?.assigned(in: .pitching))
+        XCTAssertEqual(unset.coachStaff?.owned, pool.owned)
+        XCTAssertEqual(try ManagerWorldStore(profileURL: profiles).load(for: manager), unset)
+        let updatedPlan = try store.saveTrainingPlan(ManagerSaveTrainingPlanCommand(id: UUID(), expectedRevision: unset.revision,
+            expectedGameDate: unset.gameDate, plan: ManagerTrainingPlan(focus: .skills)), for: manager)
+        XCTAssertEqual(updatedPlan.coachStaff, unset.coachStaff)
+        let fixture = try XCTUnwrap(updatedPlan.nextFixture), lineup = ManagerLineupRules.suggest(in: updatedPlan)
+        let confirm = ManagerConfirmLineupCommand(id: UUID(), expectedRevision: updatedPlan.revision, expectedGameDate: updatedPlan.gameDate,
+            fixtureID: fixture.id, lineup: lineup, starterID: try XCTUnwrap(lineup.rotation.first))
+        let prepared = try store.confirmFixture(confirm, for: manager)
+        let active = try store.startMatch(ManagerStartMatchCommand(id: UUID(), expectedRevision: prepared.revision,
+            expectedGameDate: prepared.gameDate, fixtureID: fixture.id, confirmationID: confirm.id), for: manager)
+        XCTAssertThrowsError(try store.saveCoachPlacement(request(active, specialty: .pitching, id: reserve.id), for: manager))
+        XCTAssertEqual(try store.load(for: manager), active)
+    }
+
+    func testOpeningLegacyCoachlessWorldDoesNotBackfillOrRewriteIt() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("coach-legacy-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let profiles = folder.appendingPathComponent("managers.json"), manager = career()
+        let store = ManagerWorldStore(profileURL: profiles)
+        var legacy = try store.open(for: manager)
+        legacy.coachStaff = nil
+        let file = store.url(for: manager.id), encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+        let bytes = try encoder.encode(legacy)
+        try bytes.write(to: file, options: .atomic)
+        let cold = ManagerWorldStore(profileURL: profiles)
+        XCTAssertEqual(try cold.open(for: manager), legacy)
+        XCTAssertNil(try cold.load(for: manager)?.coachStaff)
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+        let command = ManagerCoachPlacementCommand(id: UUID(), expectedRevision: legacy.revision,
+            expectedGameDate: legacy.gameDate, specialty: .hitting, coachID: "hitting-C")
+        XCTAssertThrowsError(try cold.saveCoachPlacement(command, for: manager))
+        XCTAssertThrowsError(try cold.saveCoachPreset(presetCommand(.save(slot: .one, coachIDs: []), in: legacy), for: manager))
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+    }
+
+    func testCoachPresetsSaveSeparatelyFromActiveAndDismissWithExactIntent() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("coach-presets-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let profiles = folder.appendingPathComponent("managers.json"), manager = falconsCareer()
+        let store = ManagerWorldStore(profileURL: profiles)
+        let initial = try store.open(for: manager)
+        let opening = try XCTUnwrap(initial.coachStaff?.presetState)
+        XCTAssertEqual(opening.active, .one)
+        XCTAssertEqual(opening.activeIDs.count, 3)
+        XCTAssertEqual(opening.available.count, 6)
+        let hitting = try XCTUnwrap(opening.available.first { $0.specialty == .hitting }).id
+        let otherHitting = try XCTUnwrap(opening.available.first { $0.specialty == .hitting && $0.id != hitting }).id
+        let four = ManagerCoachSpecialty.allCases.compactMap { role in opening.available.first { $0.specialty == role }?.id }
+        XCTAssertEqual(four.count, 4)
+        for ids in [four, [hitting, otherHitting], [hitting, hitting], ["missing-pitcher"]] {
+            XCTAssertThrowsError(try store.saveCoachPreset(presetCommand(.save(slot: .two, coachIDs: ids), in: initial), for: manager))
+        }
+        XCTAssertThrowsError(try store.saveCoachPreset(presetCommand(.activate(.three), in: initial), for: manager))
+        XCTAssertEqual(try store.load(for: manager), initial)
+        let staged = try store.saveCoachPreset(presetCommand(.save(slot: .two, coachIDs: [hitting]), in: initial), for: manager)
+        XCTAssertEqual(staged.coachStaff?.presetState.activeIDs, opening.activeIDs)
+        XCTAssertEqual(staged.coachStaff?.presetState.presets[.two], [hitting])
+        let active = try store.saveCoachPreset(presetCommand(.activate(.two), in: staged), for: manager)
+        XCTAssertEqual(active.coachStaff?.presetState.activeIDs, [hitting])
+        let edited = try store.saveCoachPreset(presetCommand(.save(slot: .two, coachIDs: [otherHitting]), in: active), for: manager)
+        XCTAssertEqual(edited.coachStaff?.presetState.activeIDs, [hitting])
+        XCTAssertEqual(edited.coachStaff?.presetState.presets[.two], [otherHitting])
+        XCTAssertEqual(edited.coachStaff?.presetState.isApplied(.two), false)
+        let reapplied = try store.saveCoachPreset(presetCommand(.activate(.two), in: edited), for: manager)
+        XCTAssertEqual(reapplied.coachStaff?.presetState.activeIDs, [otherHitting])
+        let third = try store.saveCoachPreset(presetCommand(.save(slot: .three, coachIDs: [otherHitting]), in: reapplied), for: manager)
+        let dismissal = presetCommand(.dismiss(coachID: otherHitting), in: third)
+        let dismissed = try store.saveCoachPreset(dismissal, for: manager)
+        XCTAssertEqual(dismissed.coachStaff?.presetState.available.map(\.id), opening.available.map(\.id).filter { $0 != otherHitting })
+        XCTAssertEqual(dismissed.coachStaff?.presetState.activeIDs, [])
+        XCTAssertEqual(dismissed.coachStaff?.presetState.presets[.two], [])
+        XCTAssertEqual(dismissed.coachStaff?.presetState.presets[.three], [])
+        XCTAssertEqual(dismissed.coachStaff?.presetState.presets[.one], opening.presets[.one])
+        let cold = ManagerWorldStore(profileURL: profiles)
+        XCTAssertEqual(try cold.load(for: manager), dismissed)
+        let disk = try Data(contentsOf: store.url(for: manager.id))
+        XCTAssertEqual(try cold.saveCoachPreset(dismissal, for: manager), dismissed)
+        XCTAssertThrowsError(try cold.saveCoachPreset(presetCommand(.activate(.three), in: dismissed, id: dismissal.id), for: manager))
+        XCTAssertThrowsError(try cold.saveCoachPreset(presetCommand(.save(slot: .three, coachIDs: [otherHitting]), in: dismissed), for: manager))
+        XCTAssertThrowsError(try cold.saveCoachPreset(presetCommand(.activate(.one), in: third), for: manager))
+        XCTAssertEqual(try Data(contentsOf: store.url(for: manager.id)), disk)
+        var masked = dismissed
+        masked.coachStaff = initial.coachStaff; masked.revision = initial.revision
+        XCTAssertEqual(masked, initial)
+    }
+
+    func testLegacyFourCoachLineupRemainsUntilSavedPresetIsApplied() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("coach-legacy-four-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let profiles = folder.appendingPathComponent("managers.json"), manager = falconsCareer()
+        let store = ManagerWorldStore(profileURL: profiles)
+        var legacy = try store.open(for: manager)
+        legacy.coachStaff = ManagerCoachStaff.opening(for: manager.teamID)
+        let legacyBytes = try encoded(legacy), file = store.url(for: manager.id)
+        try legacyBytes.write(to: file, options: .atomic)
+        let cold = ManagerWorldStore(profileURL: profiles)
+        XCTAssertEqual(try cold.open(for: manager), legacy)
+        XCTAssertEqual(try Data(contentsOf: file), legacyBytes)
+        let opening = try XCTUnwrap(legacy.coachStaff?.presetState)
+        XCTAssertNil(opening.active)
+        XCTAssertEqual(opening.activeIDs.count, 4)
+        let chosen = Array(opening.activeIDs.prefix(3))
+        let saved = try cold.saveCoachPreset(presetCommand(.save(slot: .one, coachIDs: chosen), in: legacy), for: manager)
+        XCTAssertEqual(saved.coachStaff?.presetState.activeIDs, opening.activeIDs)
+        let applied = try cold.saveCoachPreset(presetCommand(.activate(.one), in: saved), for: manager)
+        XCTAssertEqual(applied.coachStaff?.presetState.activeIDs, chosen)
+        XCTAssertEqual(applied.coachStaff?.presetState.available, opening.available)
+        XCTAssertEqual(try ManagerWorldStore(profileURL: profiles).load(for: manager), applied)
+    }
+
+    private func falconsCareer() -> ManagerCareer {
+        let original = career()
+        return ManagerCareer(id: original.id, name: original.name, teamID: "pro-falcons", leagueID: original.leagueID,
+                             startDate: original.startDate, gameDate: original.gameDate)
+    }
+
+    private func presetCommand(_ action: ManagerCoachPresetAction, in world: ManagerWorld, id: UUID = UUID()) -> ManagerCoachPresetCommand {
+        .init(id: id, expectedRevision: world.revision, expectedGameDate: world.gameDate, action: action)
+    }
     private func world(date: String = "2026-04-02") throws -> ManagerWorld {
         var world = try ManagerWorldGeneration.make(for: career())
         world.gameDate = date

@@ -63,6 +63,10 @@ EXACT_PATHS.add("BM/Resources/Assets.xcassets/GameUniformStylesV104.dataset/Cont
 ART_HASHES["BM/Resources/Assets.xcassets/GameUniformStylesV104.dataset/kits.json"] = "c5dc5e3b653712a0006bb69061889b340b3df34d11fa2a86717b4e0547984a0e"
 
 BLOCKED_PARTS = {"secrets", "credentials", ".ssh", ".aws", ".idea", ".vscode", "xcuserdata", "__pycache__", "generated"}
+# Existing Baseball Road coach portrait sheet, pinned to the approved source art.
+EXACT_PATHS.add("BM/Resources/Assets.xcassets/ManagerCoachPortraits.imageset/Contents.json")
+ART_HASHES["BM/Resources/Assets.xcassets/ManagerCoachPortraits.imageset/coach-portraits.png"] = "dfdea7a78f410d8359e06fe5d7fab8c70608f2a0bd9e5c11213953571014e02a"
+
 # Reviewed V91 standalone, unlettered header portrait.
 EXACT_PATHS.add("BM/Resources/Assets.xcassets/PlayerPortraitV91.imageset/Contents.json")
 ART_HASHES["BM/Resources/Assets.xcassets/PlayerPortraitV91.imageset/player-portrait.png"] = "a4c55d90e068630181d0cfc6426ed4c6ef357ab90a0e6c92d9c64a1d14722fde"
