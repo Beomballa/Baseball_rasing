@@ -611,6 +611,135 @@ final class ManagerLineupFlowTests: XCTestCase {
 }
 
 extension ManagerLineupFlowTests {
+    @MainActor func testMarketOfferConfirmationPreservesDraftAndOnlySendsOnce() {
+        checkMarketOfferConfirmation(large: false)
+    }
+
+    @MainActor func testLargestMarketOfferConfirmationKeepsBothActionsReachable() {
+        checkMarketOfferConfirmation(large: true)
+    }
+
+    @MainActor private func checkMarketOfferConfirmation(large: Bool) {
+        let session = UUID()
+        let app = launch("market-ready", session: session, large: large)
+        defer { app.terminate() }
+        XCTAssertTrue(app.buttons["entryManagerMode"].waitForExistence(timeout: 180), app.debugDescription)
+        let managerID = openWorld(app)
+        let summary = app.staticTexts["managerWorldSummary"]
+        let before = qaValue(summary)
+        guard let revision = before.split(separator: "/").last.flatMap({ Int($0) }) else {
+            XCTFail("이적시장 시작 revision이 없습니다."); return
+        }
+        tap(app.buttons["managerWorld-market"].firstMatch, in: app, content: true)
+        XCTAssertEqual(app.staticTexts["managerTransferStatus"].label, "이적시장 열림")
+        let firstCandidate = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "managerTransferCandidate-")).firstMatch
+        XCTAssertTrue(firstCandidate.waitForExistence(timeout: 10))
+        let candidate = app.buttons[firstCandidate.identifier]
+        if large {
+            let scroll = app.scrollViews["managerWorldScroll"]
+            func candidateCenterIsReachable() -> Bool {
+                let area = scroll.frame.intersection(app.frame).insetBy(dx: 22, dy: 22)
+                let frame = candidate.frame
+                return candidate.isHittable && area.contains(CGPoint(x: frame.midX, y: frame.midY))
+            }
+            for _ in 0..<12 where !candidateCenterIsReachable() {
+                let viewport = scroll.frame.intersection(app.frame)
+                let delta = max(-220, min(220, viewport.midY - candidate.frame.midY))
+                let start = app.coordinate(withNormalizedOffset: .zero)
+                    .withOffset(CGVector(dx: viewport.midX, dy: viewport.midY))
+                start.press(forDuration: 0.08, thenDragTo: start.withOffset(CGVector(dx: 0, dy: delta)),
+                            withVelocity: .slow, thenHoldForDuration: 0.15)
+            }
+            XCTAssertTrue(candidateCenterIsReachable(), app.debugDescription)
+            tap(candidate, in: app)
+        } else {
+            tap(candidate, in: app, content: true)
+        }
+
+        func enterOne(_ field: XCUIElement) {
+            tap(field, in: app, content: true)
+            let original = field.value as? String ?? ""
+            field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: original.count) + "1")
+            XCTAssertEqual(field.value as? String, "1")
+        }
+        enterOne(app.textFields["이적료 · 만 원"])
+        enterOne(app.textFields["주급 · 만 원"])
+        tap(app.buttons["managerTransferQuote"], in: app)
+
+        let review = app.buttons["managerTransferCommit"]
+        let title = app.staticTexts["managerTransferConfirmTitle"]
+        let back = app.buttons["managerTransferConfirmBack"]
+        let send = app.buttons["managerTransferConfirmSend"]
+        XCTAssertEqual(review.label, "제안 확인")
+        XCTAssertFalse(title.exists)
+        XCTAssertFalse(send.exists)
+        if !large {
+            tap(app.buttons["managerTransferTerm-2"], in: app, content: true)
+            XCTAssertFalse(review.isEnabled)
+            XCTAssertTrue(app.staticTexts["managerTransferContractAvailability"].label.contains("견적 전용"))
+            XCTAssertFalse(send.exists)
+            tap(app.buttons["managerTransferTerm-1"], in: app, content: true)
+        }
+        let selectedFee = app.staticTexts["managerTransferFeeTile"].label
+        let reviewPoint = CGPoint(x: review.frame.midX, y: review.frame.midY)
+        tap(review, in: app)
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        XCTAssertEqual(title.label, "제안 전 확인")
+        XCTAssertTrue(!review.exists || !review.isEnabled)
+        if !large {
+            XCTAssertFalse(send.frame.contains(reviewPoint))
+            app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: reviewPoint.x, dy: reviewPoint.y)).tap()
+            XCTAssertTrue(title.exists)
+        }
+        let terms = app.staticTexts["managerTransferConfirmTerms"]
+        XCTAssertTrue(terms.label.contains("2026년 12월 31일까지"))
+        XCTAssertTrue(terms.label.contains("주급 10,000원"))
+        XCTAssertTrue(app.staticTexts["제안할 때"].exists)
+        for button in [back, send] {
+            XCTAssertTrue(button.isHittable)
+            XCTAssertGreaterThanOrEqual(button.frame.height, 44)
+            XCTAssertTrue(app.frame.contains(button.frame))
+        }
+        XCTAssertFalse(back.frame.intersects(send.frame))
+        evidence("session=\(session)\nmanager=\(managerID)\nbefore=\(before)\nfee=\(selectedFee)\n\(app.debugDescription)",
+                 large ? "transfer-confirm-largest" : "transfer-confirm-standard")
+        shot(app, large ? "transfer-confirm-largest" : "transfer-confirm-standard")
+        tap(back, in: app)
+        XCTAssertFalse(title.exists)
+        XCTAssertFalse(send.exists)
+        XCTAssertEqual(app.staticTexts["managerTransferFeeTile"].label, selectedFee)
+        XCTAssertTrue(review.isEnabled)
+
+        if large {
+            tap(app.buttons["닫기"].firstMatch, in: app)
+            tap(app.buttons["managerWorldReturn"], in: app)
+            XCTAssertEqual(qaValue(summary), before)
+            return
+        }
+        tap(review, in: app)
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        XCTAssertTrue(terms.label.contains("주급 10,000원"))
+        tap(send, in: app)
+        let pending = app.staticTexts.matching(NSPredicate(format: "label == %@", "다음 날짜 심사 대기"))
+        XCTAssertTrue(pending.firstMatch.waitForExistence(timeout: 10))
+        XCTAssertEqual(pending.count, 1)
+        XCTAssertFalse(send.exists)
+        tap(app.buttons["managerWorldReturn"], in: app)
+        let after = String(before.split(separator: "/")[0]) + "/" + String(revision + 1)
+        XCTAssertEqual(qaValue(summary), after)
+        evidence("session=\(session)\nmanager=\(managerID)\nbefore=\(before)\nafter=\(after)\n", "transfer-confirm-committed-revision")
+
+        app.terminate()
+        app.launch()
+        _ = openWorld(app, managerID: managerID)
+        XCTAssertEqual(qaValue(summary), after)
+        tap(app.buttons["managerWorld-market"].firstMatch, in: app, content: true)
+        tap(app.buttons["managerTransferInbox"], in: app, content: true)
+        XCTAssertTrue(pending.firstMatch.waitForExistence(timeout: 10))
+        XCTAssertEqual(pending.count, 1)
+    }
+
     @MainActor func testDomesticMarketClosedStillShowsScoutContractAndInboxWithoutWriting() {
         checkContractSheet(large: false)
     }

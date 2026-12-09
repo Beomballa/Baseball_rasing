@@ -727,7 +727,8 @@ struct AppEntryVerification: View {
             world = try store.advanceDate(ManagerAdvanceDateCommand(id: UUID(), expectedRevision: legacy.revision,
                 expectedGameDate: legacy.gameDate, kind: .nextGameDate), for: career)
         }
-        let rounds = sample == "season-leaders" ? 4 : sample == "season-records" ? 2 : 1
+        let marketReady = sample == "market-ready"
+        let rounds = marketReady ? 15 : sample == "season-leaders" ? 4 : sample == "season-records" ? 2 : 1
         for round in 0..<rounds {
             let lineup = ManagerLineupRules.suggest(in: world)
             if world.preparation?.defaults == nil {
@@ -750,6 +751,22 @@ struct AppEntryVerification: View {
                 world = try store.advanceDate(ManagerAdvanceDateCommand(id: UUID(), expectedRevision: world.revision,
                     expectedGameDate: world.gameDate, kind: .nextGameDate), for: career)
             }
+        }
+        if marketReady {
+            world = try store.advanceDate(.init(id: UUID(), expectedRevision: world.revision,
+                expectedGameDate: world.gameDate, kind: .oneDay), for: career)
+            guard let sale = ManagerTransferRules.incoming(in: world).first else { throw ManagerWorldError.invalidFile }
+            world = try store.transfer(.init(id: UUID(), revision: world.revision, date: world.gameDate,
+                action: .accept(sale)), for: career)
+            guard world.roster(world.controlledClubID).count == 25,
+                  let player = world.marketPlayers(world.players).first(where: { $0.teamID != world.controlledClubID }) else {
+                throw ManagerWorldError.invalidFile
+            }
+            let baseline = ManagerTransferRules.conditions(for: player, in: world, buyer: world.controlledClubID)
+            let offer = ManagerTransferTerms(playerID: baseline.playerID, buyerID: baseline.buyerID,
+                sellerID: baseline.sellerID, fee: 10_000, weekly: 10_000, role: baseline.role)
+            try ManagerTransferRules.requireBudget(offer, in: world)
+            _ = try ManagerTransferRules.proposedChanges(offer, in: world)
         }
         if sample == "season-records" {
             world = try store.advanceDate(ManagerAdvanceDateCommand(id: UUID(), expectedRevision: world.revision,
@@ -861,11 +878,15 @@ struct AppEntryVerification: View {
             if managerScenario == "failure", !FileManager.default.fileExists(atPath: managerFile.path) {
                 try Data("invalid QA manager profile".utf8).write(to: managerFile, options: .atomic)
             }
-            if ["list", "world-write-failure", "world-corrupt", "world-rest-day", "lineup-write-failure", "match-ready", "match-write-failure", "season-records", "season-leaders", "season-empty", "season-partial", "season-legacy", "training-ready", "training-write-failure", "training-active", "club-ai-ready", "club-ai-active", "pitching", "pitching-failure", "inplay", "inplay-failure", "inplay-half-failure", "inplay-ending", "tactics", "tactics-failure", "batting-change", "batting-change-failure"].contains(managerScenario), !FileManager.default.fileExists(atPath: managerFile.path) {
+            if ["list", "world-write-failure", "world-corrupt", "world-rest-day", "lineup-write-failure", "match-ready", "match-write-failure", "season-records", "season-leaders", "season-empty", "season-partial", "season-legacy", "market-ready", "training-ready", "training-write-failure", "training-active", "club-ai-ready", "club-ai-active", "pitching", "pitching-failure", "inplay", "inplay-failure", "inplay-half-failure", "inplay-ending", "tactics", "tactics-failure", "batting-change", "batting-change-failure"].contains(managerScenario), !FileManager.default.fileExists(atPath: managerFile.path) {
                 let managers = ManagerCareerStore(url: managerFile)
                 for teamID in ["pro-stars", "pro-gears"] {
-                    var draft = (managerScenario.hasPrefix("inplay") || managerScenario.hasPrefix("tactics") || managerScenario.hasPrefix("batting-change"))
-                        ? ManagerDraft(id: ManagerWorldGeneration.identity("manager-inplay-qa/" + teamID)) : ManagerDraft()
+                    var draft: ManagerDraft
+                    if managerScenario.hasPrefix("inplay") || managerScenario.hasPrefix("tactics") || managerScenario.hasPrefix("batting-change") {
+                        draft = ManagerDraft(id: ManagerWorldGeneration.identity("manager-inplay-qa/" + teamID))
+                    } else if managerScenario == "market-ready" {
+                        draft = ManagerDraft(id: ManagerWorldGeneration.identity("manager-market-qa/" + teamID))
+                    } else { draft = ManagerDraft() }
                     draft.name = "한지훈"; draft.teamID = teamID
                     _ = try managers.create(draft)
                 }
@@ -881,7 +902,7 @@ struct AppEntryVerification: View {
                             expectedGameDate: world.gameDate, fixtureID: fixture.id, lineup: lineup, starterID: starter), for: career)
                     }
                 }
-                if ["season-records", "season-leaders", "season-empty", "season-partial", "season-legacy"].contains(managerScenario) {
+                if ["season-records", "season-leaders", "season-empty", "season-partial", "season-legacy", "market-ready"].contains(managerScenario) {
                     for (index, career) in try managers.load().enumerated() {
                         try prepareSeasonWorld(career, profileURL: managerFile, sample: index == 0 ? managerScenario : "season-empty")
                     }

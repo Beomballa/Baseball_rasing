@@ -210,7 +210,10 @@ import SwiftUI
     @State private var reserve: UUID?
     @State private var length = ManagerTransferQuoteLength.current
     @State private var reviewing = false
+    @State private var confirmingOffer = false
     @State private var error: String?
+    @AccessibilityFocusState private var confirmationTitleFocused: Bool
+    @AccessibilityFocusState private var reviewButtonFocused: Bool
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -230,7 +233,27 @@ import SwiftUI
         ManagerTransferRules.isOpen(world) && world.play?.activeMatch == nil
     }
 
+    private var offerBudgetIssue: String? {
+        guard forReview, editing, marketAllowsAction, !futureQuoteOnly, !missingCurrentBudget, let terms else { return nil }
+        do {
+            try ManagerTransferRules.requireBudget(terms, in: world)
+            return nil
+        } catch ManagerTransferError.insufficient {
+            if let balance = try? ManagerTransferRules.balance(in: world, team: terms.buyerID),
+               let wages = try? ManagerTransferRules.weeklyCommitment(terms.weekly, from: world.gameDate),
+               wages > balance.payrollLimit - balance.committed - balance.heldPayroll {
+                return "\(world.seasonYear)년 급여 한도가 부족합니다."
+            }
+            return "이적료와 올해 급여를 예약할 가용 예산이 부족합니다."
+        } catch {
+            return error.localizedDescription
+        }
+    }
 
+    private var submissionBlocked: Bool {
+        !marketAllowsAction || futureQuoteOnly || missingCurrentBudget || (editableRoster && reserve == nil)
+            || terms == nil || offerBudgetIssue != nil
+    }
     init(world: ManagerWorld, editor: Context, perform: @escaping (ManagerTransferAction) -> String?) {
         self.world = world; self.editor = editor; self.perform = perform
         _fee = State(initialValue: String(editor.terms.fee / 10_000))
@@ -277,14 +300,25 @@ import SwiftUI
                 }
                 actions
             }.background(ManagerInfoPalette.canvas.ignoresSafeArea())
+                .disabled(confirmingOffer)
+                .accessibilityHidden(confirmingOffer)
                 .navigationTitle(registering ? "경기 등록" : forReview ? "계약 계산서" : "선수 계약")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         Button("닫기") { dismiss() }
+                            .disabled(confirmingOffer)
+                            .accessibilityHidden(confirmingOffer)
                     }
                 }
-        }.preferredColorScheme(.dark).foregroundStyle(ManagerInfoPalette.ink).tint(gold)
+        }
+        .allowsHitTesting(!confirmingOffer)
+        .accessibilityHidden(confirmingOffer)
+        .overlay {
+            if confirmingOffer, let terms { offerConfirmation(terms) }
+        }
+        .interactiveDismissDisabled(confirmingOffer)
+        .preferredColorScheme(.dark).foregroundStyle(ManagerInfoPalette.ink).tint(gold)
     }
 
     private var playerCard: some View {
@@ -422,6 +456,9 @@ import SwiftUI
             } else if forReview && !marketAllowsAction && !registering {
                 caption(world.play?.activeMatch == nil ? "이적시장 닫힘 · 계산서만 열람할 수 있습니다." : "경기 중 · 계약은 경기 종료 후 진행할 수 있습니다.")
                     .accessibilityIdentifier("managerTransferContractAvailability")
+            } else if let offerBudgetIssue {
+                caption(offerBudgetIssue).foregroundStyle(expense)
+                    .accessibilityIdentifier("managerTransferContractAvailability")
             }
             if !forReview {
                 Button("계산서 보기") { reviewing = true }
@@ -438,12 +475,18 @@ import SwiftUI
                             .buttonStyle(ManagementButtonStyle(variant: .secondary, compact: true))
                             .accessibilityIdentifier("managerTransferReject")
                     }
-                    Button(registering ? "경기 등록" : editing ? "제안 보내기" : "거래 확정") {
-                        guard let action = action() else { return }
-                        error = perform(action)
+                    Button(registering ? "경기 등록" : editing ? "제안 확인" : "거래 확정") {
+                        guard !submissionBlocked, let action = action() else { return }
+                        if editing {
+                            error = nil
+                            confirmingOffer = true
+                        } else {
+                            error = perform(action)
+                        }
                     }.buttonStyle(ManagementButtonStyle(compact: true))
-                        .disabled(!marketAllowsAction || futureQuoteOnly || missingCurrentBudget || (editableRoster && reserve == nil))
+                        .disabled(submissionBlocked)
                         .accessibilityIdentifier("managerTransferCommit")
+                        .accessibilityFocused($reviewButtonFocused)
                 }
             }
         }.padding(.horizontal, 16).padding(.vertical, 9)
@@ -452,6 +495,75 @@ import SwiftUI
             .overlay(alignment: .top) {
                 Rectangle().fill(ManagerInfoPalette.rule).frame(height: 1).accessibilityHidden(true)
             }
+    }
+
+    private func offerConfirmation(_ terms: ManagerTransferTerms) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 14)
+        let buttons = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: 8))
+            : AnyLayout(HStackLayout(spacing: 8))
+        return ZStack {
+            Color.black.opacity(0.58).ignoresSafeArea().accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 12) {
+                heading("제안 전 확인")
+                    .accessibilityIdentifier("managerTransferConfirmTitle")
+                    .accessibilityFocused($confirmationTitleFocused)
+                ViewThatFits(in: .vertical) {
+                    confirmationDetails(terms).fixedSize(horizontal: false, vertical: true)
+                    ScrollView {
+                        confirmationDetails(terms)
+                    }.accessibilityIdentifier("managerTransferConfirmScroll")
+                }
+                buttons {
+                    Button("돌아가기", action: dismissOfferConfirmation)
+                        .buttonStyle(ManagementButtonStyle(variant: .secondary, compact: true))
+                        .accessibilityIdentifier("managerTransferConfirmBack")
+                    Button("제안 보내기", action: sendReviewedOffer)
+                        .buttonStyle(ManagementButtonStyle(compact: true))
+                        .disabled(submissionBlocked)
+                        .accessibilityIdentifier("managerTransferConfirmSend")
+                }.fixedSize(horizontal: false, vertical: true).layoutPriority(1)
+            }.padding(16).frame(maxWidth: 380)
+                .background(ManagerInfoPalette.panel, in: shape)
+                .overlay { shape.strokeBorder(gold, lineWidth: 1).allowsHitTesting(false) }
+                .accessibilityElement(children: .contain).accessibilityAddTraits(.isModal)
+                .accessibilityIdentifier("managerTransferConfirmDialog")
+                .accessibilityAction(.escape) { dismissOfferConfirmation() }
+                .task { confirmationTitleFocused = true }
+                .padding(.horizontal, 16).padding(.vertical, 24)
+        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func confirmationDetails(_ terms: ManagerTransferTerms) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            caption(endOfContract + "까지 · 주급 " + won(terms.weekly))
+                .accessibilityIdentifier("managerTransferConfirmTerms")
+            VStack(alignment: .leading, spacing: 4) {
+                Text("제안할 때").managementFont(.label).foregroundStyle(gold)
+                caption("이적료와 연도별 급여를 예약합니다.")
+            }
+            Rectangle().fill(ManagerInfoPalette.rule).frame(height: 1).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("거래가 확정되면").managementFont(.label).foregroundStyle(gold)
+                caption("이적료는 한 번, 급여는 월말에 지급합니다.")
+            }
+            caption("지금은 실제 지급되지 않습니다.")
+            if let error {
+                caption(error).foregroundStyle(expense).accessibilityIdentifier("managerTransferConfirmError")
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func dismissOfferConfirmation() {
+        confirmingOffer = false
+        error = nil
+        reviewButtonFocused = true
+    }
+
+    private func sendReviewedOffer() {
+        guard confirmingOffer, !submissionBlocked, let action = action(), case .offer = action else { return }
+        error = perform(action)
+        if error == nil { confirmingOffer = false }
     }
 
     private func field(_ label: String, value: Binding<String>) -> some View {
@@ -527,7 +639,7 @@ import SwiftUI
                     detailLine("\(year.year)년 · \(year.days)일", won(year.commitment),
                                valueID: "managerTransferAnnualCommitment-\(year.year)")
                     if let headroom = year.payrollHeadroom {
-                        caption("급여 한도 여유 " + won(headroom))
+                        caption(headroom < 0 ? "급여 한도 부족 " + won(-headroom) : "급여 한도 여유 " + won(headroom))
                             .foregroundStyle(headroom < 0 ? expense : mint)
                             .accessibilityIdentifier("managerTransferAnnualBudget-\(year.year)")
                     } else {
