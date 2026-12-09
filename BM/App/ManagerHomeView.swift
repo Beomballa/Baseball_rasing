@@ -128,12 +128,14 @@ struct ManagerHomeView: View {
                     onChange: { accept($0) }, onClose: { showingTraining = false })
             }
         }
-        .managementAlert("2027년 개막", isPresented: $confirmingSeason, kind: .confirmation,
+        .managementAlert(String((world?.seasonYear ?? 2026) + 1) + "년 개막", isPresented: $confirmingSeason, kind: .confirmation,
                          identifier: "managerSeasonOpeningDialog") {
-            Button("2027년 개막 확정", action: openNextSeason).accessibilityIdentifier("managerSeasonOpeningConfirm")
+            Button(String((world?.seasonYear ?? 2026) + 1) + "년 개막 확정", action: openNextSeason).accessibilityIdentifier("managerSeasonOpeningConfirm")
             Button("취소", role: .cancel) {}.accessibilityIdentifier("managerSeasonOpeningCancel")
         } message: {
-            Text("2026년 기록을 보관하고 남은 급여를 정산한 뒤 개막합니다.")
+            Text(world?.seasonYear == 2027
+                ? "2027년 기록을 보관하고 남은 급여와 1~3월 계약 급여를 한 번 정산합니다."
+                : "2026년 기록을 보관하고 남은 급여를 정산한 뒤 개막합니다.")
         }
         .managementAlert("날짜를 진행할까요?", isPresented: $confirmingDate, kind: .confirmation,
                          identifier: "managerDateAdvanceDialog") {
@@ -289,8 +291,8 @@ struct ManagerHomeView: View {
                 if let day = try? world.advanceDateTarget(kind: .oneDay) {
                     dateButton(.oneDay, target: day)
                 } else if world.canOpenNextSeason {
-                    Text("2026년 시즌 완료 · 150경기").managementFont(.sectionTitle).foregroundStyle(gold)
-                    Button(seasonOpenFailure == nil ? "2027년 개막 준비" : "2027년 개막 다시 시도") {
+                    Text(verbatim: "\(world.seasonYear)년 시즌 완료 · 150경기").managementFont(.sectionTitle).foregroundStyle(gold)
+                    Button("\(world.seasonYear + 1)년 개막 " + (seasonOpenFailure == nil ? "준비" : "다시 시도")) {
                         confirmingSeason = true
                     }.buttonStyle(ManagementButtonStyle()).disabled(saving)
                         .accessibilityIdentifier("managerSeasonOpening")
@@ -325,7 +327,7 @@ struct ManagerHomeView: View {
     private func financeCard(_ world: ManagerWorld) -> some View {
         let finance = world.finances
         let account = finance?.account(for: career.teamID)
-        let budget: Int? = if world.market != nil {
+        let budget: Int? = if world.market != nil || world.seasonRollover?.preseasonPaidThrough != nil {
             try? ManagerTransferRules.balance(in: world, team: career.teamID).available
         } else if let finance, let account, let committed = try? finance.committed(for: account) {
             account.openingCash - committed - ManagerCoachUpgradeRules.spent(in: world)
@@ -342,11 +344,15 @@ struct ManagerHomeView: View {
             }
             if let opening = world.seasonRollover?.budgets.first(where: { $0.account.teamID == career.teamID }) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("2027년 개막 예산 확정").managementFont(.label).foregroundStyle(gold)
+                    Text(verbatim: "\(world.seasonYear)년 개막 예산 확정").managementFont(.label).foregroundStyle(gold)
                         .accessibilityIdentifier("managerOpeningBudget")
                     Text("전년 급여 마감 " + ManagerClubFinanceView.exactWon(opening.closingPayroll)).managementFont(.helper)
                     Text("이월 현금 " + ManagerClubFinanceView.exactWon(opening.carriedCash)).managementFont(.helper)
                     Text("개막 보전금 " + ManagerClubFinanceView.exactWon(opening.assistance)).managementFont(.helper)
+                    if let payroll = opening.preseasonPayroll {
+                        Text("1~3월 계약 급여 지급 " + ManagerClubFinanceView.exactWon(payroll))
+                            .managementFont(.helper).accessibilityIdentifier("managerOpeningPreseasonPayroll")
+                    }
                 }.fixedSize(horizontal: false, vertical: true)
             }
             Button("구단 재정 보기") { show("finance") }
@@ -616,10 +622,11 @@ private struct ManagerClubFinanceView: View {
     }
 
     var body: some View {
+        let usesContractLedger = world.market != nil || world.seasonRollover?.preseasonPaidThrough != nil
         if let finances = world.finances, let account = finances.account(for: teamID),
-           let months = try? (world.market == nil ? finances.monthlyPayroll(for: account) : ManagerTransferRules.monthlyPayroll(in: world, team: teamID)) {
-            let marketBalance = world.market.flatMap { _ in try? ManagerTransferRules.balance(in: world, team: teamID) }
-            let paid = months.filter(\.paid).reduce(0) { $0 + $1.total }
+           let months = try? (usesContractLedger ? ManagerTransferRules.monthlyPayroll(in: world, team: teamID) : finances.monthlyPayroll(for: account)) {
+            let marketBalance = usesContractLedger ? try? ManagerTransferRules.balance(in: world, team: teamID) : nil
+            let paid = marketBalance?.paid ?? months.filter(\.paid).reduce(0) { $0 + $1.total }
             let remaining = months.filter { !$0.paid }.reduce(0) { $0 + $1.total }
             let upgrades = teamID == world.controlledClubID ? ManagerCoachUpgradeRules.spent(in: world) : 0
             let cash = marketBalance?.cash ?? (account.openingCash - paid - upgrades)
@@ -657,7 +664,7 @@ private struct ManagerClubFinanceView: View {
                     let displayMonth = months.first(where: { !$0.paid }) ?? months.last
                     let players = Dictionary(uniqueKeysWithValues: world.players.map { ($0.id, $0.name) })
                     if let displayMonth,
-                       let due = try? (world.market == nil ? finances.playerPayroll(for: account, month: displayMonth.date) : ManagerTransferRules.playerPayroll(in: world, team: teamID, month: displayMonth.date)) {
+                       let due = try? (usesContractLedger ? ManagerTransferRules.playerPayroll(in: world, team: teamID, month: displayMonth.date) : finances.playerPayroll(for: account, month: displayMonth.date)) {
                         VStack(alignment: .leading, spacing: 8) {
                             Text(displayMonth.date + (displayMonth.paid ? " 지급 완료" : " 지급 예정"))
                                 .managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
@@ -665,7 +672,7 @@ private struct ManagerClubFinanceView: View {
                                 if let wage = due[id] {
                                     VStack(alignment: .leading, spacing: 3) {
                                         amount(players[id] ?? "선수", wage)
-                                        if world.market == nil, let salary = account.salaries.first(where: { $0.playerID == id }) {
+                                        if !usesContractLedger, let salary = account.salaries.first(where: { $0.playerID == id }) {
                                             Text("계약 연봉 " + Self.shortWon(salary.annualWon))
                                                 .managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
                                         }

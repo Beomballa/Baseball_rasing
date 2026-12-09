@@ -122,6 +122,7 @@ import SwiftUI
                         Text(p.name + " · " + name(terms.buyerID)).managementFont(.label)
                         detail(entry.command.date == world.gameDate ? "다음 날짜 심사 대기" : "조건 재검토 가능")
                         amount("이적료",terms.fee)
+                        if let year = terms.guaranteeThroughYear { detail("\(year)년 말까지 · 고정 주급 \(terms.weekly.formatted())원") }
                         Button("확정 조건 검토") { editor = .init(player:p,terms:terms,mode:.finalize(entry.id)) }
                             .buttonStyle(ManagementButtonStyle(compact:true))
                             .disabled(!open || entry.command.date == world.gameDate || p.teamID != terms.sellerID)
@@ -139,6 +140,7 @@ import SwiftUI
                         Text(playerName + (terms.buyerID == own ? " 영입" : " 판매")).managementFont(.label)
                         detail(entry.command.date + " · " + name(terms.sellerID) + " → " + name(terms.buyerID))
                         amount("확정 이적료",terms.fee)
+                        if let year = terms.guaranteeThroughYear { detail("\(year)년 말까지 · 고정 주급 \(terms.weekly.formatted())원") }
                     }.padding(10).background(panel).accessibilityIdentifier("managerTransferCompleted")
                 }
             }
@@ -222,24 +224,32 @@ import SwiftUI
     private let expense = Color(hex: 0xffc1a3)
     private var forReview: Bool { reviewing || !editing }
     private var canChoosePeriod: Bool { if case .buy = editor.mode { true } else { false } }
-    private var futureQuoteOnly: Bool { canChoosePeriod && length != .current }
+    private var futureQuoteOnly: Bool {
+        canChoosePeriod && length != .current && (world.seasonYear != 2027 || length != .twoSeasons
+            || ManagerTransferRules.futureLimit(in: world, team: world.controlledClubID) == nil)
+    }
+    private var reviewedOfferID: UUID? {
+        if case let .finalize(id) = editor.mode { return id }
+        return nil
+    }
     private var missingCurrentBudget: Bool {
         canChoosePeriod && world.finances?.account(for: world.controlledClubID) == nil
     }
     private var endOfContract: String {
-        "\(canChoosePeriod ? length.endYear(from: world.seasonYear) : world.seasonYear)년 12월 31일"
+        "\(canChoosePeriod ? length.endYear(from: world.seasonYear) : editor.terms.guaranteeThroughYear ?? world.seasonYear)년 12월 31일"
     }
     private var marketAllowsAction: Bool {
         ManagerTransferRules.isOpen(world) && world.play?.activeMatch == nil
     }
 
     private var offerBudgetIssue: String? {
-        guard forReview, editing, marketAllowsAction, !futureQuoteOnly, !missingCurrentBudget, let terms else { return nil }
+        guard forReview, editing || reviewedOfferID != nil, marketAllowsAction,
+              !futureQuoteOnly, !missingCurrentBudget, let terms else { return nil }
         do {
-            try ManagerTransferRules.requireBudget(terms, in: world)
+            try ManagerTransferRules.requireBudget(terms, in: world, ignoring: reviewedOfferID)
             return nil
         } catch ManagerTransferError.insufficient {
-            if let balance = try? ManagerTransferRules.balance(in: world, team: terms.buyerID),
+            if let balance = try? ManagerTransferRules.balance(in: world, team: terms.buyerID, ignoring: reviewedOfferID),
                let wages = try? ManagerTransferRules.weeklyCommitment(terms.weekly, from: world.gameDate, seasonYear: world.seasonYear),
                wages > balance.payrollLimit - balance.committed - balance.heldPayroll {
                 return "\(world.seasonYear)년 급여 한도가 부족합니다."
@@ -270,7 +280,8 @@ import SwiftUI
         if editing {
             guard let f = Int(fee), let w = Int(weekly), (0...200_000).contains(f), (1...3_000).contains(w) else { return nil }
             return .init(playerID:editor.terms.playerID,buyerID:editor.terms.buyerID,sellerID:editor.terms.sellerID,
-                         fee:f*10_000,weekly:w*10_000,role:role,buyerReserveID:reserve)
+                         fee:f*10_000,weekly:w*10_000,role:role,buyerReserveID:reserve,
+                         guaranteeThroughYear: canChoosePeriod && length == .twoSeasons && world.seasonYear == 2027 ? 2028 : nil)
         }
         var copy = editor.terms
         copy.buyerReserveID = reserve
@@ -545,7 +556,9 @@ import SwiftUI
             Rectangle().fill(ManagerInfoPalette.rule).frame(height: 1).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 Text("거래가 확정되면").managementFont(.label).foregroundStyle(gold)
-                caption("이적료는 한 번, 급여는 월말에 지급합니다.")
+                caption(terms.guaranteeThroughYear == 2028
+                    ? "이적료는 한 번 지급합니다. 2028년 1~3월 급여는 개막에, 나머지는 월말에 지급합니다."
+                    : "이적료는 한 번, 급여는 월말에 지급합니다.")
             }
             caption("지금은 실제 지급되지 않습니다.")
             if let error {
@@ -610,7 +623,7 @@ import SwiftUI
                            value: signedWon(outgoing ? freed : -newWages),
                            color: outgoing ? mint : expense, id: "managerTransferWageTile")
             }
-            if canChoosePeriod { annualBreakdown(terms, balance: balance) }
+            if canChoosePeriod || terms.guaranteeThroughYear != nil { annualBreakdown(terms, balance: balance) }
             VStack(alignment: .leading, spacing: 8) {
                 heading("계약 명세")
                 detailLine("새 계약 주급", won(terms.weekly))
@@ -621,19 +634,25 @@ import SwiftUI
                 }
                 Divider().overlay(ManagerInfoPalette.rule)
                 caption(outgoing ? "이적 전에 발생한 급여는 이전 구단이 지급합니다."
-                    : "급여는 게임 월말에 지급합니다. 제안을 보내도 이적료가 바로 차감되지는 않습니다.")
+                    : (terms.guaranteeThroughYear == 2028 && !futureQuoteOnly
+                        ? "제안을 보낼 때는 지급하지 않습니다. 2028년 1~3월분은 개막에, 나머지는 월말에 지급합니다."
+                        : "급여는 게임 월말에 지급합니다. 제안을 보내도 이적료가 바로 차감되지는 않습니다."))
             }.padding(12).background(ManagerInfoPalette.panel)
                 .overlay(Rectangle().strokeBorder(ManagerInfoPalette.rule).allowsHitTesting(false))
         }
     }
 
     private func annualBreakdown(_ terms: ManagerTransferTerms, balance: ManagerTransferBalance?) -> some View {
-        let years = (try? ManagerTransferRules.annualQuote(terms.weekly, from: world.gameDate,
-                                                          length: length, currentBudget: balance, seasonYear: world.seasonYear)) ?? []
+        let reviewedLength = canChoosePeriod ? length : .twoSeasons
+        let years = (try? ManagerTransferRules.annualQuote(for: terms, length: reviewedLength, in: world,
+                                                          currentBudget: balance, ignoring: reviewedOfferID)) ?? []
         return VStack(alignment: .leading, spacing: 8) {
             heading("연도별 급여 약정")
-            caption("전 기간 주급 " + won(terms.weekly) + " · 월말 지급")
-            periodSelection
+            caption("전 기간 주급 " + won(terms.weekly) + (terms.guaranteeThroughYear == 2028 && !futureQuoteOnly
+                ? " · 2028년 1~3월분 개막 지급, 그 외 월말"
+                : " · 월말 지급"))
+                .accessibilityIdentifier("managerTransferPayrollSchedule")
+            if canChoosePeriod { periodSelection }
             ForEach(years) { year in
                 VStack(alignment: .leading, spacing: 4) {
                     detailLine("\(year.year)년 · \(year.days)일", won(year.commitment),
@@ -649,7 +668,7 @@ import SwiftUI
                 }.padding(8).frame(maxWidth: .infinity, alignment: .leading)
                     .background(ManagerInfoPalette.canvas)
             }
-            if futureQuoteOnly { caption("이후 시즌 급여는 올해 예산에서 차감하지 않습니다.") }
+            if reviewedLength != .current { caption("이후 시즌 급여는 올해 예산에서 차감하지 않습니다.") }
         }.padding(12).background(ManagerInfoPalette.panel)
             .overlay(Rectangle().strokeBorder(ManagerInfoPalette.rule).allowsHitTesting(false))
     }

@@ -97,9 +97,12 @@ import Foundation
                 play.matches.append(match)
             }
         }
-        play.receipts.append(ManagerPlayReceipt(command: payload, resultRevision: resultRevision,
-            resultingGameDate: current.gameDate, resultEventCount: game.events.count, closedDates: [], closedFixtureIDs: []))
         var next = current; next.play = play; next.revision = resultRevision
+        let approvedFuturePayrollLimit = game.complete && game.fixture.round == 15
+            ? ManagerFuturePayrollLimit.fromRoundCompletion(in: next, command: payload, resultRevision: resultRevision) : nil
+        next.play?.receipts.append(ManagerPlayReceipt(command: payload, resultRevision: resultRevision,
+            resultingGameDate: current.gameDate, resultEventCount: game.events.count, closedDates: [], closedFixtureIDs: [],
+            approvedFuturePayrollLimit: approvedFuturePayrollLimit))
         try commit(next, for: career, expectedRevision: command.expectedRevision)
         return next
     }

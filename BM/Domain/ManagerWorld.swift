@@ -142,7 +142,7 @@ struct ManagerWorld: Codable, Equatable, Identifiable {
 
     var seasonStartDate: String { seasonYear == 2026 ? startDate : "\(seasonYear)-04-01" }
     var canOpenNextSeason: Bool {
-        guard seasonYear == 2026, seasonRollover == nil, let play, play.activeMatch == nil, finances != nil,
+        guard (2026...2027).contains(seasonYear), let play, play.activeMatch == nil, finances != nil,
               let final = fixtures.last.flatMap({ try? GameDate($0.date) }),
               gameDate == final.adding(days: 1).description else { return false }
         return play.completedFixtureIDs() == Set(fixtures.map(\.id)) && play.matches.count == fixtures.count
@@ -173,7 +173,7 @@ struct ManagerWorld: Codable, Equatable, Identifiable {
             || (training?.version == 2 && training?.clubAI != nil))
         try require((legacyVersion && battingSides == nil) || sideVersion)
         try require(managerID == career.id && managerName == career.name && controlledClubID == career.teamID)
-        try require(leagueID == career.leagueID && startDate == career.startDate && (seasonYear == 2026 || seasonYear == 2027))
+        try require(leagueID == career.leagueID && startDate == career.startDate && (2026...2028).contains(seasonYear))
         try require(leagueID == "domestic-first" && rules.teamIDs.contains(controlledClubID))
         let start = try GameDate(seasonStartDate), current = try GameDate(gameDate)
         try require(startDate == ManagerCareerStore.initialDate && current >= start && current.year == seasonYear)
@@ -312,15 +312,16 @@ struct ManagerSeasonOpeningBudget: Codable, Equatable {
     let expectedPayroll: Int
     let assistance: Int
     let account: ManagerClubFunding
+    var preseasonPayroll: Int? = nil
 
     static func make(cash: Int, closingPayroll: Int, expectedPayroll: Int,
-                     account: ManagerClubFunding) -> Self {
+                     account: ManagerClubFunding, preseasonPayroll: Int? = nil) -> Self {
         let carried = cash - closingPayroll
         let assistance = max(0, expectedPayroll + account.payrollLimit / 5 - carried)
         return .init(cashBeforeSettlement: cash, closingPayroll: closingPayroll, carriedCash: carried,
             expectedPayroll: expectedPayroll, assistance: assistance,
-            account: .init(teamID: account.teamID, openingCash: carried + assistance,
-                           payrollLimit: account.payrollLimit, salaries: account.salaries))
+            account: .init(teamID: account.teamID, openingCash: carried + assistance - (preseasonPayroll ?? 0),
+                           payrollLimit: account.payrollLimit, salaries: account.salaries), preseasonPayroll: preseasonPayroll)
     }
 }
 
@@ -338,7 +339,13 @@ struct ManagerSeasonRollover: Codable, Equatable {
     let openingBattingSides: ManagerBattingSides?
     let openingCoachSpending: Int
     let previousTicketRevisions: [Int]
+    var carriedContracts: [ManagerCarriedPlayerContract]? = nil
+    var preseasonPaidThrough: String? = nil
     var resultRevision: Int { command.expectedRevision + 1 }
+
+    static func preseasonPayroll(for contracts: [ManagerCarriedPlayerContract], team: String) -> Int {
+        contracts.filter { $0.terms.buyerID == team }.reduce(0) { $0 + $1.terms.weekly * 13 }
+    }
 
     static func digest(_ bytes: Data) -> String {
         SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
@@ -360,16 +367,16 @@ struct ManagerSeasonRollover: Codable, Equatable {
     }
 
     @MainActor func validate(in world: ManagerWorld) throws {
-        guard closedYear == 2026, world.seasonYear == closedYear + 1, openingDate == world.seasonStartDate,
+        guard (2026...2027).contains(closedYear), world.seasonYear == closedYear + 1, openingDate == world.seasonStartDate,
               command.expectedRevision >= 0, command.expectedRevision < Int.max, resultRevision <= world.revision,
-              command.expectedGameDate.hasPrefix("2026-"), !previousSave.isEmpty,
+              command.expectedGameDate.hasPrefix("\(closedYear)-"), !previousSave.isEmpty,
               Self.digest(previousSave) == compressedDigest, previousDigest.count == 64,
               budgets.map(\.account.teamID) == world.rules.teamIDs, openingCoachSpending >= 0,
               previousTicketRevisions == previousTicketRevisions.sorted(),
               Set(previousTicketRevisions).count == previousTicketRevisions.count,
               previousTicketRevisions.allSatisfy({ $0 > 0 && $0 < resultRevision }),
               closedPayrollMonths == Array(Set(closedPayrollMonths)).sorted(),
-              closedPayrollMonths.allSatisfy({ $0.hasPrefix("2026-") && $0 >= command.expectedGameDate }),
+              closedPayrollMonths.allSatisfy({ $0.hasPrefix("\(closedYear)-") && $0 >= command.expectedGameDate }),
               Set(openingRegistration.map(\.playerID)).count == openingRegistration.count,
               openingRegistration.allSatisfy({ entry in
                   world.players.contains(where: { $0.id == entry.playerID }) &&
@@ -380,19 +387,41 @@ struct ManagerSeasonRollover: Codable, Equatable {
             throw ManagerWorldError.invalidFile
         }
         let roster = world.marketPlayers(world.players, through: resultRevision)
+        let newSeason = closedYear == 2027
+        guard newSeason ? (preseasonPaidThrough == "2028-03-31" && carriedContracts != nil)
+                        : (preseasonPaidThrough == nil && carriedContracts == nil) else { throw ManagerWorldError.invalidFile }
+        let contracts = carriedContracts ?? []
+        guard Set(contracts.map(\.dealID)).count == contracts.count,
+              Set(contracts.map(\.terms.playerID)).count == contracts.count,
+              contracts.allSatisfy({ contract in
+                let terms = contract.terms
+                return terms.guaranteeThroughYear == 2028 && terms.buyerID == world.controlledClubID &&
+                    terms.sellerID != terms.buyerID && world.rules.teamIDs.contains(terms.sellerID) &&
+                    (1...ManagerTransferRules.maxWeekly).contains(terms.weekly) &&
+                    roster.contains { $0.id == terms.playerID && $0.teamID == terms.buyerID &&
+                        ManagerTransferRole.choices(for: $0).contains(terms.role) }
+              }) else { throw ManagerWorldError.invalidFile }
         let established = ManagerClubFinanceRules.openingBudgets(count: budgets.count)
         for (index, item) in budgets.enumerated() {
             let a = item.account
             let owners = roster.filter { $0.teamID == a.teamID }.map(\.id)
+            let fixed = contracts.filter { $0.terms.buyerID == a.teamID }
+            let accounted = a.salaries.map(\.playerID) + fixed.map(\.terms.playerID)
             let safeCash = (Int.min / 4)...(Int.max / 4)
-            guard Set(owners) == Set(a.salaries.map(\.playerID)), owners.count == a.salaries.count,
+            guard Set(owners) == Set(accounted), owners.count == accounted.count,
                   safeCash.contains(item.cashBeforeSettlement), safeCash.contains(item.closingPayroll),
                   a.payrollLimit == established[index].payroll, a.salaries.allSatisfy({ $0.annualWon > 0 && $0.annualWon <= a.payrollLimit }),
-                  a.salaries.reduce(0, { $0 + $1.annualWon }) == a.payrollLimit,
+                  (fixed.isEmpty ? a.salaries.reduce(0, { $0 + $1.annualWon }) == a.payrollLimit
+                                 : a.salaries.reduce(0, { $0 + $1.annualWon }) < a.payrollLimit),
                   ManagerTransferRules.legal(world.roster(a.teamID, through: resultRevision)),
-                  item.closingPayroll >= 0, item.expectedPayroll == (try finance.committed(for: a)),
+                  item.closingPayroll >= 0,
+                  item.preseasonPayroll == (newSeason ? Self.preseasonPayroll(for: fixed, team: a.teamID) : nil),
+                  item.expectedPayroll == (try finance.committed(for: a)) + (try fixed.reduce(0) {
+                    try $0 + ManagerTransferRules.weeklyCommitment($1.terms.weekly, from: "2028-01-01", seasonYear: 2028)
+                  }),
                   item == ManagerSeasonOpeningBudget.make(cash: item.cashBeforeSettlement, closingPayroll: item.closingPayroll,
-                                             expectedPayroll: item.expectedPayroll, account: a) else {
+                                             expectedPayroll: item.expectedPayroll, account: a,
+                                             preseasonPayroll: item.preseasonPayroll) else {
                 throw ManagerWorldError.invalidFile
             }
         }
@@ -412,25 +441,36 @@ struct ManagerSeasonRollover: Codable, Equatable {
                 round: $0.number, date: $0.date.description, homeID: $0.homeID, awayID: $0.awayID)
         }
         let base = ManagerClubFinances(startsOn: opening, adoptedRevision: revision, accounts: [])
+        let contracts = year == 2028 ? ManagerTransferRules.carryContracts(in: old) : []
         let budgets = try previousFinance.accounts.map { prior in
-            let salaryTable = ManagerClubFinanceRules.annualSalaries(in: old.ownedRoster(prior.teamID), total: prior.payrollLimit)
-            let account = ManagerClubFunding(teamID: prior.teamID, openingCash: 0, payrollLimit: prior.payrollLimit, salaries: salaryTable)
+            let fixed = contracts.filter { $0.terms.buyerID == prior.teamID }
+            // Legacy post-round saves never acquire backdated authority to send offers. They can still open the next season.
+            let limit = ManagerTransferRules.futureLimit(in: old, team: prior.teamID) ?? prior.payrollLimit
+            let salaryTable = ManagerTransferRules.openingBaseSalaries(roster: old.ownedRoster(prior.teamID), limit: limit, contracts: fixed)
+            let account = ManagerClubFunding(teamID: prior.teamID, openingCash: 0, payrollLimit: limit, salaries: salaryTable)
             let balance = try ManagerTransferRules.balance(in: old, team: prior.teamID)
+            let guarantee = try fixed.reduce(0) { try $0 + ManagerTransferRules.weeklyCommitment($1.terms.weekly,
+                from: "2028-01-01", seasonYear: 2028) }
             return ManagerSeasonOpeningBudget.make(cash: balance.cash, closingPayroll: balance.remaining,
-                                 expectedPayroll: try base.committed(for: account), account: account)
+                                 expectedPayroll: try base.committed(for: account) + guarantee, account: account,
+                                 preseasonPayroll: year == 2028 ? Self.preseasonPayroll(for: fixed, team: prior.teamID) : nil)
         }
         let paid = Set(previousFinance.payroll.map(\.paidThrough))
         let months = try ManagerClubFinanceRules.paymentDates(starting: previousFinance.startsOn)
             .map(\.description).filter { !paid.contains($0) }
-        let earlier = old.play?.matches.compactMap { match in
+        let earlier = (old.seasonRollover?.previousTicketRevisions ?? []) + (old.play?.matches.compactMap { match in
             match.game.fixture.includes(old.controlledClubID) ? match.completedRevision : nil
-        }.sorted() ?? []
+        }.sorted() ?? [])
+        var registrations = Dictionary(uniqueKeysWithValues: (old.seasonRollover?.openingRegistration ?? []).map { ($0.playerID, $0) })
+        registrations.merge(old.market?.rosterChanges() ?? [:]) { _, latest in latest }
         let archive = try (previousBytes as NSData).compressed(using: .lzfse) as Data
         let rollover = Self(command: command, closedYear: old.seasonYear, openingDate: opening,
             previousSave: archive, compressedDigest: digest(archive), previousDigest: digest(previousBytes), budgets: budgets,
-            openingRegistration: (old.market?.rosterChanges() ?? [:]).values.sorted { $0.playerID.uuidString < $1.playerID.uuidString },
+            openingRegistration: registrations.values.sorted { $0.playerID.uuidString < $1.playerID.uuidString },
             closedPayrollMonths: months, openingBattingSides: old.battingSides,
-            openingCoachSpending: ManagerCoachUpgradeRules.spent(in: old), previousTicketRevisions: earlier)
+            openingCoachSpending: (old.seasonRollover?.openingCoachSpending ?? 0) + ManagerCoachUpgradeRules.spent(in: old),
+            previousTicketRevisions: earlier, carriedContracts: year == 2028 ? contracts : nil,
+            preseasonPaidThrough: year == 2028 ? "2028-03-31" : nil)
         var preparation = old.preparation
         preparation?.confirmations = []
         let teamTactics = preparation?.tacticsSetups?.filter { $0.fixtureID == nil }

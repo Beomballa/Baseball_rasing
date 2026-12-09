@@ -721,6 +721,81 @@ extension ManagerLineupFlowTests {
         checkMarketOfferConfirmation(large: false)
     }
 
+    @MainActor func testApproved2028UsesExistingContractCalculatorAndConfirmation() throws {
+        let session = try XCTUnwrap(ProcessInfo.processInfo.environment["BM_MULTIYEAR_MARKET_SESSION"].flatMap(UUID.init(uuidString:)))
+        let app = launch(session: session)
+        defer { app.terminate() }
+        _ = openWorld(app)
+        tap(app.buttons["managerWorld-market"].firstMatch, in: app, content: true)
+        XCTAssertEqual(app.staticTexts["managerTransferStatus"].label, "이적시장 열림")
+        let candidate = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "managerTransferCandidate-")).firstMatch
+        tap(candidate, in: app, content: true)
+        for label in ["이적료 · 만 원", "주급 · 만 원"] {
+            let field = app.textFields[label]
+            tap(field, in: app, content: true)
+            let original = field.value as? String ?? ""
+            field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: original.count) + "1")
+            XCTAssertEqual(field.value as? String, "1")
+        }
+        tap(app.buttons["managerTransferQuote"], in: app)
+        tap(app.buttons["managerTransferTerm-2"], in: app, content: true)
+        let budget = app.staticTexts["managerTransferAnnualBudget-2028"]
+        XCTAssertTrue(budget.exists)
+        XCTAssertTrue(budget.label.contains("급여 한도 여유"))
+        XCTAssertFalse(budget.label.contains("미확정"))
+        XCTAssertTrue(app.staticTexts["managerTransferPayrollSchedule"].label.contains("1~3월분 개막 지급"))
+        reveal(budget, in: app)
+        shot(app, "multiyear-approved-calculator")
+        let review = app.buttons["managerTransferCommit"]
+        XCTAssertTrue(review.isEnabled)
+        tap(review, in: app, content: true)
+        XCTAssertTrue(app.staticTexts["managerTransferConfirmTerms"].label.contains("2028년 12월 31일까지"))
+        shot(app, "multiyear-approved-confirmation")
+        tap(app.buttons["managerTransferConfirmBack"], in: app)
+        tap(app.buttons["managerTransferTerm-3"], in: app, content: true)
+        XCTAssertTrue(app.staticTexts["managerTransferAnnualBudget-2029"].label.contains("예산 미확정"))
+        XCTAssertFalse(review.isEnabled)
+    }
+
+    @MainActor func test2028OpeningShowsPreseasonPayAndBothArchivedSeasons() throws {
+        let session = try XCTUnwrap(ProcessInfo.processInfo.environment["BM_MULTIYEAR_CLOSED_SESSION"].flatMap(UUID.init(uuidString:)))
+        let app = launch(session: session)
+        defer { app.terminate() }
+        let managerID = openWorld(app)
+        let date = app.staticTexts["managerOpenedDate"]
+        XCTAssertTrue(date.label.contains("2027-"))
+        let opening = app.buttons["managerSeasonOpening"]
+        tap(opening, in: app, content: true)
+        let confirm = app.buttons["managerSeasonOpeningConfirm"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 10))
+        XCTAssertEqual(confirm.label, "2028년 개막 확정")
+        tap(app.buttons["managerSeasonOpeningCancel"], in: app)
+        XCTAssertTrue(date.label.contains("2027-"))
+        tap(opening, in: app, content: true)
+        tap(confirm, in: app)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "identifier == %@ AND label CONTAINS %@",
+            "managerOpenedDate", "2028-04-01")).firstMatch.waitForExistence(timeout: 30))
+        let pay = app.staticTexts["managerOpeningPreseasonPayroll"]
+        XCTAssertTrue(pay.waitForExistence(timeout: 10))
+        XCTAssertEqual(app.staticTexts["managerOpeningBudget"].label, "2028년 개막 예산 확정")
+        reveal(pay, in: app)
+        XCTAssertTrue(pay.label.contains("91,000,000원"))
+        shot(app, "multiyear-2028-opening")
+        app.terminate()
+        app.launch()
+        _ = openWorld(app, managerID: managerID)
+        XCTAssertTrue(pay.label.contains("91,000,000원"))
+        tap(app.buttons["managerWorld-season"], in: app)
+        let title = app.staticTexts["managerSeasonHeading"]
+        XCTAssertEqual(title.label, "2028 시즌 기록")
+        tap(app.buttons["managerSeasonSwitchArchived"], in: app)
+        XCTAssertEqual(title.label, "2027 시즌 기록")
+        tap(app.buttons["managerSeasonArchive2026"], in: app)
+        XCTAssertEqual(title.label, "2026 시즌 기록")
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "managerSeasonCoverage").firstMatch.label.contains("수집 150경기"))
+        shot(app, "multiyear-2026-archive")
+    }
+
     @MainActor func testLargestMarketOfferConfirmationKeepsBothActionsReachable() {
         checkMarketOfferConfirmation(large: true)
     }

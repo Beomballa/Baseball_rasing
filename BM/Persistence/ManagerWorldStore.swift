@@ -103,8 +103,7 @@ import Foundation
 
     func openNextSeason(_ command: ManagerSeasonOpeningCommand, for career: ManagerCareer) throws -> ManagerWorld {
         guard let current = try load(for: career) else { throw ManagerWorldError.missingWorld }
-        if let prior = current.seasonRollover {
-            guard prior.command == command else { throw ManagerWorldError.conflict }
+        if current.seasonRollover?.command == command {
             return current
         }
         guard let validatedRead, validatedRead.world == current else { throw ManagerWorldError.invalidFile }
@@ -144,6 +143,11 @@ import Foundation
         }
         let expectedFinances = try dateReceipt.map { try ManagerClubFinanceRules.closing($0, from: current) } ?? current.finances
         guard world.finances == expectedFinances else { throw ManagerWorldError.conflict }
+        if let receipt = world.play?.receipts.last, receipt.resultRevision == world.revision {
+            let approval = ManagerFuturePayrollLimit.fromRoundCompletion(in: world, command: receipt.command,
+                                                                         resultRevision: receipt.resultRevision)
+            guard receipt.approvedFuturePayrollLimit == approval else { throw ManagerWorldError.conflict }
+        }
         if let setups = current.preparation?.tacticsSetups {
             guard Array((world.preparation?.tacticsSetups ?? []).prefix(setups.count)) == setups else {
                 throw ManagerWorldError.conflict

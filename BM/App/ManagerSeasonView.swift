@@ -25,7 +25,8 @@ struct ManagerSeasonNavigation {
     @Binding var navigation: ManagerSeasonNavigation
     @State private var world: ManagerWorld
     @State private var snapshot: ManagerSeasonSnapshot?
-    @State private var archiveSelected = false
+    @State private var archivedYear: Int?
+    private var archiveSelected: Bool { archivedYear != nil }
     @State private var failure: String?
     @State private var choosingTeam = false
     @State private var selectedClub: ClubRoute?
@@ -60,10 +61,15 @@ struct ManagerSeasonNavigation {
                         VStack(alignment: .leading, spacing: 16) {
                             if let failure { Text(failure).managementFont(.body).padding(12).background(panel).accessibilityIdentifier("managerSeasonError") }
                             if world.seasonRollover != nil || archiveSelected {
-                                Button(archiveSelected ? "2027년 시즌 보기" : "2026년 보관 시즌 보기") {
-                                    selectSeason(archive: !archiveSelected)
+                                Button(archiveSelected ? "현재 시즌 보기" : "\(world.seasonYear - 1)년 보관 시즌 보기") {
+                                    selectSeason(year: archiveSelected ? nil : world.seasonYear - 1)
                                 }.buttonStyle(ManagementButtonStyle(variant: .secondary, compact: true))
                                     .accessibilityIdentifier("managerSeasonSwitchArchived")
+                                if world.seasonYear == 2028 || archivedYear == 2027 {
+                                    Button("2026년 보관 시즌 보기") { selectSeason(year: 2026) }
+                                        .buttonStyle(ManagementButtonStyle(variant: .secondary, compact: true))
+                                        .accessibilityIdentifier("managerSeasonArchive2026")
+                                }
                             }
                             if let snapshot {
                                 coverage(snapshot)
@@ -813,22 +819,24 @@ HStack(alignment: .top, spacing: 0) {
         do { snapshot = try ManagerSeasonRecords.snapshot(in: world); cacheIdentity(); failure = nil }
         catch { failure = "시즌 기록 조회 실패\n" + error.localizedDescription }
     }
-    private func refresh() { selectSeason(archive: archiveSelected) }
+    private func refresh() { selectSeason(year: archivedYear) }
 
-    private func selectSeason(archive: Bool) {
+    private func selectSeason(year: Int?) {
         do {
-            let active = try onReload()
-            let loaded: ManagerWorld
-            if archive {
-                guard let bridge = active.seasonRollover else { throw ManagerWorldError.missingWorld }
-                loaded = try bridge.previousWorld(for: career)
-            } else { loaded = active }
+            var loaded = try onReload()
+            if let year {
+                while loaded.seasonYear > year {
+                    guard let bridge = loaded.seasonRollover else { throw ManagerWorldError.missingWorld }
+                    loaded = try bridge.previousWorld(for: career)
+                }
+                guard loaded.seasonYear == year else { throw ManagerWorldError.missingWorld }
+            }
             let records = try ManagerSeasonRecords.snapshot(in: loaded)
-            if archive != archiveSelected {
+            if year != archivedYear {
                 navigation.playerID = nil
                 navigation.scrollAnchor = nil
             }
-            archiveSelected = archive
+            archivedYear = year
             world = loaded; snapshot = records; cacheIdentity(); failure = nil
         } catch { failure = "시즌 기록 새로고침 실패\n" + error.localizedDescription }
     }

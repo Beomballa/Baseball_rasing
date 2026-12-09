@@ -59,7 +59,42 @@ struct ManagerPlayReceipt: Codable, Equatable {
     let resultEventCount: Int?
     let closedDates: [String]
     let closedFixtureIDs: [UUID]
+    var approvedFuturePayrollLimit: ManagerFuturePayrollLimit? = nil
     var id: UUID { command.id }
+}
+
+/// An approved annual ceiling, not available cash, projected payroll or a reservation.
+struct ManagerFuturePayrollLimit: Codable, Equatable {
+    struct Club: Codable, Equatable {
+        let teamID: String
+        let limitWon: Int
+    }
+
+    let year: Int
+    let clubs: [Club]
+
+    static func fromRoundCompletion(in world: ManagerWorld, command: ManagerPlayCommand,
+                                    resultRevision: Int) -> Self? {
+        guard world.leagueID == "domestic-first", world.seasonYear == 2027 else { return nil }
+        let advance: ManagerAdvanceMatchCommand
+        switch command {
+        case .advance(let value), .plateAppearance(let value): advance = value
+        default: return nil
+        }
+        guard let own = world.play?.match(fixtureID: advance.fixtureID),
+              own.game.fixture.round == 15, own.game.fixture.includes(world.controlledClubID),
+              own.game.fixture.date == advance.expectedGameDate, own.completedRevision == resultRevision,
+              let accounts = world.finances?.accounts, accounts.map(\.teamID) == world.rules.teamIDs,
+              accounts.count == 10, accounts.allSatisfy({ $0.payrollLimit > 0 }) else { return nil }
+        let scheduled = world.fixtures.filter { $0.round == 15 && $0.date == own.game.fixture.date }
+        let completed = world.play?.matches.filter {
+            $0.game.fixture.round == 15 && $0.game.fixture.date == own.game.fixture.date
+                && $0.game.complete && $0.completedRevision == resultRevision
+        } ?? []
+        guard scheduled.count == 5, completed.count == 5,
+              Set(scheduled.map(\.id)) == Set(completed.map(\.game.fixture.id)) else { return nil }
+        return Self(year: 2028, clubs: accounts.map { Club(teamID: $0.teamID, limitWon: $0.payrollLimit) })
+    }
 }
 
 struct ManagerPlayedMatch: Codable, Equatable {
@@ -111,6 +146,12 @@ struct ManagerSeasonPlay: Codable, Equatable {
         let adopted = try GameDate(adoptedAt), current = try GameDate(world.gameDate)
         try require(version == 1 && adopted >= GameDate(world.seasonStartDate) && adopted <= current)
         try require(!receipts.isEmpty && Set(receipts.map(\.id)).count == receipts.count)
+        let approvals = receipts.filter { $0.approvedFuturePayrollLimit != nil }
+        try require(approvals.count <= 1)
+        if let receipt = approvals.first {
+            try require(receipt.approvedFuturePayrollLimit == ManagerFuturePayrollLimit.fromRoundCompletion(
+                in: world, command: receipt.command, resultRevision: receipt.resultRevision))
+        }
         try require(Set(matches.map { $0.game.fixture.id }).count == matches.count)
         let prepIDs = world.preparation?.commandIDs ?? []
         try require(Set(receipts.map(\.id)).isDisjoint(with: Set(prepIDs)))

@@ -613,7 +613,7 @@ extension ManagerLineupTests {
         XCTAssertEqual(sufficient.account.openingCash, 135)
     }
 
-    func testOfficial150GamesRollOverTo2027AndRestoreExact2026History() throws {
+    func testOfficialSeasonsRollOverWithApprovedMultiYearOfferAndOpeningPayroll() throws {
         executionTimeAllowance = 600
         let directory = try folder(); defer { try? FileManager.default.removeItem(at: directory) }
         let file = directory.appendingPathComponent("profiles.json")
@@ -624,7 +624,7 @@ extension ManagerLineupTests {
         var world = try store.open(for: manager)
         let rejected = ManagerSeasonOpeningCommand(id: UUID(), expectedRevision: world.revision, expectedGameDate: world.gameDate)
         XCTAssertThrowsError(try store.openNextSeason(rejected, for: manager))
-        func play() throws {
+        func play(verifyApprovalWriteFailure: Bool = false) throws {
             let lineup = ManagerLineupRules.suggest(in: world)
             let command = try confirm(lineup, in: world)
             world = try store.confirmFixture(command, for: manager)
@@ -632,9 +632,27 @@ extension ManagerLineupTests {
                 expectedGameDate: world.gameDate, fixtureID: command.fixtureID, confirmationID: command.id), for: manager)
             for _ in 0..<20 {
                 guard let active = world.play?.activeMatch else { break }
-                world = try store.advanceMatch(.init(id: UUID(), expectedRevision: world.revision,
-                    expectedGameDate: world.gameDate, fixtureID: command.fixtureID,
-                    expectedEventCount: active.game.events.count), for: manager)
+                let advance = ManagerAdvanceMatchCommand(id: UUID(), expectedRevision: world.revision,
+                    expectedGameDate: world.gameDate, fixtureID: command.fixtureID, expectedEventCount: active.game.events.count)
+                if verifyApprovalWriteFailure {
+                    var projected = active.game
+                    try ManagerMatchEngine.advanceHalfInning(&projected)
+                    if projected.complete {
+                        let url = store.url(for: manager.id)
+                        let before = try Data(contentsOf: url)
+                        let previous = world
+                        let failing = ManagerWorldStore(profileURL: file, write: { _, _ in
+                            throw CocoaError(.fileWriteUnknown)
+                        })
+                        XCTAssertThrowsError(try failing.advanceMatch(advance, for: manager))
+                        XCTAssertEqual(try Data(contentsOf: url), before)
+                        XCTAssertEqual(try failing.load(for: manager), previous)
+                        world = try store.advanceMatch(advance, for: manager)
+                        XCTAssertEqual(try store.advanceMatch(advance, for: manager), world)
+                        return
+                    }
+                }
+                world = try store.advanceMatch(advance, for: manager)
             }
             XCTAssertNil(world.play?.activeMatch)
         }
@@ -712,12 +730,183 @@ extension ManagerLineupTests {
         XCTAssertNotNil(quote[0].payrollHeadroom)
         XCTAssertNil(quote[1].payrollHeadroom)
 
-        // Export only these newly generated QA files to seed both UI checks from identical bytes.
-        for (name, bytes) in [("rollover-ui-profile", try Data(contentsOf: file)),
-                              ("rollover-ui-closed-world", oldBytes),
-                              ("rollover-ui-connection", try Data(contentsOf: store.connectionURL(for: manager.id)))] {
-            let attachment = XCTAttachment(data: bytes, uniformTypeIdentifier: "public.json")
-            attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
+        // Reach the official 2027 round with normal commands, not a seeded approval.
+        for _ in 2...14 {
+            try advance(.nextGameDate)
+            try play()
         }
+        XCTAssertEqual(world.play?.completedFixtureIDs().count, 70)
+        XCTAssertTrue(world.play?.receipts.allSatisfy { $0.approvedFuturePayrollLimit == nil } == true)
+        try advance(.nextGameDate)
+        XCTAssertEqual(world.nextFixture?.round, 15)
+        let financeAtRound15 = world.finances
+        let availableBefore = try ManagerTransferRules.balance(in: world, team: manager.teamID).available
+        try play(verifyApprovalWriteFailure: true)
+        let last = try XCTUnwrap(world.play?.receipts.last)
+        let limit = try XCTUnwrap(last.approvedFuturePayrollLimit)
+        XCTAssertEqual(world.play?.completedFixtureIDs().count, 75)
+        XCTAssertEqual(limit.year, 2028)
+        XCTAssertEqual(limit.clubs, financeAtRound15?.accounts.map { .init(teamID: $0.teamID, limitWon: $0.payrollLimit) })
+        XCTAssertEqual(world.finances, financeAtRound15)
+        XCTAssertEqual(try ManagerTransferRules.balance(in: world, team: manager.teamID).available, availableBefore)
+        XCTAssertEqual(try ManagerWorldStore(profileURL: file).load(for: manager), world)
+        let transferMarketQuote = try ManagerTransferRules.annualQuote(7_000_000, from: world.gameDate,
+            length: .twoSeasons, currentBudget: budget, seasonYear: world.seasonYear)
+        XCTAssertNil(transferMarketQuote[1].payrollHeadroom)
+        try advance(.oneDay)
+        XCTAssertEqual(world.play?.receipts.compactMap(\.approvedFuturePayrollLimit), [limit])
+
+        // Legacy bytes without a marker remain readable and are never backfilled on read or date advance.
+        let worldURL = store.url(for: manager.id)
+        let approvedMarketBytes = try Data(contentsOf: worldURL)
+        var legacy = world
+        let approvalIndex = try XCTUnwrap(legacy.play?.receipts.firstIndex { $0.id == last.id })
+        legacy.play?.receipts[approvalIndex].approvedFuturePayrollLimit = nil
+        let legacyBytes = try JSONEncoder().encode(legacy)
+        try legacyBytes.write(to: worldURL, options: .atomic)
+        XCTAssertEqual(try cold.load(for: manager), legacy)
+        XCTAssertEqual(try Data(contentsOf: worldURL), legacyBytes)
+        let legacyMoved = try cold.advanceDate(.init(id: UUID(), expectedRevision: legacy.revision,
+            expectedGameDate: legacy.gameDate, kind: .nextGameDate), for: manager)
+        XCTAssertTrue(legacyMoved.play?.receipts.allSatisfy { $0.approvedFuturePayrollLimit == nil } == true)
+
+        let legacyState = try XCTUnwrap(cold.load(for: manager))
+        XCTAssertNil(ManagerTransferRules.futureLimit(in: legacyState, team: manager.teamID))
+        // Restore the exact round-15 test copy. The disposable legacy copy above never gained authority to send.
+        let beforeMarket = world
+        try approvedMarketBytes.write(to: worldURL, options: .atomic)
+        let own = manager.teamID
+        let reserve = world.roster(own).count >= 26 ? world.roster(own).last?.id : nil
+        let candidates = world.rules.teamIDs.filter { $0 != own }.flatMap { world.roster($0) }
+        let terms = try XCTUnwrap(candidates.lazy.compactMap { player -> ManagerTransferTerms? in
+            let asking = ManagerTransferRules.conditions(for: player, in: world, buyer: own)
+            guard asking.weekly <= 7_000_000 else { return nil }
+            let terms = ManagerTransferTerms(playerID: asking.playerID, buyerID: asking.buyerID,
+                sellerID: asking.sellerID, fee: asking.fee, weekly: 7_000_000, role: asking.role,
+                buyerReserveID: reserve, guaranteeThroughYear: 2028)
+            guard (try? ManagerTransferRules.proposedChanges(terms, in: world)) != nil,
+                  (try? ManagerTransferRules.requireBudget(terms, in: world)) != nil else { return nil }
+            return terms
+        }.first)
+        XCTAssertNil(ManagerTransferRules.offerForQuote(terms, length: .twoSeasons, in: legacy))
+        XCTAssertNil(try ManagerTransferRules.annualQuote(for: terms, length: .twoSeasons, in: legacy,
+            currentBudget: nil).last?.payrollHeadroom)
+        let action = try XCTUnwrap(ManagerTransferRules.offerForQuote(terms, length: .twoSeasons, in: world))
+        XCTAssertEqual(action, .offer(terms))
+        let longer = try ManagerTransferRules.annualQuote(for: terms, length: .threeSeasons, in: world, currentBudget: nil)
+        XCTAssertEqual(longer.last?.year, 2029)
+        XCTAssertNil(longer.last?.payrollHeadroom)
+        let headroom = try XCTUnwrap(ManagerTransferRules.futureHeadroom(for: terms, in: world))
+        XCTAssertGreaterThanOrEqual(headroom, 0)
+        XCTAssertEqual(try ManagerTransferRules.annualQuote(for: terms, length: .twoSeasons, in: world,
+            currentBudget: nil).last?.commitment, 366_000_000)
+        let budgetBefore = try ManagerTransferRules.balance(in: world, team: own)
+        func transfer(_ action: ManagerTransferAction) throws -> ManagerTransferCommand {
+            let command = ManagerTransferCommand(id: UUID(), revision: world.revision, date: world.gameDate, action: action)
+            world = try store.transfer(command, for: manager)
+            return command
+        }
+        let first = try transfer(action)
+        XCTAssertEqual(try ManagerTransferRules.balance(in: world, team: own).cash, budgetBefore.cash)
+        XCTAssertEqual(try ManagerTransferRules.futureHeadroom(for: terms, in: world), headroom - 366_000_000)
+        XCTAssertEqual(try ManagerTransferRules.futureHeadroom(for: terms, in: world, ignoring: first.id), headroom)
+        _ = try transfer(.withdraw(first.id))
+        XCTAssertEqual(try ManagerTransferRules.futureHeadroom(for: terms, in: world), headroom)
+        let offered = try transfer(action)
+        XCTAssertEqual(try cold.load(for: manager), world)
+        try advance(.oneDay)
+        let confirming = ManagerTransferCommand(id: UUID(), revision: world.revision, date: world.gameDate,
+                                               action: .confirm(offered.id, reserve: reserve))
+        let beforeTransfer = try Data(contentsOf: worldURL)
+        XCTAssertThrowsError(try failing.transfer(confirming, for: manager))
+        XCTAssertEqual(try Data(contentsOf: worldURL), beforeTransfer)
+        world = try store.transfer(confirming, for: manager)
+        XCTAssertEqual(try store.transfer(confirming, for: manager), world)
+        XCTAssertTrue(ManagerTransferRules.openOffers(in: world).isEmpty)
+        XCTAssertEqual(try ManagerTransferRules.balance(in: world, team: own).cash, budgetBefore.cash - terms.fee)
+        XCTAssertEqual(world.play?.matches, beforeMarket.play?.matches)
+        XCTAssertEqual(ManagerTransferRules.carryContracts(in: world), [.init(dealID: confirming.id, terms: terms)])
+        let expiryTerms = try XCTUnwrap(candidates.lazy.compactMap { player -> ManagerTransferTerms? in
+            guard player.id != terms.playerID else { return nil }
+            var candidate = ManagerTransferRules.conditions(for: player, in: world, buyer: own)
+            candidate.buyerReserveID = world.roster(own).last?.id
+            candidate.guaranteeThroughYear = 2028
+            guard (try? ManagerTransferRules.proposedChanges(candidate, in: world)) != nil,
+                  (try? ManagerTransferRules.requireBudget(candidate, in: world)) != nil else { return nil }
+            return candidate
+        }.first)
+        let expiring = try transfer(.offer(expiryTerms))
+        XCTAssertEqual(ManagerTransferRules.openOffers(in: world).map(\.id), [expiring.id])
+        for round in 16...30 {
+            try advance(.nextGameDate)
+            if round == 17 {
+                XCTAssertFalse(ManagerTransferRules.isOpen(world))
+                XCTAssertTrue(ManagerTransferRules.openOffers(in: world).isEmpty)
+                XCTAssertEqual(try ManagerTransferRules.balance(in: world, team: own).held, 0)
+                XCTAssertEqual(ManagerTransferRules.carryContracts(in: world).map(\.dealID), [confirming.id])
+            }
+            try play()
+            if round % 5 == 0 { print("MULTIYEAR_FIXTURES year=2027 round=\(round) completed=\(world.play?.matches.count ?? 0)") }
+        }
+        try advance(.oneDay)
+        let closed2027 = world
+        XCTAssertTrue(closed2027.canOpenNextSeason)
+        let closedBytes = try Data(contentsOf: worldURL)
+        let closeBalance = try ManagerTransferRules.balance(in: closed2027, team: own)
+        let opening2028 = ManagerSeasonOpeningCommand(id: UUID(), expectedRevision: world.revision, expectedGameDate: world.gameDate)
+        XCTAssertThrowsError(try failing.openNextSeason(opening2028, for: manager))
+        XCTAssertEqual(try Data(contentsOf: worldURL), closedBytes)
+        world = try store.openNextSeason(opening2028, for: manager)
+        let opened2028 = world
+        let secondBridge = try XCTUnwrap(world.seasonRollover)
+        XCTAssertEqual(world.gameDate, "2028-04-01")
+        XCTAssertEqual(secondBridge.preseasonPaidThrough, "2028-03-31")
+        XCTAssertEqual(try secondBridge.archiveBytes(), closedBytes)
+        XCTAssertEqual(try secondBridge.previousWorld(for: manager), closed2027)
+        XCTAssertEqual(try secondBridge.previousWorld(for: manager).seasonRollover?.archiveBytes(), oldBytes)
+        XCTAssertEqual(try cold.load(for: manager), opened2028)
+        XCTAssertEqual(try cold.openNextSeason(opening2028, for: manager), opened2028)
+        XCTAssertEqual(opened2028.ownedRoster(own), closed2027.ownedRoster(own))
+        XCTAssertEqual(opened2028.roster(own), closed2027.roster(own))
+        let item = try XCTUnwrap(secondBridge.budgets.first { $0.account.teamID == own })
+        XCTAssertFalse(item.account.salaries.contains { $0.playerID == terms.playerID })
+        XCTAssertEqual(item.preseasonPayroll, 91_000_000)
+        XCTAssertEqual(item.carriedCash, closeBalance.cash - closeBalance.remaining)
+        XCTAssertEqual(item.assistance, max(0, item.expectedPayroll + item.account.payrollLimit / 5 - item.carriedCash))
+        XCTAssertEqual(item.account.openingCash, item.carriedCash + item.assistance - 91_000_000)
+        let aprilStart = try ManagerTransferRules.balance(in: world, team: own)
+        XCTAssertEqual(aprilStart.cash, item.account.openingCash)
+        XCTAssertEqual(aprilStart.paid, 91_000_000)
+        XCTAssertEqual(aprilStart.committed, item.expectedPayroll)
+        XCTAssertEqual(aprilStart.feesOut, 0)
+        let pay = try ManagerTransferRules.playerPayroll(in: world, team: own, month: "2028-04-30")
+        XCTAssertEqual(pay[terms.playerID], 30_000_000)
+        XCTAssertTrue(try ManagerTransferRules.playerPayroll(in: world, team: own, month: "2028-03-31").isEmpty)
+        var annual = 91_000_000
+        for month in try ManagerClubFinanceRules.paymentDates(starting: world.gameDate) {
+            annual += try ManagerTransferRules.playerPayroll(in: world, team: own, month: month.description)[terms.playerID] ?? 0
+        }
+        XCTAssertEqual(annual, 366_000_000)
+        for round in 1...6 {
+            if round > 1 { try advance(.nextGameDate) }
+            try play()
+        }
+        try advance(.oneDay)
+        XCTAssertEqual(world.gameDate, "2028-05-02")
+        XCTAssertEqual(world.finances?.payroll.map(\.paidThrough), ["2028-04-30"])
+        let aprilPosted = try ManagerTransferRules.balance(in: world, team: own)
+        XCTAssertEqual(aprilPosted.paid - aprilStart.paid, pay.values.reduce(0, +))
+        XCTAssertEqual(aprilStart.cash - aprilPosted.cash, aprilPosted.paid - aprilStart.paid)
+        XCTAssertEqual(try cold.load(for: manager), world)
+        XCTAssertEqual(try cold.openNextSeason(opening2028, for: manager), world)
+
+        func attach(_ label: String, _ data: Data) {
+            let attachment = XCTAttachment(data: data, uniformTypeIdentifier: "public.json")
+            attachment.name = label; attachment.lifetime = .keepAlways; add(attachment)
+        }
+        attach("multiyear-ui-profile", try Data(contentsOf: file))
+        attach("multiyear-ui-market-world", approvedMarketBytes)
+        attach("multiyear-ui-closed-2027-world", closedBytes)
+        attach("multiyear-ui-connection", try Data(contentsOf: store.connectionURL(for: manager.id)))
     }
 }
