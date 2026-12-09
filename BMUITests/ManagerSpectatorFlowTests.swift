@@ -79,12 +79,13 @@ final class ManagerSpectatorFlowTests: XCTestCase {
             let area = scroll.frame.intersection(app.frame).insetBy(dx: 5, dy: 5), before = target.frame
             let batterDisplay = target.identifier == "managerBatterSpriteBounds" || target.identifier.hasPrefix("managerBatterChangeOption-")
                 || target.identifier == "managerFieldDragMarker"
-            let maximum: CGFloat = batterDisplay ? 90 : 220
+            let precise = batterDisplay || scroll.identifier == "managerTacticsScroll"
+            let maximum: CGFloat = precise ? 90 : 220
             let distance = max(-maximum, min(maximum, area.midY - before.midY))
             let start = app.coordinate(withNormalizedOffset: .zero)
-                .withOffset(CGVector(dx: batterDisplay ? scroll.frame.minX + 8 : area.midX, dy: area.midY))
+                .withOffset(CGVector(dx: precise ? scroll.frame.minX + 8 : area.midX, dy: area.midY))
             start.press(forDuration: 0, thenDragTo: start.withOffset(CGVector(dx: 0, dy: distance)),
-                        withVelocity: batterDisplay ? .slow : .fast, thenHoldForDuration: 0)
+                        withVelocity: precise ? .slow : .fast, thenHoldForDuration: 0)
             trace.append("\(index) target=\(before) area=\(area) dy=\(distance) after=\(target.frame)")
             unchanged = abs(target.frame.minY - before.minY) < 0.5 ? unchanged + 1 : 0
             if unchanged >= 3 { break }
@@ -1064,12 +1065,27 @@ final class ManagerSpectatorFlowTests: XCTestCase {
         tap(app.buttons["managerTacticsOpen"], app, content: false)
         let alert = element("managerTacticsAlert", app)
         XCTAssertTrue(alert.waitForExistence(timeout: 10))
-        XCTAssertGreaterThanOrEqual(alert.frame.minX, app.frame.minX)
-        XCTAssertLessThanOrEqual(alert.frame.maxX, app.frame.maxX)
-        XCTAssertGreaterThanOrEqual(alert.frame.minY, app.frame.minY)
-        XCTAssertLessThanOrEqual(alert.frame.maxY, app.frame.maxY)
         XCTAssertFalse(app.buttons["managerSpectatorPlayPause"].isHittable)
-        bounds(app.buttons["managerTacticsCancel"], app)
+        let field = element("managerQuickSignField", app), drawer = element("managerQuickSignDrawer", app)
+        let score = element("managerQuickSignScore", app)
+        XCTAssertTrue(field.exists); XCTAssertTrue(drawer.exists); XCTAssertTrue(score.exists)
+        let stadiumViewport = CGRect(x: app.frame.minX, y: score.frame.maxY, width: app.frame.width,
+                                     height: max(0, drawer.frame.minY - score.frame.maxY))
+        evidence("app=\(app.frame) alert=\(alert.frame) score=\(score.frame) field=\(field.frame) drawer=\(drawer.frame)",
+                 "manager-quick-sign-visible-frames")
+        shot(app, "manager-quick-sign-open")
+        // SwiftUI's composite modal accessibility rect can include cropped scenery and offscreen scroll children.
+        // Check the real score, field and fixed action surfaces, not the accessibility container's union.
+        XCTAssertTrue(app.frame.insetBy(dx: -1, dy: -1).contains(score.frame))
+        XCTAssertGreaterThan(field.frame.intersection(stadiumViewport).height, 85)
+        for id in ["managerTacticsCancel", "managerTacticsConfirm"] {
+            let button = app.buttons[id]
+            XCTAssertTrue(button.exists)
+            XCTAssertGreaterThanOrEqual(button.frame.width, 43.5)
+            XCTAssertGreaterThanOrEqual(button.frame.height, 43.5)
+            XCTAssertTrue(app.frame.insetBy(dx: -0.5, dy: -0.5).contains(button.frame))
+            if button.isEnabled { XCTAssertTrue(button.isHittable) }
+        }
         return read("managerTacticsState", app)
     }
 
@@ -1149,7 +1165,10 @@ final class ManagerSpectatorFlowTests: XCTestCase {
         tap(app.buttons["managerIndividualFielderPicker"], app, content: false)
         tap(app.buttons["managerIndividualFielder-SS"], app, content: false)
         let marker = element("managerFieldDragMarker", app)
-        reveal(marker, app)
+        XCTAssertFalse(marker.exists)
+        tap(app.buttons["managerQuickSignManual"], app)
+        XCTAssertTrue(marker.waitForExistence(timeout: 10))
+        XCTAssertTrue(marker.isHittable)
         XCTAssertEqual(marker.value as? String, "좌우 -10, 깊이 35")
         let origin = marker.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         origin.press(forDuration: 0.12, thenDragTo: origin.withOffset(CGVector(dx: 62, dy: 44)),
@@ -1186,14 +1205,16 @@ final class ManagerSpectatorFlowTests: XCTestCase {
         _ = openTactics(app)
         let picker = app.buttons["managerIndividualFielderPicker"]
         XCTAssertTrue(picker.isHittable)
+        XCTAssertEqual(picker.label, "지시 대상 변경")
         XCTAssertFalse(app.buttons["managerLiveDefense-deep"].exists)
         tap(picker, app, content: false)
         tap(app.buttons["managerIndividualFielder-SS"], app, content: false)
         let left = app.buttons["managerIndividualAlignment-left"]
         tap(left, app)
-        XCTAssertTrue(element("managerIndividualFielderOrder", app).exists)
-        XCTAssertTrue(app.staticTexts["유격수 · 좌측 시프트 적용 / 나머지 선수 · 기본 수비"].exists)
-        shot(app, "manager-next-pa-fielder-order")
+        XCTAssertTrue(left.isSelected)
+        XCTAssertTrue(element("managerIndividualFielderOrder", app).label.contains("좌측 시프트"))
+        XCTAssertEqual(official(app), initial)
+        shot(app, "manager-quick-sign-defense")
         tapLiveTacticsOption("managerLiveDefense-deep", app)
         shot(app, "manager-live-deep-field-alignment")
         tap(app.buttons["managerTacticsConfirm"], app, content: false)
@@ -1216,7 +1237,9 @@ final class ManagerSpectatorFlowTests: XCTestCase {
         XCTAssertFalse(bunt.isEnabled); XCTAssertTrue(bunt.label.contains("주자 필요"))
         XCTAssertFalse(fly.isEnabled); XCTAssertTrue(fly.label.contains("3루 주자 필요"))
         tapLiveTacticsOption("managerLiveAttack-aggressive", app)
-        shot(app, "manager-live-next-pa-strong-attack")
+        XCTAssertTrue(app.buttons["managerLiveAttack-aggressive"].isSelected)
+        XCTAssertEqual(official(app), offense)
+        shot(app, "manager-quick-sign-offense")
         tap(app.buttons["managerTacticsConfirm"], app, content: false)
         let queued = official(app)
         assertTacticsKeepPA(offense, queued)
@@ -1268,6 +1291,9 @@ final class ManagerSpectatorFlowTests: XCTestCase {
         _ = open(app); let before = official(app)
         bounds(app.buttons["managerTacticsOpen"], app)
         _ = openTactics(app)
+        tap(app.buttons["managerQuickSignManual"], app)
+        XCTAssertTrue(element("managerFieldDragMarker", app).waitForExistence(timeout: 10))
+        shot(app, "manager-quick-sign-largest-manual")
         tapLiveTacticsOption("managerTacticsBatting-power", app)
         tapLiveTacticsOption("managerTacticsPitching-lure", app)
         for id in ["managerTacticsConfirm", "managerTacticsCancel"] { bounds(app.buttons[id], app) }

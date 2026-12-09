@@ -35,6 +35,8 @@ import SwiftUI
     var pitch: ManagerSpectatorPlayback.PitchFrame? = nil
     var onPitchPreparationCompleted: (Int) -> Void = { _ in }
     var stillFrameTime: Double? = nil
+    var showsPitchReceipt = true
+    var previewFieldingPositions: [FieldPoint]? = nil
     @State private var preparedFieldArt: FieldRasterArt.Prepared?
     @State private var batterFrames: [UIImage] = []
     @State private var preparedKey = ""
@@ -69,6 +71,7 @@ import SwiftUI
         return game.queuedFielderOrder
     }
     private var fielderPositions: [FieldPoint] {
+        if let previewFieldingPositions { return previewFieldingPositions }
         if let event { return event.tactics?.fieldingPositions ?? defensiveAlignment.positions }
         return game.activeTactics?.fieldingPositions ?? defensiveAlignment.positions
     }
@@ -144,13 +147,13 @@ import SwiftUI
             }
             if preparingPitch {
                 preparedField.background(ManagerInfoPalette.panel).overlay { stadiumOverlay }
-                pitchReceipt.padding(8)
+                if showsPitchReceipt { pitchReceipt.padding(8) }
             } else if event?.presentation?.play == nil {
                 if let event, event.presentation != nil, event.outcome == .homeRun {
                     homeRunField(event)
                 } else {
                     preparedField.overlay { stadiumOverlay }
-                    pitchReceipt.padding(8)
+                    if showsPitchReceipt { pitchReceipt.padding(8) }
                 }
             }
         }

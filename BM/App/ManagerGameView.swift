@@ -25,6 +25,7 @@ import QuartzCore
     @State private var fielderDraft: ManagerFielderPositionOrder?
     @State private var selectedTacticsFielder: FieldPosition?
     @State private var teamTacticsExpanded = false
+    @State private var manualFielding = false
     @State private var tacticsOpen = false
     @State private var tacticsFailure: String?
     @AccessibilityFocusState private var tacticsTitleFocused: Bool
@@ -145,7 +146,7 @@ import QuartzCore
                 .disabled(pitchingOpen || tacticsOpen).accessibilityHidden(pitchingOpen || tacticsOpen)
                 .overlay {
                     if pitchingOpen { pitchingAlert(in: viewport.size) }
-                    if tacticsOpen { tacticsAlert(in: viewport.size) }
+                    if tacticsOpen, let game { tacticsAlert(game, in: viewport.size) }
                 }
         }
         .foregroundStyle(ink).tint(gold).preferredColorScheme(.dark)
@@ -552,8 +553,10 @@ import QuartzCore
             attackDraft = pendingTactics?.attack ?? game.queuedAttack ?? .player
             let order = pendingTactics?.fielderOrder ?? game.queuedFielderOrder
             fielderDraft = order?.clearsOrder == true ? nil : order
-            selectedTacticsFielder = order?.position
+            let positions = quickFielderPositions(game.defendingTeam)
+            selectedTacticsFielder = order?.position ?? (positions.contains(.shortstop) ? .shortstop : positions.first)
             teamTacticsExpanded = false
+            manualFielding = order?.location != nil
             tacticsOpen = true
         }.disabled(saving || pending != nil || pendingHalf != nil || pendingChange != nil || pendingBatter != nil || replaying
                    || game.complete || game.rules.tacticsVersion != 1)
@@ -565,94 +568,191 @@ import QuartzCore
             .accessibilityIdentifier("managerTacticsOpen")
     }
 
-    private func tacticsAlert(in size: CGSize) -> some View {
-        let width = max(1, min(560, size.width - 24)), height = max(1, size.height - 24)
-        return ZStack {
-            Color.black.opacity(0.65).ignoresSafeArea().contentShape(Rectangle())
+    private func tacticsAlert(_ game: ManagerMatchGame, in size: CGSize) -> some View {
+        let personal = game.tactics?.openingPlan != nil
+        let fielding = personal && game.defendingTeam.teamID == career.teamID
+        let batting = personal && game.battingTeam.teamID == career.teamID
+        let drawerHeight = max(1, floor(size.height * (typeSize.isAccessibilitySize ? 0.72 : 0.51)))
+        let actions = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: 6)) : AnyLayout(HStackLayout(spacing: 8))
+        let heading = typeSize >= .xxxLarge
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 3)) : AnyLayout(HStackLayout(spacing: 8))
+        return VStack(spacing: 0) {
+            quickSignScore(game)
+            quickSignField(game, showsPlacement: fielding)
             VStack(spacing: 0) {
-                Text("다음 한 타석").managementFont(typeSize.isAccessibilitySize ? .label : .sectionTitle).foregroundStyle(gold)
-                    .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(12).background(panel).accessibilityAddTraits(.isHeader)
-                    .accessibilityFocused($tacticsTitleFocused)
-                    .accessibilityIdentifier("managerTacticsState").accessibilityValue(qaValue(tacticsMetadata()))
+                VStack(spacing: 6) {
+                    Capsule().fill(gold.opacity(0.75)).frame(width: 34, height: 3).accessibilityHidden(true)
+                    heading {
+                        Text("퀵 사인").managementFont(typeSize.isAccessibilitySize ? .label : .sectionTitle)
+                            .accessibilityAddTraits(.isHeader).accessibilityFocused($tacticsTitleFocused)
+                            .accessibilityIdentifier("managerTacticsState").accessibilityValue(qaValue(tacticsMetadata()))
+                        if typeSize < .xxxLarge { Spacer(minLength: 0) }
+                        Text(personal ? "다음 한 타석" : "이번 경기").managementFont(.helper).foregroundStyle(gold)
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .overlay { ManagementStepFrame().strokeBorder(gold.opacity(0.7)).allowsHitTesting(false) }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }.padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 6)
+                Divider().overlay(ManagerInfoPalette.rule)
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 10) {
                         if let tacticsFailure {
-                            Text(tacticsFailure).managementFont(.helper).fixedSize(horizontal: false, vertical: true)
+                            Text(tacticsFailure).managementFont(.helper)
                                 .foregroundStyle(Color(hex: 0xf0a099)).accessibilityIdentifier("managerTacticsFailure")
                         }
-                        if let game {
-                            if game.tactics?.openingPlan != nil {
-                                if game.battingTeam.teamID == career.teamID { individualBatting(game) }
-                                else if game.defendingTeam.teamID == career.teamID { individualFielding(game) }
+                        if batting { quickBatting(game) }
+                        if fielding { quickFielding(game) }
+                        teamTactics(game)
+                        gameDetails("현재 장면·전술 효과", identifier: "managerTacticsEffectsToggle") {
+                            if let actual = selectedEvent?.tactics {
+                                let pieces = [actual.batting.label, actual.pitching.label]
+                                    + [actual.attack?.label, actual.defense?.label].compactMap { $0 }
+                                    + [actual.fielderOrder.map { $0.position.label + " " + $0.label }].compactMap { $0 }
+                                Text("저장된 장면 · " + pieces.joined(separator: " / "))
                             }
-                            teamTactics(game)
-                            gameDetails("현재 장면·전술 효과", identifier: "managerTacticsEffectsToggle") {
-                                if let actual = selectedEvent?.tactics {
-                                    let pieces = [actual.batting.label, actual.pitching.label]
-                                        + [actual.attack?.label, actual.defense?.label].compactMap { $0 }
-                                        + [actual.fielderOrder.map { $0.position.label + " " + $0.label }].compactMap { $0 }
-                                    Text("저장된 장면 · " + pieces.joined(separator: " / "))
-                                }
-                                Text("전술을 바꿔도 저장된 투구와 재생 중인 장면은 그대로 유지합니다.")
-                                Text("정교형·장타형은 컨택과 파워를 최대 10점 교환합니다. 승부·유인은 존 진입률을 ±2.5%p 조절합니다.")
-                            }.managementFont(.helper).fixedSize(horizontal: false, vertical: true)
-                        }
-                    }.padding(12).frame(width: width, alignment: .leading)
-                }.frame(width: width).accessibilityIdentifier("managerTacticsScroll")
-                VStack(spacing: 8) {
-                    Button(pendingTactics == nil ? "전술 적용" : "저장 재시도", action: confirmTactics)
-                        .buttonStyle(ManagementButtonStyle(compact: typeSize.isAccessibilitySize))
-                        .fixedSize(horizontal: false, vertical: true).disabled(!canConfirmTactics)
-                        .accessibilityIdentifier("managerTacticsConfirm")
-                    Button(pendingTactics == nil ? "취소" : "인플레이로 돌아가기") { if !saving { tacticsOpen = false } }
-                        .buttonStyle(ManagementButtonStyle(variant: .secondary, compact: typeSize.isAccessibilitySize))
-                        .fixedSize(horizontal: false, vertical: true).disabled(saving)
-                        .accessibilityIdentifier("managerTacticsCancel")
-                }.padding(12).frame(width: width).fixedSize(horizontal: false, vertical: true).layoutPriority(1).background(panel)
-            }.frame(width: width, height: height)
-                .background(ManagerInfoPalette.canvas, in: ManagementStepFrame()).clipShape(ManagementStepFrame())
-                .overlay { ManagementStepFrame().strokeBorder(gold, lineWidth: 2).allowsHitTesting(false) }
-                .foregroundStyle(ink).tint(gold).accessibilityElement(children: .contain).accessibilityAddTraits(.isModal)
-                .accessibilityIdentifier("managerTacticsAlert")
-                .accessibilityAction(.escape) { if !saving { tacticsOpen = false } }
-                .task { await Task.yield(); tacticsTitleFocused = true }
+                            Text("지시를 저장해도 이미 기록된 투구와 장면은 바뀌지 않습니다.")
+                            Text("정교형·장타형은 컨택과 파워를 최대 10점 교환합니다. 승부·유인은 존 진입률을 ±2.5%p 조절합니다.")
+                        }.managementFont(.helper)
+                    }.fixedSize(horizontal: false, vertical: true)
+                        .padding(10).frame(maxWidth: 540, alignment: .leading)
+                        .frame(maxWidth: .infinity)
+                }.accessibilityIdentifier("managerTacticsScroll")
+                Divider().overlay(ManagerInfoPalette.rule)
+                actions {
+                    Button(pendingTactics == nil ? "취소" : "경기로 복귀") { if !saving { tacticsOpen = false } }
+                        .buttonStyle(ManagementButtonStyle(variant: .secondary, compact: true))
+                        .disabled(saving).accessibilityIdentifier("managerTacticsCancel")
+                    Button(pendingTactics == nil ? "지시 저장" : "저장 재시도", action: confirmTactics)
+                        .buttonStyle(ManagementButtonStyle(compact: true))
+                        .disabled(!canConfirmTactics).accessibilityIdentifier("managerTacticsConfirm")
+                }.padding(8).frame(maxWidth: 540).frame(maxWidth: .infinity)
+            }.frame(height: drawerHeight)
+                .background(panel, in: ManagementStepFrame())
+                .overlay { ManagementStepFrame().strokeBorder(gold).allowsHitTesting(false) }
+                .accessibilityElement(children: .contain).accessibilityIdentifier("managerQuickSignDrawer")
         }.frame(width: size.width, height: size.height)
+            .background(ManagerInfoPalette.canvas)
+            .foregroundStyle(ink).tint(gold)
+            .accessibilityElement(children: .contain).accessibilityAddTraits(.isModal)
+            .accessibilityIdentifier("managerTacticsAlert")
+            .accessibilityAction(.escape) { if !saving { tacticsOpen = false } }
+            .task { await Task.yield(); tacticsTitleFocused = true }
+    }
+
+    private func quickSignScore(_ game: ManagerMatchGame) -> some View {
+        let half = "\(game.half / 2 + 1)회" + (game.half.isMultiple(of: 2) ? "초" : "말")
+        let names = typeSize.isAccessibilitySize
+            ? "\(game.awayScore) : \(game.homeScore)"
+            : "\(clubName(game.away.teamID)) \(game.awayScore) : \(game.homeScore) \(clubName(game.home.teamID))"
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                Text(half).foregroundStyle(gold)
+                Text("\(game.outs)아웃").foregroundStyle(ink)
+                Spacer(minLength: 0)
+                Text(names).foregroundStyle(ink)
+            }.fixedSize(horizontal: false, vertical: true)
+            Text("\(half) · \(game.outs)아웃 · \(game.awayScore) : \(game.homeScore)").foregroundStyle(ink)
+        }.managementFont(.helper).padding(.horizontal, 10).padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading).background(panel)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(half), \(game.outs)아웃, \(clubName(game.away.teamID)) \(game.awayScore)점, \(clubName(game.home.teamID)) \(game.homeScore)점")
+            .accessibilityIdentifier("managerQuickSignScore")
+    }
+
+    private func quickSignField(_ game: ManagerMatchGame, showsPlacement: Bool) -> some View {
+        GeometryReader { area in
+            let layout = InplayStadiumArt.layout(for: StadiumIdentity(homeTeamID: game.home.teamID), requested: .portrait)
+            let width = max(1, min(area.size.width, area.size.height * layout.aspectRatio / 0.70))
+            let height = width / layout.aspectRatio
+            let position = showsPlacement ? selectedTacticsFielder : nil
+            let projection = CGRect(x: (area.size.width - width) / 2, y: area.size.height - height,
+                                    width: width, height: height)
+            Color.clear
+                .background(alignment: .bottom) {
+                    ManagerInplaySceneView(game: game, event: nil, elapsed: 0, width: width, managedTeamID: career.teamID,
+                        showsPitchReceipt: false, previewFieldingPositions: showsPlacement ? previewFieldingPositions : nil)
+                        .frame(width: width, height: height)
+                        .accessibilityHidden(true).allowsHitTesting(false)
+                }
+                .overlay {
+                    if let position, let base = tacticsDraft.fieldingPoint(position),
+                       let current = quickPlacementPoint(position),
+                       let territory = ManagerFielderTerritory.forPosition(position) {
+                        ManagerQuickSignPlacement(position: position, base: base, current: current, territory: territory,
+                            projection: projection, editable: manualFielding && canEditQuickSign,
+                            move: { updateQuickPlacement($0, position: position, in: game) })
+                            .id(position)
+                    }
+                }
+                .clipped()
+        }.background(ManagerInfoPalette.canvas)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("다음 타석의 경기장 미리보기")
+            .accessibilityIdentifier("managerQuickSignField")
+    }
+
+    private var canEditQuickSign: Bool { pendingTactics == nil && !saving }
+
+    private var previewFieldingPositions: [FieldPoint] {
+        ManagerTacticsPlan.resolveFielding(alignment: tacticsDraft.alignment, placements: tacticsDraft.fieldingPlacements, individual: nil)
+    }
+
+    private func quickPlacementPoint(_ position: FieldPosition) -> FieldPoint? {
+        guard let index = DetailedFieldRules.names.firstIndex(of: position.rawValue) else { return nil }
+        return ManagerTacticsPlan.resolveFielding(alignment: tacticsDraft.alignment, placements: tacticsDraft.fieldingPlacements,
+                                                individual: fielderDraft)[index]
+    }
+
+    private func updateQuickPlacement(_ target: FieldPoint, position: FieldPosition, in game: ManagerMatchGame) {
+        guard canEditQuickSign, selectedTacticsFielder == position,
+              let playerID = game.defendingTeam.lineup.defense[position.rawValue],
+              let base = tacticsDraft.fieldingPoint(position),
+              let point = ManagerFielderTerritory.forPosition(position)?.clamped(target, from: base) else { return }
+        if point != base {
+            fielderDraft = ManagerFielderPositionOrder(playerID: playerID, position: position, alignment: .standard, location: point)
+        } else if fielderDraft?.position == position {
+            fielderDraft = nil
+        }
     }
 
     private func savedPersonalOrder(_ game: ManagerMatchGame) -> String? {
         if let attack = game.queuedAttack { return "저장된 지시 · " + attack.label }
-        if let order = game.queuedFielderOrder {
-            return "저장된 지시 · " + order.position.label + " " + order.label
-        }
+        if let order = game.queuedFielderOrder { return "저장된 지시 · " + order.position.label + " " + order.label }
         return nil
     }
 
-    private func individualBatting(_ game: ManagerMatchGame) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("공격 · 다음 타자 지시").managementFont(.label).foregroundStyle(gold)
-                .accessibilityAddTraits(.isHeader)
-            if let id = game.nextBatterID, let batter = game.battingTeam.player(id) {
-                Text("\(game.nextOrder + 1)번 · #\(batter.number) \(batter.name)")
-                    .managementFont(.label).accessibilityIdentifier("managerIndividualBatter")
+    private func quickBatting(_ game: ManagerMatchGame) -> some View {
+        let batter = game.nextBatterID.flatMap(game.battingTeam.player)
+        let runners = game.bases.enumerated().compactMap { index, runner in runner == nil ? nil : "\(index + 1)루" }
+        let context = runners.isEmpty ? "주자 없음" : runners.joined(separator: "·") + " 주자"
+        let quickOrders: [ManagerAttackOrder] = [.aggressive, .sacrificeFly, .bunt]
+        let layout = typeSize >= .xxxLarge ? AnyLayout(VStackLayout(spacing: 6)) : AnyLayout(HStackLayout(spacing: 6))
+        return VStack(alignment: .leading, spacing: 6) {
+            quickSubject(batter, detail: "\(game.nextOrder + 1)번 타순 · " + context, id: "managerIndividualBatter")
+            if let saved = savedPersonalOrder(game) { quickSavedOrder(saved) }
+            layout {
+                ForEach(quickOrders, id: \.rawValue) { order in
+                    let title = order == .sacrificeFly ? "희생플라이" : order == .bunt ? "번트" : order.label
+                    let reason = game.mayQueue(order) ? nil : attackUnavailableReason(order, game: game)
+                    quickOption(title, selected: attackDraft == order, detail: reason, enabled: game.mayQueue(order)) {
+                        attackDraft = order
+                    }.accessibilityIdentifier("managerLiveAttack-" + order.rawValue)
+                }
             }
-            if let saved = savedPersonalOrder(game) {
-                Text(saved).managementFont(.helper).foregroundStyle(gold).accessibilityIdentifier("managerPersonalOrderSaved")
+            if attackDraft != .player {
+                Text(attackDraft.guidance).managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
+                    .accessibilityIdentifier("managerLiveAttackSelection")
             }
-            if tacticsDraft.recommendation != .player {
-                Text("경기 준비 추천 · " + tacticsDraft.recommendation.label).managementFont(.helper)
-                    .foregroundStyle(ManagerInfoPalette.muted)
+            gameDetails("전체 작전 보기", identifier: "managerQuickSignAllAttack") {
+                if tacticsDraft.recommendation != .player {
+                    Text("경기 준비 추천 · " + tacticsDraft.recommendation.label).managementFont(.helper)
+                }
+                quickOption(ManagerAttackOrder.player.label, selected: attackDraft == .player,
+                            detail: ManagerAttackOrder.player.guidance) { attackDraft = .player }
+                    .accessibilityIdentifier("managerLiveAttack-player")
+                Text("대타가 들어오면 개인 지시는 풀립니다.").managementFont(.helper)
             }
-            ForEach(ManagerAttackOrder.allCases, id: \.rawValue) { order in
-                let legal = game.mayQueue(order)
-                tacticOption(order.label, selected: attackDraft == order,
-                             detail: legal ? nil : attackUnavailableReason(order, game: game), enabled: legal) {
-                    attackDraft = order
-                }.accessibilityIdentifier("managerLiveAttack-" + order.rawValue)
-            }
-            Text("이 타자에게만 적용합니다. 대타가 들어오면 지시는 풀립니다.")
-                .managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
-        }.fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     private func attackUnavailableReason(_ order: ManagerAttackOrder, game: ManagerMatchGame) -> String? {
@@ -661,71 +761,139 @@ import QuartzCore
         return order == .sacrificeFly ? "3루 주자 필요" : "주자 필요"
     }
 
-    private func individualFielding(_ game: ManagerMatchGame) -> some View {
-        let defense = game.defendingTeam
-        let positions = FieldPosition.allCases.filter {
-            defense.lineup.defense[$0.rawValue] != nil && ManagerFielderTerritory.forPosition($0) != nil
+    private func quickFielderPositions(_ team: ManagerMatchTeam) -> [FieldPosition] {
+        FieldPosition.allCases.filter {
+            team.lineup.defense[$0.rawValue] != nil && ManagerFielderTerritory.forPosition($0) != nil
         }
-        return VStack(alignment: .leading, spacing: 8) {
-            Text("수비 · 수비수 개인 지시").managementFont(.label).foregroundStyle(gold)
-                .accessibilityAddTraits(.isHeader)
-            if let saved = savedPersonalOrder(game) {
-                Text(saved).managementFont(.helper).foregroundStyle(gold).accessibilityIdentifier("managerPersonalOrderSaved")
+    }
+
+    private func quickFielding(_ game: ManagerMatchGame) -> some View {
+        let team = game.defendingTeam
+        let positions = quickFielderPositions(team)
+        let selected = selectedTacticsFielder.flatMap { positions.contains($0) ? $0 : nil }
+        let player = selected.flatMap { team.lineup.defense[$0.rawValue] }.flatMap(team.player)
+        let layout = typeSize >= .xxxLarge
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 8))
+        return VStack(alignment: .leading, spacing: 7) {
+            layout {
+                quickSubject(player, detail: selected.map { "\($0.label) · \($0.rawValue)" } ?? "수비수 선택",
+                             id: "managerLiveFielderSubject")
+                if typeSize < .xxxLarge { Spacer(minLength: 0) }
+                if !positions.isEmpty {
+                    Menu {
+                        ForEach(positions) { position in
+                            let label = fielderName(position, in: team)
+                            Button(label) { selectedTacticsFielder = position }
+                                .accessibilityIdentifier("managerIndividualFielder-" + position.rawValue)
+                        }
+                    } label: {
+                        Label("대상 변경", systemImage: "chevron.right").labelStyle(.titleAndIcon)
+                            .managementFont(.helper).foregroundStyle(ink).frame(minHeight: 44)
+                    }.disabled(!canEditQuickSign)
+                        .accessibilityLabel("지시 대상 변경")
+                        .accessibilityValue(selected.map { fielderName($0, in: team) } ?? "선택 안 됨")
+                        .accessibilityIdentifier("managerIndividualFielderPicker")
+                }
             }
-            if let order = fielderDraft, let player = defense.player(order.playerID) {
-                Text("선택한 지시 · \(order.position.label) \(player.name) / \(order.label)")
-                    .managementFont(.helper).accessibilityIdentifier("managerIndividualFielderOrder")
-            }
-            if !positions.isEmpty {
-                Menu {
-                    ForEach(positions) { position in
-                        Button(fielderName(position, in: defense)) { selectedTacticsFielder = position }
-                            .accessibilityIdentifier("managerIndividualFielder-" + position.rawValue)
+            if let saved = savedPersonalOrder(game) { quickSavedOrder(saved) }
+            if let selected, let player, let point = quickPlacementPoint(selected) {
+                let choices = ManagerFielderPositionOrder.choices(for: selected)
+                let paired = choices.contains(.left) && choices.contains(.right)
+                let other = paired ? choices.filter { $0 != .left && $0 != .right } : choices
+                if paired {
+                    Text("빠른 배치").managementFont(.helper).foregroundStyle(gold).accessibilityAddTraits(.isHeader)
+                    let pair = typeSize >= .xxxLarge ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout(spacing: 0))
+                    pair {
+                        fieldOption(.left, position: selected, playerID: player.id, icon: "arrow.left")
+                        fieldOption(.right, position: selected, playerID: player.id, icon: "arrow.right")
                     }
-                } label: {
+                }
+                Button { manualFielding.toggle() } label: {
                     HStack(spacing: 8) {
-                        Text(selectedTacticsFielder.map { fielderName($0, in: defense) } ?? "수비수 선택")
-                            .managementFont(.label).fixedSize(horizontal: false, vertical: true)
+                        Image(systemName: "scope").foregroundStyle(gold).accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("직접 위치 조정").managementFont(.label)
+                            Text(manualFielding ? "구장 마커를 끌어 위치를 정하세요" : "허용 구역 안에서 이동")
+                                .managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
+                        }.fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 0)
-                        Image(systemName: "chevron.down").accessibilityHidden(true)
-                    }.padding(10).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                        .background(panel).overlay(Rectangle().strokeBorder(ManagerInfoPalette.rule))
-                }.disabled(pendingTactics != nil || saving).accessibilityIdentifier("managerIndividualFielderPicker")
-            }
-            if let position = selectedTacticsFielder, let playerID = defense.lineup.defense[position.rawValue] {
-                ManagerTacticsChoices(values: ManagerFielderPositionOrder.choices(for: position),
-                    selection: fielderDraft?.position == position && fielderDraft?.location == nil ? fielderDraft?.alignment : nil,
-                    label: { $0.label }, enabled: { _ in pendingTactics == nil && !saving },
-                    identifier: { "managerIndividualAlignment-" + $0.rawValue }) {
-                    fielderDraft = ManagerFielderPositionOrder(playerID: playerID, position: position, alignment: $0)
-                }
-                let effective = ManagerTacticsPlan.resolveFielding(alignment: tacticsDraft.alignment,
-                    placements: tacticsDraft.fieldingPlacements, individual: fielderDraft)
-                if let index = DetailedFieldRules.names.firstIndex(of: position.rawValue) {
-                    let editable = pendingTactics == nil && !saving
-                    let move: (FieldPoint) -> Void = { target in
-                        guard editable, let base = tacticsDraft.fieldingPoint(position),
-                              let point = ManagerFielderTerritory.forPosition(position)?.clamped(target, from: base) else { return }
-                        fielderDraft = point == base ? nil : ManagerFielderPositionOrder(playerID: playerID,
-                            position: position, alignment: .standard, location: point)
+                        Image(systemName: manualFielding ? "checkmark" : "chevron.right")
+                            .foregroundStyle(gold).accessibilityHidden(true)
+                    }.padding(8).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+                }.buttonStyle(.plain).background(ManagerInfoPalette.canvas)
+                    .overlay { ManagementStepFrame().strokeBorder(manualFielding ? gold : ManagerInfoPalette.rule).allowsHitTesting(false) }
+                    .disabled(!canEditQuickSign)
+                    .accessibilityAddTraits(manualFielding ? .isSelected : [])
+                    .accessibilityIdentifier("managerQuickSignManual")
+
+                if manualFielding {
+                    ManagerFieldPositionNudges(position: selected, point: point, enabled: canEditQuickSign) {
+                        updateQuickPlacement($0, position: selected, in: game)
                     }
-                    ManagerAlignmentDiagram(alignment: tacticsDraft.alignment, individual: fielderDraft,
-                        placements: tacticsDraft.fieldingPlacements, selection: position, onMove: editable ? move : nil)
-                    ManagerFieldPositionNudges(position: position, point: effective[index], enabled: editable, onMove: move)
+                }
+                if !other.isEmpty {
+                    gameDetails("다른 배치 보기", identifier: "managerQuickSignOtherPositions") {
+                        ForEach(other, id: \.rawValue) { value in fieldOption(value, position: selected, playerID: player.id) }
+                    }
                 }
             }
-            if fielderDraft != nil {
-                Button("개인 지시 해제", action: { fielderDraft = nil })
+            if let order = fielderDraft {
+                Text("선택 · \(order.position.label) \(team.player(order.playerID)?.name ?? "") / \(order.label)")
+                    .managementFont(.helper).foregroundStyle(gold).accessibilityIdentifier("managerIndividualFielderOrder")
+                Button("개인 지시 해제") { fielderDraft = nil }
                     .buttonStyle(ManagementButtonStyle(variant: .secondary, compact: true))
-                    .disabled(pendingTactics != nil || saving).accessibilityIdentifier("managerIndividualFielderClear")
+                    .disabled(!canEditQuickSign).accessibilityIdentifier("managerIndividualFielderClear")
             }
-            Text("선택한 한 명만 다음 타석의 시작 위치가 바뀝니다.")
-                .managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
-        }.fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func fieldOption(_ value: ManagerDefensiveAlignment, position: FieldPosition, playerID: UUID, icon: String? = nil) -> some View {
+        let selected = fielderDraft?.position == position && fielderDraft?.location == nil && fielderDraft?.alignment == value
+        return quickOption(value.label, selected: selected, icon: icon) {
+            manualFielding = false
+            fielderDraft = ManagerFielderPositionOrder(playerID: playerID, position: position, alignment: value)
+        }.accessibilityIdentifier("managerIndividualAlignment-" + value.rawValue)
+    }
+
+    private func quickSubject(_ player: ManagerWorldPlayer?, detail: String, id: String) -> some View {
+        HStack(spacing: 8) {
+            if let player { ManagerRosterPortrait(player: player, size: typeSize.isAccessibilitySize ? 36 : 42) }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(player.map { "#\($0.number) \($0.name)" } ?? "지시 대상").managementFont(.label)
+                Text(detail).managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
+            }.fixedSize(horizontal: false, vertical: true)
+        }.accessibilityElement(children: .combine).accessibilityIdentifier(id)
+    }
+
+    private func quickSavedOrder(_ saved: String) -> some View {
+        Text(saved).managementFont(.helper).foregroundStyle(gold)
+            .accessibilityIdentifier("managerPersonalOrderSaved")
+    }
+
+    private func quickOption(_ title: String, selected: Bool, icon: String? = nil, detail: String? = nil,
+                             enabled: Bool = true, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 3) {
+                HStack(spacing: 3) {
+                    if let icon { Image(systemName: icon).accessibilityHidden(true) }
+                    Text(title)
+                }.managementFont(.helper)
+                if let detail {
+                    Text(detail).managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
+                }
+            }.multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 3).padding(.vertical, 5).frame(maxWidth: .infinity, minHeight: 44)
+                .foregroundStyle(selected ? gold : ink)
+                .background(selected ? gold.opacity(0.14) : ManagerInfoPalette.canvas)
+                .overlay { ManagementStepFrame().strokeBorder(selected ? gold : ManagerInfoPalette.rule).allowsHitTesting(false) }
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).disabled(!enabled || !canEditQuickSign)
+            .accessibilityLabel([title, detail].compactMap { $0 }.joined(separator: ", "))
+            .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func fielderName(_ position: FieldPosition, in defense: ManagerMatchTeam) -> String {
-        let player = defense.lineup.defense[position.rawValue].flatMap { defense.player($0) }
+        let player = defense.lineup.defense[position.rawValue].flatMap(defense.player)
         return position.label + (player.map { " · " + $0.name } ?? "")
     }
 
@@ -735,7 +903,7 @@ import QuartzCore
             Button { teamTacticsExpanded.toggle() } label: {
                 HStack(spacing: 8) {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("팀 전술").managementFont(.label).foregroundStyle(gold)
+                        Text("팀 전술 · 이번 경기").managementFont(.label).foregroundStyle(gold)
                         Text("타격 \(plan.batting.label) · 투구 \(plan.pitching.label) · \(plan.alignment.label)")
                             .managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
                     }.fixedSize(horizontal: false, vertical: true)
@@ -1870,6 +2038,95 @@ import QuartzCore
         if Bundle.main.bundleIdentifier == "dev.bm.career.performanceqa", ProcessInfo.processInfo.arguments.contains("-app-entry-verification") { return value() }
         #endif
         return ""
+    }
+}
+
+/// Invert the display projection only inside the selected position's legal territory.
+enum ManagerQuickSignProjection {
+    static func closestPoint(to screen: CGPoint, size: CGSize, territory: ManagerFielderTerritory,
+                             base: FieldPoint) -> FieldPoint? {
+        guard size.width > 0, size.height > 0,
+              let start = territory.clamped(base, from: base) else { return nil }
+        let depths = territory.lateralOnly ? Int(start.y)...Int(start.y)
+            : Int(territory.depth.lowerBound)...Int(territory.depth.upperBound)
+        var best: FieldPoint?
+        var bestError = CGFloat.infinity
+        for value in depths {
+            let y = Double(value)
+            let center = InplayFieldProjection.point(FieldPoint(x: 0, y: y), size: size)
+            let step = InplayFieldProjection.point(FieldPoint(x: 1, y: y), size: size).x - center.x
+            guard step > 0, let candidate = territory.clamped(
+                FieldPoint(x: (screen.x - center.x) / step, y: y), from: base) else { continue }
+            let point = InplayFieldProjection.point(candidate, size: size)
+            let dx = point.x - screen.x, dy = point.y - screen.y
+            let error = dx * dx + dy * dy
+            if error < bestError { bestError = error; best = candidate }
+        }
+        return best
+    }
+}
+
+private struct ManagerQuickSignPlacement: View {
+    let position: FieldPosition
+    let base: FieldPoint
+    let current: FieldPoint
+    let territory: ManagerFielderTerritory
+    let projection: CGRect
+    let editable: Bool
+    let move: (FieldPoint) -> Void
+    @State private var dragStart: CGPoint?
+
+    var body: some View {
+        let origin = displayedPoint(base)
+        let marker = displayedPoint(current)
+        ZStack(alignment: .topLeading) {
+            Canvas { context, _ in
+                let gold = ManagerInfoPalette.gold
+                if editable {
+                    var zone = Path()
+                    zone.addLines(territory.outline(from: current).map(displayedPoint))
+                    zone.closeSubpath()
+                    context.fill(zone, with: .color(gold.opacity(0.2)))
+                    context.stroke(zone, with: .color(gold), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                }
+                if origin != marker {
+                    let source = Path(ellipseIn: CGRect(x: origin.x - 10, y: origin.y - 7, width: 20, height: 14))
+                    context.stroke(source, with: .color(ManagerInfoPalette.ink), style: StrokeStyle(lineWidth: 2, dash: [3, 2]))
+                    var route = Path()
+                    route.move(to: origin)
+                    route.addLine(to: marker)
+                    context.stroke(route, with: .color(gold), style: StrokeStyle(lineWidth: 2, dash: [3, 2]))
+                }
+                if editable || origin != marker {
+                    let destination = Path(ellipseIn: CGRect(x: marker.x - 12, y: marker.y - 8, width: 24, height: 16))
+                    context.fill(destination, with: .color(gold.opacity(0.55)))
+                    context.stroke(destination, with: .color(gold), lineWidth: 2)
+                }
+            }.allowsHitTesting(false).accessibilityHidden(true)
+            if editable {
+                Color.clear.frame(width: 44, height: 44).contentShape(Circle())
+                    .gesture(DragGesture(minimumDistance: 3, coordinateSpace: .named("managerQuickSignFieldEditor"))
+                        .onChanged { drag in
+                            let start = dragStart ?? marker
+                            if dragStart == nil { dragStart = start }
+                            let target = CGPoint(x: start.x - projection.minX + drag.translation.width,
+                                                 y: start.y - projection.minY + drag.translation.height)
+                            if let point = ManagerQuickSignProjection.closestPoint(to: target, size: projection.size, territory: territory, base: base) {
+                                move(point)
+                            }
+                        }.onEnded { _ in dragStart = nil })
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(position.label + " 위치 마커")
+                    .accessibilityValue("좌우 \(Int(current.x)), 깊이 \(Int(current.y))")
+                    .accessibilityIdentifier("managerFieldDragMarker")
+                    .position(marker)
+            }
+        }.coordinateSpace(name: "managerQuickSignFieldEditor")
+    }
+
+    private func displayedPoint(_ point: FieldPoint) -> CGPoint {
+        let location = InplayFieldProjection.point(point, size: projection.size)
+        return CGPoint(x: location.x + projection.minX, y: location.y + projection.minY)
     }
 }
 

@@ -258,7 +258,7 @@ struct ManagerRosterMarketEstimate: Equatable {
     var label: String { "\(lower.formatted())~\(upper.formatted())만 원" }
 }
 
-private struct ManagerRosterPortrait: View {
+struct ManagerRosterPortrait: View {
     let player: ManagerWorldPlayer
     let size: CGFloat
 

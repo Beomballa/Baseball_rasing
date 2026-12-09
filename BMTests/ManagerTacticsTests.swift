@@ -14,6 +14,22 @@ import XCTest
         proof.name = "isolated-host-arguments"; proof.lifetime = .keepAlways; add(proof)
     }
 
+    func testQuickSignProjectionRoundTripsAndClampsWithinTheSelectedPosition() throws {
+        let size = CGSize(width: 364, height: 546)
+        let ss = try XCTUnwrap(ManagerFielderTerritory.forPosition(.shortstop))
+        let base = FieldPoint(x: -10, y: 35)
+        let moved = FieldPoint(x: -16, y: 35)
+        XCTAssertEqual(ManagerQuickSignProjection.closestPoint(to: InplayFieldProjection.point(moved, size: size),
+            size: size, territory: ss, base: base), moved)
+        XCTAssertEqual(ManagerQuickSignProjection.closestPoint(to: CGPoint(x: size.width, y: size.height),
+            size: size, territory: ss, base: base), FieldPoint(x: -2, y: 35))
+
+        let cf = try XCTUnwrap(ManagerFielderTerritory.forPosition(.center))
+        let outfield = FieldPoint(x: 12, y: 83)
+        XCTAssertEqual(ManagerQuickSignProjection.closestPoint(to: InplayFieldProjection.point(outfield, size: size),
+            size: size, territory: cf, base: FieldPoint(x: 0, y: 69)), outfield)
+    }
+
     private func game(tactics: Bool = true, managed: Bool = true, opening: ManagerTacticsPlan? = nil,
                       manageHome: Bool = false, seed: UInt64? = nil) throws -> ManagerMatchGame {
         let career = ManagerCareer(id: UUID(uuidString: "A3570000-0000-4000-8000-000000000004")!, name: "한지훈",
