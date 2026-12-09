@@ -240,7 +240,7 @@ import SwiftUI
             return nil
         } catch ManagerTransferError.insufficient {
             if let balance = try? ManagerTransferRules.balance(in: world, team: terms.buyerID),
-               let wages = try? ManagerTransferRules.weeklyCommitment(terms.weekly, from: world.gameDate),
+               let wages = try? ManagerTransferRules.weeklyCommitment(terms.weekly, from: world.gameDate, seasonYear: world.seasonYear),
                wages > balance.payrollLimit - balance.committed - balance.heldPayroll {
                 return "\(world.seasonYear)년 급여 한도가 부족합니다."
             }
@@ -471,7 +471,7 @@ import SwiftUI
                             .buttonStyle(ManagementButtonStyle(variant: .secondary, compact: true))
                             .accessibilityIdentifier("managerTransferEditTerms")
                     } else if case .sale = editor.mode {
-                        Button("제안 거절") { error = perform(.reject(ManagerTransferRules.incomingID(editor.terms))) }
+                        Button("제안 거절") { error = perform(.reject(ManagerTransferRules.incomingID(editor.terms, seasonYear: world.seasonYear))) }
                             .buttonStyle(ManagementButtonStyle(variant: .secondary, compact: true))
                             .accessibilityIdentifier("managerTransferReject")
                     }
@@ -577,7 +577,7 @@ import SwiftUI
     private func receipt(_ terms: ManagerTransferTerms) -> some View {
         let offerID: UUID? = { if case let .finalize(id) = editor.mode { return id }; return nil }()
         let balance = try? ManagerTransferRules.balance(in: world, team: world.controlledClubID, ignoring: offerID)
-        let newWages = (try? ManagerTransferRules.weeklyCommitment(terms.weekly, from: world.gameDate)) ?? 0
+        let newWages = (try? ManagerTransferRules.weeklyCommitment(terms.weekly, from: world.gameDate, seasonYear: world.seasonYear)) ?? 0
         let freed = outgoing ? (try? ManagerTransferRules.releasedSalary(for: terms, in: world)) ?? 0 : 0
         let delta = outgoing ? terms.fee + freed : -terms.fee - newWages
         let layout = typeSize.isAccessibilitySize
@@ -629,7 +629,7 @@ import SwiftUI
 
     private func annualBreakdown(_ terms: ManagerTransferTerms, balance: ManagerTransferBalance?) -> some View {
         let years = (try? ManagerTransferRules.annualQuote(terms.weekly, from: world.gameDate,
-                                                          length: length, currentBudget: balance)) ?? []
+                                                          length: length, currentBudget: balance, seasonYear: world.seasonYear)) ?? []
         return VStack(alignment: .leading, spacing: 8) {
             heading("연도별 급여 약정")
             caption("전 기간 주급 " + won(terms.weekly) + " · 월말 지급")

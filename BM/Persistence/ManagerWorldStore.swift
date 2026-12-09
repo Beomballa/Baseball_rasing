@@ -101,6 +101,19 @@ import Foundation
         return world
     }
 
+    func openNextSeason(_ command: ManagerSeasonOpeningCommand, for career: ManagerCareer) throws -> ManagerWorld {
+        guard let current = try load(for: career) else { throw ManagerWorldError.missingWorld }
+        if let prior = current.seasonRollover {
+            guard prior.command == command else { throw ManagerWorldError.conflict }
+            return current
+        }
+        guard let validatedRead, validatedRead.world == current else { throw ManagerWorldError.invalidFile }
+        let next = try ManagerSeasonRollover.open(command, from: current, previousBytes: validatedRead.data)
+        try next.validate(for: career)
+        try persist(next, for: career, validated: true)
+        return next
+    }
+
     /// Foundation for later commands; current home/menu reads never call commit.
     func commit(_ world: ManagerWorld, for career: ManagerCareer, expectedRevision: Int) throws {
         let commitStarted = ManagerSpectatorPhaseTrace.mark()
@@ -115,7 +128,8 @@ import Foundation
               current.players.allSatisfy({ original in
                   world.players.first(where: { $0.id == original.id }).map { original.hasSameIdentity(as: $0) } == true
               }),
-              current.fixtures == world.fixtures, world.gameDate >= current.gameDate else { throw ManagerWorldError.conflict }
+              current.fixtures == world.fixtures, current.seasonYear == world.seasonYear,
+              current.seasonRollover == world.seasonRollover, world.gameDate >= current.gameDate else { throw ManagerWorldError.conflict }
         guard ManagerBattingSideTransition.permits(from: current, to: world, singleCommand: true),
               ManagerCoachStaff.permitsTransition(from: current, to: world) else {
             throw ManagerWorldError.conflict

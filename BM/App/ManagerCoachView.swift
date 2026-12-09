@@ -614,7 +614,7 @@ import UIKit
     private func upgradeSheet(_ card: ManagerCoachCard) -> some View {
         let progress = staff?.upgradeProgress(card.id) ?? .init()
         let budget = try? ManagerCoachUpgradeRules.budget(in: world, revision: world.revision,
-                                                          spent: staff?.upgradeSpent ?? 0)
+                                                          spent: ManagerCoachUpgradeRules.spent(in: world))
         let quote = staff.flatMap { try? ManagerCoachUpgradeRules.quote(for: card.id, state: $0) }
         return VStack(spacing: 0) {
             HStack(alignment: .center) {

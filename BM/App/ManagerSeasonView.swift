@@ -25,6 +25,7 @@ struct ManagerSeasonNavigation {
     @Binding var navigation: ManagerSeasonNavigation
     @State private var world: ManagerWorld
     @State private var snapshot: ManagerSeasonSnapshot?
+    @State private var archiveSelected = false
     @State private var failure: String?
     @State private var choosingTeam = false
     @State private var selectedClub: ClubRoute?
@@ -58,6 +59,12 @@ struct ManagerSeasonNavigation {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 16) {
                             if let failure { Text(failure).managementFont(.body).padding(12).background(panel).accessibilityIdentifier("managerSeasonError") }
+                            if world.seasonRollover != nil || archiveSelected {
+                                Button(archiveSelected ? "2027년 시즌 보기" : "2026년 보관 시즌 보기") {
+                                    selectSeason(archive: !archiveSelected)
+                                }.buttonStyle(ManagementButtonStyle(variant: .secondary, compact: true))
+                                    .accessibilityIdentifier("managerSeasonSwitchArchived")
+                            }
                             if let snapshot {
                                 coverage(snapshot)
                                 tabs
@@ -738,6 +745,7 @@ HStack(alignment: .top, spacing: 0) {
             if let game {
                 if game.complete {
                     Button("결과 보기 · 원정 \(game.awayScore) : 홈 \(game.homeScore)") { openFixture(fixture.id, anchor: anchor) }
+                        .disabled(archiveSelected)
                         .buttonStyle(ManagementButtonStyle(variant: .secondary)).accessibilityIdentifier("managerSeasonFixture-" + fixture.id.uuidString)
                         .accessibilityValue(qaValue("complete"))
                 } else {
@@ -805,9 +813,22 @@ HStack(alignment: .top, spacing: 0) {
         do { snapshot = try ManagerSeasonRecords.snapshot(in: world); cacheIdentity(); failure = nil }
         catch { failure = "시즌 기록 조회 실패\n" + error.localizedDescription }
     }
-    private func refresh() {
+    private func refresh() { selectSeason(archive: archiveSelected) }
+
+    private func selectSeason(archive: Bool) {
         do {
-            let loaded = try onReload(), records = try ManagerSeasonRecords.snapshot(in: loaded)
+            let active = try onReload()
+            let loaded: ManagerWorld
+            if archive {
+                guard let bridge = active.seasonRollover else { throw ManagerWorldError.missingWorld }
+                loaded = try bridge.previousWorld(for: career)
+            } else { loaded = active }
+            let records = try ManagerSeasonRecords.snapshot(in: loaded)
+            if archive != archiveSelected {
+                navigation.playerID = nil
+                navigation.scrollAnchor = nil
+            }
+            archiveSelected = archive
             world = loaded; snapshot = records; cacheIdentity(); failure = nil
         } catch { failure = "시즌 기록 새로고침 실패\n" + error.localizedDescription }
     }

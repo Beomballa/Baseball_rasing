@@ -25,6 +25,9 @@ struct ManagerHomeView: View {
     @State private var dateFailure: String?
     @State private var requestedDateKind: ManagerAdvanceDateKind?
     @State private var confirmingDate = false
+    @State private var confirmingSeason = false
+    @State private var seasonIntent: ManagerSeasonOpeningCommand?
+    @State private var seasonOpenFailure: String?
     @State private var saving = false
     @AccessibilityFocusState private var focused: String?
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -124,6 +127,13 @@ struct ManagerHomeView: View {
                 ManagerTrainingView(career: career, profileURL: profileURL, initialWorld: world, write: write,
                     onChange: { accept($0) }, onClose: { showingTraining = false })
             }
+        }
+        .managementAlert("2027년 개막", isPresented: $confirmingSeason, kind: .confirmation,
+                         identifier: "managerSeasonOpeningDialog") {
+            Button("2027년 개막 확정", action: openNextSeason).accessibilityIdentifier("managerSeasonOpeningConfirm")
+            Button("취소", role: .cancel) {}.accessibilityIdentifier("managerSeasonOpeningCancel")
+        } message: {
+            Text("2026년 기록을 보관하고 남은 급여를 정산한 뒤 개막합니다.")
         }
         .managementAlert("날짜를 진행할까요?", isPresented: $confirmingDate, kind: .confirmation,
                          identifier: "managerDateAdvanceDialog") {
@@ -278,6 +288,16 @@ struct ManagerHomeView: View {
                 }
                 if let day = try? world.advanceDateTarget(kind: .oneDay) {
                     dateButton(.oneDay, target: day)
+                } else if world.canOpenNextSeason {
+                    Text("2026년 시즌 완료 · 150경기").managementFont(.sectionTitle).foregroundStyle(gold)
+                    Button(seasonOpenFailure == nil ? "2027년 개막 준비" : "2027년 개막 다시 시도") {
+                        confirmingSeason = true
+                    }.buttonStyle(ManagementButtonStyle()).disabled(saving)
+                        .accessibilityIdentifier("managerSeasonOpening")
+                    if let seasonOpenFailure {
+                        Text(seasonOpenFailure).managementFont(.helper)
+                            .accessibilityIdentifier("managerSeasonOpeningError")
+                    }
                 } else if world.play?.activeMatch == nil, world.nextFixture == nil {
                     Text(dateLockReason(world)).managementFont(.helper)
                 }
@@ -319,6 +339,15 @@ struct ManagerHomeView: View {
             } else {
                 Text("다음 날짜 진행부터 예산을 확정합니다.").managementFont(.helper)
                     .foregroundStyle(ManagerInfoPalette.muted)
+            }
+            if let opening = world.seasonRollover?.budgets.first(where: { $0.account.teamID == career.teamID }) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("2027년 개막 예산 확정").managementFont(.label).foregroundStyle(gold)
+                        .accessibilityIdentifier("managerOpeningBudget")
+                    Text("전년 급여 마감 " + ManagerClubFinanceView.exactWon(opening.closingPayroll)).managementFont(.helper)
+                    Text("이월 현금 " + ManagerClubFinanceView.exactWon(opening.carriedCash)).managementFont(.helper)
+                    Text("개막 보전금 " + ManagerClubFinanceView.exactWon(opening.assistance)).managementFont(.helper)
+                }.fixedSize(horizontal: false, vertical: true)
             }
             Button("구단 재정 보기") { show("finance") }
                 .buttonStyle(ManagementButtonStyle(variant: .secondary, compact: true))
@@ -502,6 +531,22 @@ struct ManagerHomeView: View {
             accept(try commandStore.advanceDate(command, for: career))
             requestedDateKind = nil
         } catch { dateFailure = "날짜 진행 실패\n" + error.localizedDescription }
+    }
+
+    private func openNextSeason() {
+        guard !saving, let current = world else { return }
+        let command = seasonIntent ?? ManagerSeasonOpeningCommand(id: UUID(), expectedRevision: current.revision,
+                                                                  expectedGameDate: current.gameDate)
+        seasonIntent = command
+        saving = true
+        defer { saving = false }
+        do {
+            accept(try commandStore.openNextSeason(command, for: career))
+            seasonIntent = nil
+            seasonOpenFailure = nil
+        } catch {
+            seasonOpenFailure = "개막 상태를 확인하지 못했습니다. 다시 시도해 주세요."
+        }
     }
 
     private func accept(_ saved: ManagerWorld) {

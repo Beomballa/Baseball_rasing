@@ -192,7 +192,8 @@ enum ManagerCoachRecruitmentOrigin: Codable, Equatable {
                   record.game.fixture.includes(world.controlledClubID) else { return nil }
             return record.game.fixture.id
         } ?? []
-        return (self == .newTeamV1 ? 10 : 0) + Set(fixtures).count
+        let prior = world.seasonRollover?.previousTicketRevisions.filter { $0 > adoptedRevision && $0 <= revision }.count ?? 0
+        return (self == .newTeamV1 ? 10 : 0) + prior + Set(fixtures).count
     }
 }
 
@@ -470,10 +471,12 @@ struct ManagerCoachStaff: Codable, Equatable {
                     throw ManagerWorldError.invalidFile
                 }
             }
-            if case let .upgrade(result) = command.action {
+            if case let .upgrade(result) = command.action,
+               command.expectedRevision >= (world.seasonRollover?.resultRevision ?? 0) {
                 do {
                     let quote = try ManagerCoachUpgradeRules.quote(for: result.quote.coachID, state: state)
-                    let budget = try ManagerCoachUpgradeRules.budget(in: world, revision: command.expectedRevision, spent: state.upgradeSpent)
+                    let seasonSpent = state.upgradeSpent - (world.seasonRollover?.openingCoachSpending ?? 0)
+                    let budget = try ManagerCoachUpgradeRules.budget(in: world, revision: command.expectedRevision, spent: seasonSpent)
                     guard world.play?.receipts.last(where: { $0.resultRevision <= command.expectedRevision })?.resultingGameDate
                             == command.expectedGameDate,
                           !(world.play?.matches.contains { match in
@@ -914,7 +917,7 @@ enum ManagerTrainingError: LocalizedError {
         let players = world.marketPlayers(baseRoster, through: dayRevision)
         let roster = players.filter { $0.teamID == world.controlledClubID }
         let ownedIDs = Set(roster.map(\.id))
-        let plan = world.market == nil ? plan : ManagerTrainingPlan(focus: plan.focus,
+        let plan = !world.hasRegistrationChanges(through: dayRevision) ? plan : ManagerTrainingPlan(focus: plan.focus,
             overrides: plan.overrides.filter { ownedIDs.contains($0.playerID) })
         try plan.validate(roster: roster)
         let workload = try workloads(date: date, world: world)

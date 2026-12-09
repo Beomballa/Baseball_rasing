@@ -611,6 +611,112 @@ final class ManagerLineupFlowTests: XCTestCase {
 }
 
 extension ManagerLineupFlowTests {
+    @MainActor func testSeasonOpeningPreservesArchivedSeasonAndColdReopen() throws {
+        try checkSeasonOpening(large: false)
+    }
+
+    @MainActor func testLargestSeasonOpeningConfirmationAndBudgetAreReachable() throws {
+        try checkSeasonOpening(large: true)
+    }
+
+    @MainActor private func checkSeasonOpening(large: Bool) throws {
+        let seedKey = large ? "BM_ROLLOVER_UI_LARGEST_SESSION" : "BM_ROLLOVER_UI_STANDARD_SESSION"
+        guard let session = ProcessInfo.processInfo.environment[seedKey].flatMap(UUID.init(uuidString:)) else {
+            throw XCTSkip("검증된 종료 시즌을 복제한 전용 QA UUID가 필요합니다.")
+        }
+        let app = launch(session: session, large: large)
+        defer { app.terminate() }
+        let manager = openWorld(app)
+        let summary = app.staticTexts["managerWorldSummary"]
+        let identity = qaValue(summary)
+        let parts = identity.split(separator: "/")
+        XCTAssertEqual(parts.count, 2)
+        let revision = try XCTUnwrap(parts.last.flatMap { Int($0) })
+        let newIdentity = String(try XCTUnwrap(parts.first)) + "/" + String(revision + 1)
+        let date = app.staticTexts["managerOpenedDate"]
+        XCTAssertTrue(date.label.contains("2026-"))
+        let opening = app.buttons["managerSeasonOpening"]
+        let confirm = app.buttons["managerSeasonOpeningConfirm"]
+        let cancel = app.buttons["managerSeasonOpeningCancel"]
+        tap(opening, in: app, content: true)
+        XCTAssertTrue(confirm.waitForExistence(timeout: 10))
+        shot(app, large ? "rollover-largest-confirmation" : "rollover-standard-confirmation")
+        for button in [confirm, cancel] {
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true AND hittable == true"), object: button)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 5), .completed, app.debugDescription)
+            XCTAssertGreaterThanOrEqual(button.frame.height, 44)
+            XCTAssertTrue(app.frame.contains(button.frame))
+        }
+        XCTAssertFalse(confirm.frame.intersects(cancel.frame))
+        tap(cancel, in: app)
+        XCTAssertEqual(qaValue(summary), identity)
+        XCTAssertTrue(date.label.contains("2026-"))
+        tap(opening, in: app, content: true)
+        tap(confirm, in: app)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "identifier == %@ AND label CONTAINS %@",
+            "managerOpenedDate", "2027-04-01")).firstMatch.waitForExistence(timeout: 25), app.debugDescription)
+        XCTAssertFalse(opening.exists)
+        XCTAssertEqual(qaValue(summary), newIdentity)
+
+        let budget = app.staticTexts["managerOpeningBudget"]
+        XCTAssertTrue(budget.waitForExistence(timeout: 10))
+        reveal(budget, in: app)
+        XCTAssertEqual(budget.label, "2027년 개막 예산 확정")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "이월 현금 ")).firstMatch.exists)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "개막 보전금 ")).firstMatch.exists)
+        shot(app, large ? "rollover-largest-budget" : "rollover-standard-budget")
+        evidence("session=\(session.uuidString)\nmanager=\(manager)\nbefore=\(identity)\nafter=\(newIdentity)\n" + app.debugDescription,
+                 large ? "rollover-largest-opening" : "rollover-standard-opening")
+        if large { return }
+
+        func checkRecords() {
+            tap(app.buttons["managerWorld-season"], in: app)
+            let heading = app.staticTexts["managerSeasonHeading"]
+            XCTAssertEqual(heading.label, "2027 시즌 기록")
+            let coverage = app.descendants(matching: .any).matching(identifier: "managerSeasonCoverage").firstMatch
+            XCTAssertTrue(coverage.waitForExistence(timeout: 10))
+            XCTAssertTrue(coverage.label.contains("수집 0경기"))
+            let switchSeason = app.buttons["managerSeasonSwitchArchived"]
+            tap(switchSeason, in: app)
+            XCTAssertEqual(heading.label, "2026 시즌 기록")
+            XCTAssertTrue(coverage.label.contains("수집 150경기"))
+            XCTAssertTrue(coverage.label.contains("과거 미수집 0경기"))
+            shot(app, "rollover-2026-archive")
+            tap(app.buttons["managerSeasonRefresh"], in: app)
+            XCTAssertEqual(heading.label, "2026 시즌 기록")
+            XCTAssertTrue(coverage.label.contains("수집 150경기"))
+            tap(switchSeason, in: app)
+            XCTAssertEqual(heading.label, "2027 시즌 기록")
+            XCTAssertTrue(coverage.label.contains("수집 0경기"))
+            tap(app.buttons["managerSeasonReturn"], in: app)
+            XCTAssertEqual(qaValue(summary), newIdentity)
+        }
+        checkRecords()
+        openPreparation(app)
+        XCTAssertTrue(app.staticTexts["managerPreparedFixture"].label.contains("2027-04-01"))
+        shot(app, "rollover-2027-first-fixture")
+
+        app.terminate()
+        app.launch()
+        _ = openWorld(app, managerID: manager)
+        XCTAssertTrue(date.label.contains("2027-04-01"))
+        XCTAssertEqual(qaValue(summary), newIdentity)
+        XCTAssertFalse(opening.exists)
+        checkRecords()
+
+        tap(app.buttons["managerWorld-market"].firstMatch, in: app, content: true)
+        XCTAssertTrue(app.staticTexts["managerTransferStatus"].label.contains("조회 전용"))
+        let candidate = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "managerTransferCandidate-")).firstMatch
+        tap(candidate, in: app, content: true)
+        tap(app.buttons["managerTransferQuote"], in: app)
+        tap(app.buttons["managerTransferTerm-2"], in: app, content: true)
+        XCTAssertTrue(app.staticTexts["managerTransferAnnualCommitment-2027"].exists)
+        XCTAssertFalse(app.staticTexts["managerTransferAnnualBudget-2027"].label.contains("예산 미확정"))
+        XCTAssertTrue(app.staticTexts["managerTransferAnnualBudget-2028"].label.contains("예산 미확정"))
+        XCTAssertFalse(app.buttons["managerTransferCommit"].isEnabled)
+        XCTAssertFalse(app.buttons["managerTransferConfirmSend"].exists)
+    }
+
     @MainActor func testMarketOfferConfirmationPreservesDraftAndOnlySendsOnce() {
         checkMarketOfferConfirmation(large: false)
     }

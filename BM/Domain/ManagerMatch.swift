@@ -69,7 +69,7 @@ struct ManagerMatchTeam: Codable, Equatable {
 
     /// Completed games retain their original team and ability snapshot; active games still lock the current roster.
     func validateRoster(in world: ManagerWorld, historical: Bool, startedRevision: Int = .max) throws {
-        let changed = world.market?.registrationChanged(through: startedRevision - 1) == true
+        let changed = world.hasRegistrationChanges(through: startedRevision - 1)
         guard registrationVersion == (changed ? 1 : nil) else { throw ManagerWorldError.invalidFile }
         let roster = world.roster(teamID, through: startedRevision - 1)
         guard historical else {

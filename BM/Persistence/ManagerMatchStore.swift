@@ -249,7 +249,7 @@ import Foundation
         } else if let ai = world.training?.clubAI {
             guard let rotation = ai.rotations[teamID] else { throw ManagerWorldError.invalidFile }
             let selected = try ManagerClubAIRules.select(roster: roster, teamID: teamID,
-                rotation: rotation, scheduledStarterID: play.nextStarters[teamID], settings: ai.settings, flexible: world.market?.registrationChanged(through: world.revision) == true)
+                rotation: rotation, scheduledStarterID: play.nextStarters[teamID], settings: ai.settings, flexible: world.hasRegistrationChanges(through: world.revision))
             lineup = selected.lineup; starter = selected.starterID; decisions.append(selected.decision)
         } else {
             lineup = ManagerLineupRules.suggest(roster: roster)
@@ -258,7 +258,7 @@ import Foundation
         }
         let team = ManagerMatchTeam(teamID: teamID, players: roster, lineup: lineup, starterID: starter,
             battingSides: world.battingSides?.subset(for: roster),
-            registrationVersion: world.market?.registrationChanged(through: world.revision) == true ? 1 : nil)
+            registrationVersion: world.hasRegistrationChanges(through: world.revision) ? 1 : nil)
         try team.validate()
         return team
     }

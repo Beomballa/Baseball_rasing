@@ -121,7 +121,7 @@ enum ManagerClubAIError: LocalizedError {
         var rotations: [String: [UUID]] = [:]
         for teamID in teams where teamID != world.controlledClubID {
             let roster = world.roster(teamID)
-            try validateRoster(roster, teamID: teamID, flexible: world.market?.registrationChanged(through: world.revision) == true)
+            try validateRoster(roster, teamID: teamID, flexible: world.hasRegistrationChanges(through: world.revision))
             let rotation = ManagerLineupRules.suggest(roster: roster).rotation
             guard rotation.count == 5, Set(rotation).count == 5 else { throw ManagerClubAIError.invalidRotation }
             rotations[teamID] = rotation

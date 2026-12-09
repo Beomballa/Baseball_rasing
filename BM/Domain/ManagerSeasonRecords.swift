@@ -113,7 +113,7 @@ enum ManagerSeasonLeaderRules {
     }
 
     private static func collect(in world: ManagerWorld) throws -> ManagerSeasonSnapshot {
-        let current = try GameDate(world.gameDate), start = try GameDate(world.startDate)
+        let current = try GameDate(world.gameDate), start = try GameDate(world.seasonStartDate)
         let teams = world.rules.teamIDs
         guard ((world.version == 1 && world.training == nil)
                || (world.version == 2 && world.training?.version == 1 && world.training?.clubAI == nil)
@@ -203,7 +203,7 @@ enum ManagerSeasonLeaderRules {
 
     private static func completedMatches(in world: ManagerWorld) throws -> [ManagerPlayedMatch] {
         guard let play = world.play else { return [] }
-        let adopted = try GameDate(play.adoptedAt), start = try GameDate(world.startDate), current = try GameDate(world.gameDate)
+        let adopted = try GameDate(play.adoptedAt), start = try GameDate(world.seasonStartDate), current = try GameDate(world.gameDate)
         guard play.version == 1, adopted >= start, adopted <= current,
               Set(play.matches.map { $0.game.fixture.id }).count == play.matches.count else { throw ManagerWorldError.invalidFile }
         for match in play.matches {

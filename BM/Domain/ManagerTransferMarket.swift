@@ -65,10 +65,15 @@ struct ManagerTransferMarket: Codable, Equatable {
 }
 
 extension ManagerWorld {
+    func hasRegistrationChanges(through revision: Int) -> Bool {
+        !(seasonRollover?.openingRegistration.isEmpty ?? true) || market?.registrationChanged(through: revision) == true
+    }
+
     func marketPlayers(_ original: [ManagerWorldPlayer], through revision: Int = .max,
                        registeredOnly: Bool = false) -> [ManagerWorldPlayer] {
-        guard let market, market.registrationChanged(through: revision) else { return original }
-        let updates = market.rosterChanges(through: revision)
+        guard hasRegistrationChanges(through: revision) else { return original }
+        var updates = Dictionary(uniqueKeysWithValues: (seasonRollover?.openingRegistration ?? []).map { ($0.playerID, $0) })
+        updates.merge(market?.rosterChanges(through: revision) ?? [:]) { _, newer in newer }
         return original.compactMap { player in
             guard let entry = updates[player.id] else { return player }
             if registeredOnly && !entry.active { return nil }
@@ -79,7 +84,7 @@ extension ManagerWorld {
     }
 
     func canonicalMarketPlayers(_ adjusted: [ManagerWorldPlayer]) -> [ManagerWorldPlayer] {
-        guard market?.registrationChanged(through: revision) == true else { return adjusted }
+        guard hasRegistrationChanges(through: revision) else { return adjusted }
         return zip(players, adjusted).map { original, updated in
             var result = updated
             result.teamID = original.teamID; result.number = original.number
@@ -137,14 +142,13 @@ struct ManagerTransferAnnualQuote: Equatable, Identifiable {
 }
 
 @MainActor enum ManagerTransferRules {
-    static let opening = "2026-06-25"
-    static let closing = "2026-07-05"
-    static let seasonEnd = "2026-12-31"
+    static func window(_ year: Int) -> ClosedRange<String> { "\(year)-06-25"..."\(year)-07-05" }
+    private static func seasonEnd(_ year: Int) -> String { "\(year)-12-31" }
     static let maxFee = 2_000_000_000
     static let maxWeekly = 30_000_000
 
     static func isOpen(_ world: ManagerWorld) -> Bool {
-        guard world.leagueID == "domestic-first", (opening...closing).contains(world.gameDate) else { return false }
+        guard world.leagueID == "domestic-first", window(world.seasonYear).contains(world.gameDate) else { return false }
         let completed = world.play?.completedFixtureIDs() ?? []
         let round = world.fixtures.filter { $0.round == 15 }
         return round.count == 5 && round.allSatisfy { completed.contains($0.id) }
@@ -163,7 +167,7 @@ struct ManagerTransferAnnualQuote: Equatable, Identifiable {
 
     static func openOffers(in world: ManagerWorld, revision: Int = .max, on date: String? = nil) -> [ManagerTransferReceipt] {
         let revision = min(revision, world.revision), date = date ?? world.gameDate
-        guard (opening...closing).contains(date) else { return [] }
+        guard window(world.seasonYear).contains(date) else { return [] }
         let records = through(world, revision: revision)
         let consumed = Set(records.compactMap { entry -> UUID? in
             switch entry.command.action {
@@ -177,18 +181,18 @@ struct ManagerTransferAnnualQuote: Equatable, Identifiable {
         }
     }
 
-    static func weeklyCommitment(_ weekly: Int, from date: String) throws -> Int {
-        guard (1...maxWeekly).contains(weekly), date <= seasonEnd else { throw ManagerTransferError.invalid }
-        let days = try GameDate(date).days(to: GameDate("2027-01-01"))
+    static func weeklyCommitment(_ weekly: Int, from date: String, seasonYear: Int = 2026) throws -> Int {
+        let start = try GameDate(date)
+        guard (1...maxWeekly).contains(weekly), start.year == seasonYear else { throw ManagerTransferError.invalid }
+        let days = try start.days(to: GameDate("\(seasonYear + 1)-01-01"))
         return (weekly * days + 6) / 7
     }
 
     /// A projection only. Future years do not have an authorized ledger in the current world.
     static func annualQuote(_ weekly: Int, from date: String, length: ManagerTransferQuoteLength,
-                            currentBudget: ManagerTransferBalance?) throws -> [ManagerTransferAnnualQuote] {
-        let firstCommitment = try weeklyCommitment(weekly, from: date)
+                            currentBudget: ManagerTransferBalance?, seasonYear: Int = 2026) throws -> [ManagerTransferAnnualQuote] {
+        let firstCommitment = try weeklyCommitment(weekly, from: date, seasonYear: seasonYear)
         let firstDay = try GameDate(date)
-        guard firstDay.year == (try GameDate(seasonEnd)).year else { throw ManagerTransferError.invalid }
         return try (firstDay.year...length.endYear(from: firstDay.year)).map { year in
             let current = year == firstDay.year
             let start = current ? firstDay : try GameDate("\(year)-01-01")
@@ -216,15 +220,15 @@ struct ManagerTransferAnnualQuote: Equatable, Identifiable {
         func through(_ day: GameDate) -> Int {
             let elapsed = max(0, start.days(to: min(end, day.adding(days: 1))))
             let cutoff = day.adding(days: 1)
-            let finalRounding = cutoff > end || (cutoff == end && end.description == "2027-01-01")
+            let finalRounding = cutoff > end || (cutoff == end && end.description.hasSuffix("-01-01"))
             return (rate * elapsed + (finalRounding ? denominator - 1 : 0)) / denominator
         }
     }
 
     private static func periods(in world: ManagerWorld, through revision: Int) throws -> [PayPeriod] {
         guard let finance = world.finances, finance.adoptedRevision <= revision else { throw ManagerTransferError.noFinance }
-        let start = try GameDate(finance.startsOn), end = try GameDate("2027-01-01")
-        let days = try GameDate("2026-01-01").days(to: end)
+        let start = try GameDate(finance.startsOn), end = try GameDate("\(world.seasonYear + 1)-01-01")
+        let days = try GameDate("\(world.seasonYear)-01-01").days(to: end)
         var periods = finance.accounts.flatMap { team in
             team.salaries.map { PayPeriod(playerID: $0.playerID, team: team.teamID, rate: $0.annualWon,
                 denominator: days, start: start, end: end) }
@@ -244,7 +248,7 @@ struct ManagerTransferAnnualQuote: Equatable, Identifiable {
     private static func coachSpent(in world: ManagerWorld, team: String, revision: Int) -> Int {
         guard team == world.controlledClubID else { return 0 }
         return (world.coachStaff?.presetCommands ?? []).reduce(0) { total, entry in
-            if entry.expectedRevision < revision, case let .upgrade(result) = entry.action { return total + result.quote.costWon }
+            if entry.expectedRevision >= (world.seasonRollover?.resultRevision ?? 0), entry.expectedRevision < revision, case let .upgrade(result) = entry.action { return total + result.quote.costWon }
             return total
         }
     }
@@ -256,7 +260,7 @@ struct ManagerTransferAnnualQuote: Equatable, Identifiable {
         let periods = try periods(in: world, through: revision).filter { $0.team == team }
         let last = try finance.payroll.last(where: { $0.resultRevision <= revision }).map { try GameDate($0.paidThrough) }
         let paid = last.map { day in periods.reduce(0) { $0+$1.through(day) } } ?? 0
-        let end = try GameDate(seasonEnd)
+        let end = try GameDate(seasonEnd(world.seasonYear))
         let committed = periods.reduce(0) { $0+$1.through(end) }
         let deals = through(world, revision: revision).compactMap(\.deal)
         let received = deals.filter { $0.sellerID == team }.reduce(0) { $0+$1.fee }
@@ -265,7 +269,7 @@ struct ManagerTransferAnnualQuote: Equatable, Identifiable {
         let holds = try openOffers(in: world, revision: revision, on: onDate).filter { $0.id != offerID }.reduce(into: (fees:0, wages:0)) { value, receipt in
             guard case let .offer(terms) = receipt.command.action, terms.buyerID == team else { return }
             value.fees += terms.fee
-            value.wages += try weeklyCommitment(terms.weekly, from: receipt.command.date)
+            value.wages += try weeklyCommitment(terms.weekly, from: receipt.command.date, seasonYear: world.seasonYear)
         }
         let cash = account.openingCash + received - sent - paid
             - (ignoringCoachSpend ? 0 : coachSpent(in: world, team: team, revision: revision))
@@ -306,8 +310,8 @@ struct ManagerTransferAnnualQuote: Equatable, Identifiable {
                      role: ManagerTransferRole.choices(for: player)[0])
     }
 
-    static func incomingID(_ offer: ManagerTransferTerms) -> UUID {
-        ManagerWorldGeneration.identity("manager-transfer-incoming/2026/" + offer.buyerID + "/" + offer.playerID.uuidString)
+    static func incomingID(_ offer: ManagerTransferTerms, seasonYear: Int = 2026) -> UUID {
+        ManagerWorldGeneration.identity("manager-transfer-incoming/\(seasonYear)/" + offer.buyerID + "/" + offer.playerID.uuidString)
     }
 
     static func incoming(in world: ManagerWorld) -> [ManagerTransferTerms] {
@@ -315,7 +319,7 @@ struct ManagerTransferAnnualQuote: Equatable, Identifiable {
         let used = Set((world.market?.receipts ?? []).compactMap { record -> UUID? in
             switch record.command.action {
             case let .reject(id): return id
-            case let .accept(terms): return incomingID(terms)
+            case let .accept(terms): return incomingID(terms, seasonYear: world.seasonYear)
             default: return nil
             }
         })
@@ -323,7 +327,7 @@ struct ManagerTransferAnnualQuote: Equatable, Identifiable {
             let targets = world.rules.teamIDs.filter { $0 != player.teamID }
             for buyer in targets {
                 let terms = conditions(for: player, in: world, buyer: buyer)
-                if !used.contains(incomingID(terms)), (try? proposedChanges(terms,in: world)) != nil,
+                if !used.contains(incomingID(terms, seasonYear: world.seasonYear)), (try? proposedChanges(terms,in: world)) != nil,
                    (try? requireBudget(terms, in: world)) != nil { return terms }
             }
             return nil as ManagerTransferTerms?
@@ -341,14 +345,14 @@ struct ManagerTransferAnnualQuote: Equatable, Identifiable {
     }
 
     static func requireBudget(_ terms: ManagerTransferTerms, in world: ManagerWorld, ignoring offerID: UUID? = nil) throws {
-        let newWages = try weeklyCommitment(terms.weekly, from: world.gameDate)
+        let newWages = try weeklyCommitment(terms.weekly, from: world.gameDate, seasonYear: world.seasonYear)
         let buyer = try balance(in: world, team: terms.buyerID, ignoring: offerID)
         guard buyer.available >= terms.fee + newWages,
               buyer.committed + buyer.heldPayroll + newWages <= buyer.payrollLimit else { throw ManagerTransferError.insufficient }
     }
 
     static func releasedSalary(for terms: ManagerTransferTerms, in world: ManagerWorld) throws -> Int {
-        let end = try GameDate(seasonEnd), date = try GameDate(world.gameDate)
+        let end = try GameDate(seasonEnd(world.seasonYear)), date = try GameDate(world.gameDate)
         return try periods(in: world, through: world.revision).filter {
             $0.playerID == terms.playerID && $0.team == terms.sellerID && $0.end > date
         }.reduce(0) { total, period in
@@ -431,7 +435,7 @@ struct ManagerTransferAnnualQuote: Equatable, Identifiable {
         case let .withdraw(id):
             guard existing.contains(where: { $0.id == id }) else { throw ManagerTransferError.stale }
         case let .reject(id):
-            guard incoming(in: world).contains(where: { incomingID($0) == id }) else { throw ManagerTransferError.stale }
+            guard incoming(in: world).contains(where: { incomingID($0, seasonYear: world.seasonYear) == id }) else { throw ManagerTransferError.stale }
         case let .register(id, replacing):
             changes = try registrationChanges(id, replacing: replacing, in: world)
         }
@@ -459,7 +463,7 @@ struct ManagerTransferAnnualQuote: Equatable, Identifiable {
     static func validate(in world: ManagerWorld) throws {
         guard let market = world.market else { return }
         guard market.version == 1, !market.receipts.isEmpty, world.finances != nil else { throw ManagerTransferError.invalid }
-        var previous = -1, date = opening, ids = Set<UUID>(), taken = Set<UUID>()
+        var previous = -1, date = window(world.seasonYear).lowerBound, ids = Set<UUID>(), taken = Set<UUID>()
         var projected = world
         projected.market = ManagerTransferMarket()
         let allIDs = Set(world.players.map(\.id))
@@ -471,7 +475,7 @@ struct ManagerTransferAnnualQuote: Equatable, Identifiable {
                   world.finances.map({ $0.adoptedRevision <= command.revision }) == true,
                   world.play?.matches.contains(where: { $0.startedRevision <= command.revision &&
                       ($0.completedRevision ?? Int.max) > command.revision }) != true,
-                  command.date >= date, command.date <= world.gameDate, (opening...closing).contains(command.date),
+                  command.date >= date, command.date <= world.gameDate, window(world.seasonYear).contains(command.date),
                   record.registrations.count <= 2, Set(record.registrations.map(\.playerID)).count == record.registrations.count,
                   record.registrations.allSatisfy({ allIDs.contains($0.playerID) && world.rules.teamIDs.contains($0.teamID)
                       && (1...26).contains($0.number) }) else { throw ManagerTransferError.invalid }
@@ -486,7 +490,7 @@ struct ManagerTransferAnnualQuote: Equatable, Identifiable {
                 terms.buyerReserveID = reserve ?? terms.buyerReserveID
                 guard record.deal == terms, record.registrations == (try proposedChanges(terms,in:projected)) else { throw ManagerTransferError.invalid }
             case let .accept(terms):
-                guard terms.sellerID == world.controlledClubID, taken.insert(incomingID(terms)).inserted,
+                guard terms.sellerID == world.controlledClubID, taken.insert(incomingID(terms, seasonYear: world.seasonYear)).inserted,
                       record.deal == terms, record.registrations == (try proposedChanges(terms,in:projected)) else { throw ManagerTransferError.invalid }
             case let .withdraw(id):
                 guard taken.insert(id).inserted,

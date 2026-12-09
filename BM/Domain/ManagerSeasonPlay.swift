@@ -109,7 +109,7 @@ struct ManagerSeasonPlay: Codable, Equatable {
     @MainActor func validate(in world: ManagerWorld, reusing completedGames: ManagerValidatedCompletedGames? = nil) throws {
         func require(_ value: Bool) throws { if !value { throw ManagerWorldError.invalidFile } }
         let adopted = try GameDate(adoptedAt), current = try GameDate(world.gameDate)
-        try require(version == 1 && adopted >= GameDate(world.startDate) && adopted <= current)
+        try require(version == 1 && adopted >= GameDate(world.seasonStartDate) && adopted <= current)
         try require(!receipts.isEmpty && Set(receipts.map(\.id)).count == receipts.count)
         try require(Set(matches.map { $0.game.fixture.id }).count == matches.count)
         let prepIDs = world.preparation?.commandIDs ?? []

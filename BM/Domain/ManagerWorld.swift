@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 enum ManagerBattingSide: String, Codable, Equatable {
     case left, right
@@ -31,6 +32,10 @@ struct ManagerBattingSides: Codable, Equatable {
     }
 
     @MainActor func validate(in world: ManagerWorld) throws {
+        if let rollover = world.seasonRollover, adoptedRevision < rollover.resultRevision {
+            guard self == rollover.openingBattingSides else { throw ManagerWorldError.invalidFile }
+            return
+        }
         guard version == 1, world.version == 4, adoptedRevision > 0, adoptedRevision <= world.revision,
               values.count == 260, Set(values.keys) == Set(world.players.map { $0.id.uuidString }),
               values == Self.make(seed: world.seed, players: world.players,
@@ -133,6 +138,15 @@ struct ManagerWorld: Codable, Equatable, Identifiable {
     var coachStaff: ManagerCoachStaff? = nil
     var finances: ManagerClubFinances? = nil
     var market: ManagerTransferMarket? = nil
+    var seasonRollover: ManagerSeasonRollover? = nil
+
+    var seasonStartDate: String { seasonYear == 2026 ? startDate : "\(seasonYear)-04-01" }
+    var canOpenNextSeason: Bool {
+        guard seasonYear == 2026, seasonRollover == nil, let play, play.activeMatch == nil, finances != nil,
+              let final = fixtures.last.flatMap({ try? GameDate($0.date) }),
+              gameDate == final.adding(days: 1).description else { return false }
+        return play.completedFixtureIDs() == Set(fixtures.map(\.id)) && play.matches.count == fixtures.count
+    }
 
     func roster(_ teamID: String, through revision: Int = .max) -> [ManagerWorldPlayer] {
         marketPlayers(players, through: revision, registeredOnly: true).filter { $0.teamID == teamID }
@@ -140,7 +154,7 @@ struct ManagerWorld: Codable, Equatable, Identifiable {
 
     @MainActor func playableConfirmation(for fixtureID: UUID) -> ManagerConfirmLineupCommand? {
         guard let confirmation = preparation?.confirmations.first(where: { $0.fixtureID == fixtureID }) else { return nil }
-        return market == nil || ManagerLineupRules.issues(confirmation.lineup,in:self).isEmpty ? confirmation : nil
+        return !hasRegistrationChanges(through: revision) || ManagerLineupRules.issues(confirmation.lineup,in:self).isEmpty ? confirmation : nil
     }
     var controlledFixtures: [ManagerWorldFixture] { fixtures.filter { $0.includes(controlledClubID) } }
     var nextFixture: ManagerWorldFixture? {
@@ -159,9 +173,9 @@ struct ManagerWorld: Codable, Equatable, Identifiable {
             || (training?.version == 2 && training?.clubAI != nil))
         try require((legacyVersion && battingSides == nil) || sideVersion)
         try require(managerID == career.id && managerName == career.name && controlledClubID == career.teamID)
-        try require(leagueID == career.leagueID && startDate == career.startDate && seasonYear == 2026)
+        try require(leagueID == career.leagueID && startDate == career.startDate && (seasonYear == 2026 || seasonYear == 2027))
         try require(leagueID == "domestic-first" && rules.teamIDs.contains(controlledClubID))
-        let start = try GameDate(startDate), current = try GameDate(gameDate)
+        let start = try GameDate(seasonStartDate), current = try GameDate(gameDate)
         try require(startDate == ManagerCareerStore.initialDate && current >= start && current.year == seasonYear)
         try require(rules.teamIDs == ManagerCareerStore.teamIDs && rules.gamesPerTeam == 30 && rules.gapDays == 6)
         try require(rules.pitchersPerTeam == 12 && rules.battersPerTeam == 14)
@@ -203,6 +217,8 @@ struct ManagerWorld: Codable, Equatable, Identifiable {
                 try require(abs(pair.filter { $0.homeID == team }.count - pair.filter { $0.awayID == team }.count) <= 1)
             }
         }
+        try require((seasonYear == 2026) == (seasonRollover == nil))
+        try seasonRollover?.validate(in: self)
         try ManagerTransferRules.validate(in: self)
         try battingSides?.validate(in: self)
         try preparation?.validate(in: self)
@@ -280,5 +296,154 @@ enum ManagerWorldError: LocalizedError {
             players: players, fixtures: fixtures, coachStaff: initialStaff)
         try result.validate(for: career)
         return result
+    }
+}
+
+struct ManagerSeasonOpeningCommand: Codable, Equatable, Identifiable {
+    let id: UUID
+    let expectedRevision: Int
+    let expectedGameDate: String
+}
+
+struct ManagerSeasonOpeningBudget: Codable, Equatable {
+    let cashBeforeSettlement: Int
+    let closingPayroll: Int
+    let carriedCash: Int
+    let expectedPayroll: Int
+    let assistance: Int
+    let account: ManagerClubFunding
+
+    static func make(cash: Int, closingPayroll: Int, expectedPayroll: Int,
+                     account: ManagerClubFunding) -> Self {
+        let carried = cash - closingPayroll
+        let assistance = max(0, expectedPayroll + account.payrollLimit / 5 - carried)
+        return .init(cashBeforeSettlement: cash, closingPayroll: closingPayroll, carriedCash: carried,
+            expectedPayroll: expectedPayroll, assistance: assistance,
+            account: .init(teamID: account.teamID, openingCash: carried + assistance,
+                           payrollLimit: account.payrollLimit, salaries: account.salaries))
+    }
+}
+
+/// The compressed archive contains the exact last-season save, not a reconstructed report.
+struct ManagerSeasonRollover: Codable, Equatable {
+    let command: ManagerSeasonOpeningCommand
+    let closedYear: Int
+    let openingDate: String
+    let previousSave: Data
+    let compressedDigest: String
+    let previousDigest: String
+    let budgets: [ManagerSeasonOpeningBudget]
+    let openingRegistration: [ManagerTransferRegistration]
+    let closedPayrollMonths: [String]
+    let openingBattingSides: ManagerBattingSides?
+    let openingCoachSpending: Int
+    let previousTicketRevisions: [Int]
+    var resultRevision: Int { command.expectedRevision + 1 }
+
+    static func digest(_ bytes: Data) -> String {
+        SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+    }
+
+    func archiveBytes() throws -> Data {
+        guard Self.digest(previousSave) == compressedDigest else { throw ManagerWorldError.invalidFile }
+        let bytes = try (previousSave as NSData).decompressed(using: .lzfse) as Data
+        guard Self.digest(bytes) == previousDigest else { throw ManagerWorldError.invalidFile }
+        return bytes
+    }
+
+    @MainActor func previousWorld(for career: ManagerCareer) throws -> ManagerWorld {
+        let old = try JSONDecoder().decode(ManagerWorld.self, from: archiveBytes())
+        try old.validate(for: career)
+        guard old.canOpenNextSeason, old.seasonYear == closedYear, old.revision == command.expectedRevision,
+              old.gameDate == command.expectedGameDate else { throw ManagerWorldError.invalidFile }
+        return old
+    }
+
+    @MainActor func validate(in world: ManagerWorld) throws {
+        guard closedYear == 2026, world.seasonYear == closedYear + 1, openingDate == world.seasonStartDate,
+              command.expectedRevision >= 0, command.expectedRevision < Int.max, resultRevision <= world.revision,
+              command.expectedGameDate.hasPrefix("2026-"), !previousSave.isEmpty,
+              Self.digest(previousSave) == compressedDigest, previousDigest.count == 64,
+              budgets.map(\.account.teamID) == world.rules.teamIDs, openingCoachSpending >= 0,
+              previousTicketRevisions == previousTicketRevisions.sorted(),
+              Set(previousTicketRevisions).count == previousTicketRevisions.count,
+              previousTicketRevisions.allSatisfy({ $0 > 0 && $0 < resultRevision }),
+              closedPayrollMonths == Array(Set(closedPayrollMonths)).sorted(),
+              closedPayrollMonths.allSatisfy({ $0.hasPrefix("2026-") && $0 >= command.expectedGameDate }),
+              Set(openingRegistration.map(\.playerID)).count == openingRegistration.count,
+              openingRegistration.allSatisfy({ entry in
+                  world.players.contains(where: { $0.id == entry.playerID }) &&
+                      world.rules.teamIDs.contains(entry.teamID) && (1...26).contains(entry.number)
+              }),
+              let finance = world.finances, finance.accounts == budgets.map(\.account),
+              finance.adoptedRevision == resultRevision, finance.startsOn == openingDate else {
+            throw ManagerWorldError.invalidFile
+        }
+        let roster = world.marketPlayers(world.players, through: resultRevision)
+        let established = ManagerClubFinanceRules.openingBudgets(count: budgets.count)
+        for (index, item) in budgets.enumerated() {
+            let a = item.account
+            let owners = roster.filter { $0.teamID == a.teamID }.map(\.id)
+            let safeCash = (Int.min / 4)...(Int.max / 4)
+            guard Set(owners) == Set(a.salaries.map(\.playerID)), owners.count == a.salaries.count,
+                  safeCash.contains(item.cashBeforeSettlement), safeCash.contains(item.closingPayroll),
+                  a.payrollLimit == established[index].payroll, a.salaries.allSatisfy({ $0.annualWon > 0 && $0.annualWon <= a.payrollLimit }),
+                  a.salaries.reduce(0, { $0 + $1.annualWon }) == a.payrollLimit,
+                  ManagerTransferRules.legal(world.roster(a.teamID, through: resultRevision)),
+                  item.closingPayroll >= 0, item.expectedPayroll == (try finance.committed(for: a)),
+                  item == ManagerSeasonOpeningBudget.make(cash: item.cashBeforeSettlement, closingPayroll: item.closingPayroll,
+                                             expectedPayroll: item.expectedPayroll, account: a) else {
+                throw ManagerWorldError.invalidFile
+            }
+        }
+    }
+
+    @MainActor static func open(_ command: ManagerSeasonOpeningCommand, from old: ManagerWorld,
+                                previousBytes: Data) throws -> ManagerWorld {
+        guard old.canOpenNextSeason, old.revision == command.expectedRevision, old.gameDate == command.expectedGameDate,
+              old.revision < Int.max, let previousFinance = old.finances else {
+            throw ManagerWorldError.conflict
+        }
+        let year = old.seasonYear + 1
+        let opening = "\(year)-04-01"
+        let revision = old.revision + 1
+        let fixtures = try SeasonSchedule.domesticExpandedFixtures(year: year, teamIDs: old.rules.teamIDs).map {
+            ManagerWorldFixture(id: ManagerWorldGeneration.identity("manager-world-v1/\(old.seed)/fixture/" + $0.id),
+                round: $0.number, date: $0.date.description, homeID: $0.homeID, awayID: $0.awayID)
+        }
+        let base = ManagerClubFinances(startsOn: opening, adoptedRevision: revision, accounts: [])
+        let budgets = try previousFinance.accounts.map { prior in
+            let salaryTable = ManagerClubFinanceRules.annualSalaries(in: old.ownedRoster(prior.teamID), total: prior.payrollLimit)
+            let account = ManagerClubFunding(teamID: prior.teamID, openingCash: 0, payrollLimit: prior.payrollLimit, salaries: salaryTable)
+            let balance = try ManagerTransferRules.balance(in: old, team: prior.teamID)
+            return ManagerSeasonOpeningBudget.make(cash: balance.cash, closingPayroll: balance.remaining,
+                                 expectedPayroll: try base.committed(for: account), account: account)
+        }
+        let paid = Set(previousFinance.payroll.map(\.paidThrough))
+        let months = try ManagerClubFinanceRules.paymentDates(starting: previousFinance.startsOn)
+            .map(\.description).filter { !paid.contains($0) }
+        let earlier = old.play?.matches.compactMap { match in
+            match.game.fixture.includes(old.controlledClubID) ? match.completedRevision : nil
+        }.sorted() ?? []
+        let archive = try (previousBytes as NSData).compressed(using: .lzfse) as Data
+        let rollover = Self(command: command, closedYear: old.seasonYear, openingDate: opening,
+            previousSave: archive, compressedDigest: digest(archive), previousDigest: digest(previousBytes), budgets: budgets,
+            openingRegistration: (old.market?.rosterChanges() ?? [:]).values.sorted { $0.playerID.uuidString < $1.playerID.uuidString },
+            closedPayrollMonths: months, openingBattingSides: old.battingSides,
+            openingCoachSpending: ManagerCoachUpgradeRules.spent(in: old), previousTicketRevisions: earlier)
+        var preparation = old.preparation
+        preparation?.confirmations = []
+        let teamTactics = preparation?.tacticsSetups?.filter { $0.fixtureID == nil }
+        preparation?.tacticsSetups = teamTactics
+        if let defaults = preparation?.defaults, !ManagerLineupRules.issues(defaults.lineup, in: old).isEmpty {
+            preparation?.defaults = nil
+        }
+        return ManagerWorld(version: old.battingSides == nil ? 1 : 4, id: old.id, managerID: old.managerID,
+            managerName: old.managerName, controlledClubID: old.controlledClubID, leagueID: old.leagueID, startDate: old.startDate,
+            seasonYear: year, seed: old.seed, generationVersion: old.generationVersion, rules: old.rules,
+            revision: revision, gameDate: opening, clubs: old.clubs, players: old.players, fixtures: fixtures,
+            preparation: preparation, battingSides: old.battingSides, coachStaff: old.coachStaff,
+            finances: ManagerClubFinances(startsOn: opening, adoptedRevision: revision, accounts: budgets.map(\.account)),
+            seasonRollover: rollover)
     }
 }

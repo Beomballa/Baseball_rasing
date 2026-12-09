@@ -74,7 +74,7 @@ import Foundation
         guard current.play?.activeMatch == nil else { throw ManagerCoachUpgradeError.matchInProgress }
         let state = staff.presetState
         let quote = try ManagerCoachUpgradeRules.quote(for: request.coachID, state: state)
-        let budget = try ManagerCoachUpgradeRules.budget(in: current, revision: current.revision, spent: state.upgradeSpent)
+        let budget = try ManagerCoachUpgradeRules.budget(in: current, revision: current.revision, spent: ManagerCoachUpgradeRules.spent(in: current))
         guard budget.available >= quote.costWon else { throw ManagerCoachUpgradeError.insufficientFunds }
         let result = ManagerCoachUpgradeRules.result(for: quote, seed: current.seed, attempt: state.upgradeAttempts)
         let saved = ManagerCoachPresetCommand(id: request.id, expectedRevision: request.expectedRevision,

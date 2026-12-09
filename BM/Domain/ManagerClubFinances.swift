@@ -56,6 +56,13 @@ struct ManagerClubFinances: Codable, Equatable {
     }
 
     func validate(in world: ManagerWorld) throws {
+        if let bridge = world.seasonRollover {
+            let months = Set(try ManagerClubFinanceRules.paymentDates(starting: startsOn).map(\.description))
+            let expected = (world.play?.receipts ?? []).flatMap { ManagerClubFinanceRules.entries(for: $0, in: months) }
+            guard version == 1, bridge.resultRevision == adoptedRevision, startsOn == bridge.openingDate,
+                  accounts == bridge.budgets.map(\.account), payroll == expected else { throw ManagerWorldError.invalidFile }
+            return
+        }
         guard version == 1, world.leagueID == "domestic-first", adoptedRevision > 0,
               adoptedRevision <= world.revision, accounts.map(\.teamID) == world.rules.teamIDs,
               let origin = world.play?.receipts.first(where: { $0.resultRevision == adoptedRevision }),
@@ -110,7 +117,7 @@ enum ManagerClubFinanceRules {
         }
     }
 
-    private static func annualSalaries(in roster: [ManagerWorldPlayer], total: Int) -> [ManagerPlayerSalary] {
+    static func annualSalaries(in roster: [ManagerWorldPlayer], total: Int) -> [ManagerPlayerSalary] {
         let weights = roster.map { player in
             let a = player.abilities
             let values = player.role == .pitcher ? [a.velocity, a.control, a.stuff, a.breaking, a.stamina, a.mental]
