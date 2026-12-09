@@ -129,7 +129,7 @@ enum ManagerSeasonLeaderRules {
               Set(world.fixtures.map(\.id)).count == 150 else { throw ManagerWorldError.invalidFile }
         try world.battingSides?.validate(in: world)
         for team in teams {
-            let roster = world.roster(team)
+            let roster = world.players.filter { $0.teamID == team }
             guard roster.count == 26, roster.filter({ $0.role == .batter }).count == 14,
                   roster.filter({ $0.role == .pitcher }).count == 12,
                   Set(roster.map(\.number)).count == 26,
@@ -147,7 +147,7 @@ enum ManagerSeasonLeaderRules {
         try world.training?.validate(in: world)
         let collected = try completedMatches(in: world)
         let teamOrder = Dictionary(uniqueKeysWithValues: teams.enumerated().map { ($0.element, $0.offset) })
-        let players = world.players.sorted {
+        let players = world.marketPlayers(world.players).sorted {
             let left = teamOrder[$0.teamID] ?? Int.max, right = teamOrder[$1.teamID] ?? Int.max
             if left != right { return left < right }
             if $0.number != $1.number { return $0.number < $1.number }
@@ -217,8 +217,8 @@ enum ManagerSeasonLeaderRules {
                   game.complete == (match.completedRevision != nil) else { throw ManagerWorldError.invalidFile }
             let fatigueVersion = world.training.flatMap { match.startedRevision > $0.adoptedRevision ? 1 : nil }
             guard game.rules.battingFatigueVersion == fatigueVersion else { throw ManagerWorldError.invalidFile }
-            try game.home.validateRoster(in: world, historical: match.completedRevision != nil)
-            try game.away.validateRoster(in: world, historical: match.completedRevision != nil)
+            try game.home.validateRoster(in: world, historical: match.completedRevision != nil, startedRevision: match.startedRevision)
+            try game.away.validateRoster(in: world, historical: match.completedRevision != nil, startedRevision: match.startedRevision)
             try game.home.validateBattingSideSnapshot(in: world, startedRevision: match.startedRevision)
             try game.away.validateBattingSideSnapshot(in: world, startedRevision: match.startedRevision)
             if let revision = match.completedRevision {

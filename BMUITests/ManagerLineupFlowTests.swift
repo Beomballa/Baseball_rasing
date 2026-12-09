@@ -609,3 +609,29 @@ final class ManagerLineupFlowTests: XCTestCase {
         assertSavedTeamDefense("우측 시프트", in: app)
     }
 }
+
+extension ManagerLineupFlowTests {
+    @MainActor func testDomesticMarketClosedStillShowsScoutContractAndInboxWithoutWriting() {
+        let app = launch(session: UUID())
+        defer { app.terminate() }
+        _ = openWorld(app)
+        let summary = qaValue(app.staticTexts["managerWorldSummary"])
+        tap(app.buttons["managerWorld-market"].firstMatch, in: app, content: true)
+        let status = app.staticTexts["managerTransferStatus"]
+        XCTAssertTrue(status.waitForExistence(timeout: 10))
+        XCTAssertTrue(status.label.contains("조회 전용"))
+        let row = app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@", "managerTransferCandidate-")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout:10))
+        tap(row,in:app,content:true)
+        tap(app.buttons["managerTransferQuote"],in:app,content:true)
+        let commit = app.buttons["managerTransferCommit"]
+        XCTAssertTrue(commit.waitForExistence(timeout:10))
+        XCTAssertFalse(commit.isEnabled)
+        shot(app,"domestic-market-closed-receipt")
+        tap(app.buttons["닫기"].firstMatch,in:app)
+        tap(app.buttons["managerTransferInbox"],in:app,content:true)
+        XCTAssertTrue(app.staticTexts["받은 제안"].exists)
+        tap(app.buttons["managerWorldReturn"],in:app)
+        XCTAssertEqual(qaValue(app.staticTexts["managerWorldSummary"]),summary)
+    }
+}

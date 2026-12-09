@@ -404,7 +404,7 @@ struct ManagerCoachStaff: Codable, Equatable {
     func choices(in specialty: ManagerCoachSpecialty) -> [ManagerCoachCard] { presetState.available.filter { $0.specialty == specialty } }
     var assignmentCount: Int { presetState.activeIDs.count }
 
-    func validate(in world: ManagerWorld) throws {
+    @MainActor func validate(in world: ManagerWorld) throws {
         guard version == 1, clubID == world.controlledClubID,
               Set(owned.map(\.id)).count == owned.count, owned.count <= 6,
               Set(openingAssignments.map(\.specialty)).count == openingAssignments.count,
@@ -675,11 +675,10 @@ struct ManagerTrainingState: Codable, Equatable {
         let otherRevisions = preparationRevisions.compactMap { $0 >= 0 && $0 < Int.max ? $0 + 1 : nil }
             + (world.play?.receipts.map(\.resultRevision) ?? [])
         try require(Set(receipts.map(\.resultRevision)).isDisjoint(with: Set(otherRevisions)))
-        let roster = initialPlayers.filter { $0.teamID == world.controlledClubID }
         var previousRevision = 0, previousDate = adoption
         for (index, receipt) in receipts.enumerated() {
             let command = receipt.command, date = try GameDate(receipt.command.expectedGameDate)
-            try command.plan.validate(roster: roster)
+            try command.plan.validate(roster: world.roster(world.controlledClubID, through: command.expectedRevision))
             try require(command.expectedRevision >= previousRevision && command.expectedRevision < Int.max)
             try require(receipt.resultRevision == command.expectedRevision + 1 && receipt.resultRevision <= world.revision)
             try require(date >= previousDate && date >= adoption && date <= current)
@@ -736,7 +735,7 @@ struct ManagerTrainingState: Codable, Equatable {
         }
         if let ai = clubAI {
             let expected = Dictionary(uniqueKeysWithValues: world.rules.teamIDs.filter { $0 != world.controlledClubID }.map { team in
-                (team, ManagerLineupRules.suggest(roster: adoptionPlayers.filter { $0.teamID == team }).rotation)
+                (team, ManagerLineupRules.suggest(roster: world.marketPlayers(adoptionPlayers, through: ai.adoptedRevision, registeredOnly: true).filter { $0.teamID == team }).rotation)
             })
             try require(ai.rotations == expected)
         }
@@ -909,7 +908,15 @@ enum ManagerTrainingError: LocalizedError {
                      coachCards: [ManagerCoachCard] = [], coachLevels: [String: Int] = [:]) throws -> (players: [ManagerWorldPlayer], results: [ManagerTrainingPlayerResult]) {
         _ = try GameDate(date)
         guard Set(players.map(\.id)).count == players.count else { throw ManagerTrainingError.invalidState }
-        try plan.validate(roster: players.filter { $0.teamID == world.controlledClubID })
+        let dayRevision = world.market == nil ? world.revision
+            : world.play?.receipts.first { $0.closedDates.contains(date) }.map { $0.resultRevision - 1 } ?? world.revision
+        let baseRoster = players
+        let players = world.marketPlayers(baseRoster, through: dayRevision)
+        let roster = players.filter { $0.teamID == world.controlledClubID }
+        let ownedIDs = Set(roster.map(\.id))
+        let plan = world.market == nil ? plan : ManagerTrainingPlan(focus: plan.focus,
+            overrides: plan.overrides.filter { ownedIDs.contains($0.playerID) })
+        try plan.validate(roster: roster)
         let workload = try workloads(date: date, world: world)
         guard clubAIVersion == nil || (clubAIVersion == 1 && world.training?.clubAI != nil) else {
             throw ManagerTrainingError.invalidState
@@ -962,6 +969,6 @@ enum ManagerTrainingError: LocalizedError {
                 coachGrowthPercent: !changes.isEmpty && (boost?.growthPercent ?? 0) > 0 ? boost?.growthPercent : nil,
                 coachRecovery: extraRecovery > 0 ? extraRecovery : nil))
         }
-        return (updated, results)
+        return (world.canonicalMarketPlayers(updated), results)
     }
 }

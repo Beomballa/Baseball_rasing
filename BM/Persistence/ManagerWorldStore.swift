@@ -120,6 +120,10 @@ import Foundation
               ManagerCoachStaff.permitsTransition(from: current, to: world) else {
             throw ManagerWorldError.conflict
         }
+        if world.market != current.market {
+            guard let new = world.market?.receipts.last, new.resultRevision == world.revision,
+                  try ManagerTransferRules.apply(new.command, to: current) == world else { throw ManagerWorldError.conflict }
+        }
         let dateReceipt = world.play?.receipts.last.flatMap { receipt -> ManagerPlayReceipt? in
             guard receipt.resultRevision == world.revision, case .date = receipt.command else { return nil }
             return receipt

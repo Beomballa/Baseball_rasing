@@ -442,3 +442,120 @@ import XCTest
         evidence.name = "saved-lineup-identities"; evidence.lifetime = .keepAlways; add(evidence)
     }
 }
+
+extension ManagerLineupTests {
+    func testDomesticTransferSettlementConnectsBothPayrollsAndPreservesPlayedGames() throws {
+        let directory = try folder(); defer { try? FileManager.default.removeItem(at: directory) }
+        let manager = profile()
+        let store = ManagerWorldStore(profileURL: directory.appendingPathComponent("profiles.json"))
+        var world = try store.open(for: manager)
+        XCTAssertFalse(ManagerTransferRules.isOpen(world))
+        func advance(_ kind: ManagerAdvanceDateKind) throws {
+            world = try store.advanceDate(.init(id: UUID(),expectedRevision:world.revision,
+                expectedGameDate:world.gameDate,kind:kind),for:manager)
+        }
+        func play() throws {
+            let lineup = ManagerLineupRules.suggest(in:world)
+            let command = try confirm(lineup,in:world)
+            world = try store.confirmFixture(command,for:manager)
+            world = try store.startMatch(.init(id: UUID(),expectedRevision:world.revision,
+                expectedGameDate:world.gameDate,fixtureID:command.fixtureID,confirmationID:command.id),for:manager)
+            for _ in 0..<20 {
+                guard let running = world.play?.activeMatch else { break }
+                world = try store.advanceMatch(.init(id:UUID(),expectedRevision:world.revision,
+                    expectedGameDate:world.gameDate,fixtureID:command.fixtureID,
+                    expectedEventCount:running.game.events.count),for:manager)
+            }
+            XCTAssertNil(world.play?.activeMatch)
+        }
+        func apply(_ action: ManagerTransferAction) throws {
+            world = try store.transfer(.init(id:UUID(),revision:world.revision,date:world.gameDate,action:action),for:manager)
+        }
+        for round in 1...15 {
+            try play()
+            try advance(round < 15 ? .nextGameDate : .oneDay)
+        }
+        XCTAssertTrue(ManagerTransferRules.isOpen(world))
+        let recorded = try XCTUnwrap(world.play?.matches)
+        XCTAssertEqual(recorded.count,75)
+        let finance = try XCTUnwrap(world.finances)
+        world = try store.saveTrainingPlan(.init(id:UUID(),expectedRevision:world.revision,
+            expectedGameDate:world.gameDate,plan:.init()),for:manager)
+        let our = world.controlledClubID
+        let sale = try XCTUnwrap(ManagerTransferRules.incoming(in:world).first)
+        let priorSeller = try ManagerTransferRules.balance(in:world,team:our)
+        let priorBuyer = try ManagerTransferRules.balance(in:world,team:sale.buyerID)
+        let released = try ManagerTransferRules.releasedSalary(for:sale,in:world)
+        let command = ManagerTransferCommand(id:UUID(),revision:world.revision,date:world.gameDate,action:.accept(sale))
+        world = try store.transfer(command,for:manager)
+        XCTAssertEqual(world,try store.transfer(command,for:manager))
+        XCTAssertEqual(world.roster(our).count,25)
+        XCTAssertFalse(world.ownedRoster(our).contains { $0.id == sale.playerID })
+        XCTAssertEqual(world.roster(sale.buyerID).count,26)
+        XCTAssertTrue(world.ownedRoster(sale.buyerID).contains { $0.id == sale.playerID })
+        let ourSale = try ManagerTransferRules.balance(in:world,team:our)
+        let theirs = try ManagerTransferRules.balance(in:world,team:sale.buyerID)
+        XCTAssertEqual(ourSale.cash,priorSeller.cash+sale.fee)
+        XCTAssertEqual(theirs.cash,priorBuyer.cash-sale.fee)
+        XCTAssertEqual(ourSale.remaining,priorSeller.remaining-released)
+        XCTAssertEqual(ourSale.paid,priorSeller.paid)
+        XCTAssertEqual(theirs.paid,priorBuyer.paid)
+        XCTAssertEqual(world.finances,finance)
+        let candidates = world.rules.teamIDs.filter { $0 != our }.flatMap { world.roster($0) }.map {
+            ManagerTransferRules.conditions(for:$0,in:world,buyer:our)
+        }
+        let purchase = try XCTUnwrap(candidates.first { terms in
+            (try? ManagerTransferRules.proposedChanges(terms,in:world)) != nil &&
+            (try? ManagerTransferRules.requireBudget(terms,in:world)) != nil
+        })
+        try apply(.offer(purchase))
+        let offer = try XCTUnwrap(ManagerTransferRules.openOffers(in:world).first)
+        let held = try ManagerTransferRules.balance(in:world,team:our)
+        XCTAssertEqual(held.cash,ourSale.cash)
+        XCTAssertEqual(held.held,purchase.fee + (try ManagerTransferRules.weeklyCommitment(purchase.weekly,from:world.gameDate)))
+        XCTAssertThrowsError(try apply(.confirm(offer.id,reserve:nil)))
+        try advance(.oneDay)
+        try apply(.confirm(offer.id,reserve:nil))
+        XCTAssertEqual(try ManagerTransferRules.balance(in:world,team:our).held,0)
+        XCTAssertEqual(world.roster(our).count,26)
+        XCTAssertTrue(world.roster(our).contains { $0.id == purchase.playerID })
+
+        let full = world.roster(our)
+        let replacement = try XCTUnwrap(world.rules.teamIDs.filter { $0 != our }.flatMap { world.roster($0) }
+            .lazy.compactMap { player -> ManagerTransferTerms? in
+                var terms = ManagerTransferRules.conditions(for: player,in: world,buyer: our)
+                guard let reserve = full.first(where: { $0.position == player.position && $0.id != purchase.playerID }),
+                      (try? ManagerTransferRules.requireBudget(terms,in: world)) != nil else { return nil }
+                terms.buyerReserveID = reserve.id
+                return (try? ManagerTransferRules.proposedChanges(terms,in: world)) != nil ? terms : nil
+            }.first)
+        let reserveID = try XCTUnwrap(replacement.buyerReserveID)
+        let payrollBefore = try ManagerTransferRules.balance(in:world,team:our)
+        var missingReserve = replacement
+        missingReserve.buyerReserveID = nil
+        let beforeInvalid = world
+        XCTAssertThrowsError(try apply(.offer(missingReserve))) { error in
+            XCTAssertEqual(error as? ManagerTransferError,.illegalRoster)
+        }
+        XCTAssertEqual(try store.load(for:manager),beforeInvalid)
+        try apply(.offer(replacement))
+        let fullOffer = try XCTUnwrap(ManagerTransferRules.openOffers(in:world).first)
+        try advance(.oneDay)
+        let additionalSalary = try ManagerTransferRules.weeklyCommitment(replacement.weekly,from:world.gameDate)
+        try apply(.confirm(fullOffer.id,reserve:reserveID))
+        XCTAssertEqual(world.roster(our).count,26)
+        XCTAssertTrue(world.roster(our).contains { $0.id == replacement.playerID })
+        XCTAssertFalse(world.roster(our).contains { $0.id == reserveID })
+        XCTAssertTrue(world.ownedRoster(our).contains { $0.id == reserveID })
+        XCTAssertEqual(try ManagerTransferRules.balance(in:world,team:our).committed,payrollBefore.committed + additionalSalary)
+        XCTAssertEqual(world.play?.matches,recorded)
+        XCTAssertEqual(try store.load(for:manager),world)
+        try advance(.nextGameDate)
+        try play()
+        let games = try XCTUnwrap(world.play?.matches)
+        XCTAssertEqual(Array(games.prefix(recorded.count)),recorded)
+        XCTAssertTrue(games.suffix(5).contains {
+            $0.game.fixture.includes(our) && ($0.game.home.player(purchase.playerID) != nil || $0.game.away.player(purchase.playerID) != nil)
+        })
+    }
+}

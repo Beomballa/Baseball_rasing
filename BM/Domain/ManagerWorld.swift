@@ -80,7 +80,7 @@ struct ManagerWorldPlayer: Codable, Equatable, Identifiable {
     let id: UUID
     let name: String
     let birthDate: String
-    let number: Int
+    var number: Int
     var teamID: String
     let role: PlayerRole
     let position: String
@@ -132,8 +132,16 @@ struct ManagerWorld: Codable, Equatable, Identifiable {
     var battingSides: ManagerBattingSides? = nil
     var coachStaff: ManagerCoachStaff? = nil
     var finances: ManagerClubFinances? = nil
+    var market: ManagerTransferMarket? = nil
 
-    func roster(_ teamID: String) -> [ManagerWorldPlayer] { players.filter { $0.teamID == teamID } }
+    func roster(_ teamID: String, through revision: Int = .max) -> [ManagerWorldPlayer] {
+        marketPlayers(players, through: revision, registeredOnly: true).filter { $0.teamID == teamID }
+    }
+
+    @MainActor func playableConfirmation(for fixtureID: UUID) -> ManagerConfirmLineupCommand? {
+        guard let confirmation = preparation?.confirmations.first(where: { $0.fixtureID == fixtureID }) else { return nil }
+        return market == nil || ManagerLineupRules.issues(confirmation.lineup,in:self).isEmpty ? confirmation : nil
+    }
     var controlledFixtures: [ManagerWorldFixture] { fixtures.filter { $0.includes(controlledClubID) } }
     var nextFixture: ManagerWorldFixture? {
         let completed = play?.completedFixtureIDs() ?? []
@@ -167,7 +175,7 @@ struct ManagerWorld: Codable, Equatable, Identifiable {
             try require(player.role == .pitcher ? player.position == "P" : FieldPosition(rawValue: player.position) != nil)
         }
         for club in clubs {
-            let roster = roster(club.id)
+            let roster = players.filter { $0.teamID == club.id }
             try require(roster.count == 26 && roster.filter { $0.role == .pitcher }.count == 12)
             try require(Set(roster.map(\.number)).count == 26 && club.playerIDs.count == 26 && Set(club.playerIDs).count == 26)
             try require(Set(club.playerIDs) == Set(roster.map(\.id)))
@@ -195,6 +203,7 @@ struct ManagerWorld: Codable, Equatable, Identifiable {
                 try require(abs(pair.filter { $0.homeID == team }.count - pair.filter { $0.awayID == team }.count) <= 1)
             }
         }
+        try ManagerTransferRules.validate(in: self)
         try battingSides?.validate(in: self)
         try preparation?.validate(in: self)
         try play?.validate(in: self, reusing: completedGames)

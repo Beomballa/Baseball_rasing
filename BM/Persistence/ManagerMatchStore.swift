@@ -11,9 +11,7 @@ import Foundation
               let fixture = current.nextFixture, fixture.id == command.fixtureID, fixture.date == current.gameDate else {
             throw ManagerPlayError.invalidTransition
         }
-        guard let confirmation = current.preparation?.confirmations.first(where: {
-            $0.id == command.confirmationID && $0.fixtureID == fixture.id
-        }) else { throw ManagerPlayError.missingConfirmation }
+        guard let confirmation = current.playableConfirmation(for: fixture.id), confirmation.id == command.confirmationID else { throw ManagerPlayError.missingConfirmation }
         // Adopt only with a successful explicit start; reading or finishing a legacy game never migrates its snapshots.
         var starting = current
         if starting.battingSides == nil {
@@ -251,7 +249,7 @@ import Foundation
         } else if let ai = world.training?.clubAI {
             guard let rotation = ai.rotations[teamID] else { throw ManagerWorldError.invalidFile }
             let selected = try ManagerClubAIRules.select(roster: roster, teamID: teamID,
-                rotation: rotation, scheduledStarterID: play.nextStarters[teamID], settings: ai.settings)
+                rotation: rotation, scheduledStarterID: play.nextStarters[teamID], settings: ai.settings, flexible: world.market?.registrationChanged(through: world.revision) == true)
             lineup = selected.lineup; starter = selected.starterID; decisions.append(selected.decision)
         } else {
             lineup = ManagerLineupRules.suggest(roster: roster)
@@ -259,7 +257,8 @@ import Foundation
             starter = candidate
         }
         let team = ManagerMatchTeam(teamID: teamID, players: roster, lineup: lineup, starterID: starter,
-            battingSides: world.battingSides?.subset(for: roster))
+            battingSides: world.battingSides?.subset(for: roster),
+            registrationVersion: world.market?.registrationChanged(through: world.revision) == true ? 1 : nil)
         try team.validate()
         return team
     }

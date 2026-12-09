@@ -140,8 +140,8 @@ struct ManagerSeasonPlay: Codable, Equatable {
             if let battingChanges = game.battingChanges {
                 try require(battingChanges.managedTeamID == (game.fixture.includes(world.controlledClubID) ? world.controlledClubID : nil))
             }
-            try game.home.validateRoster(in: world, historical: match.completedRevision != nil)
-            try game.away.validateRoster(in: world, historical: match.completedRevision != nil)
+            try game.home.validateRoster(in: world, historical: match.completedRevision != nil, startedRevision: match.startedRevision)
+            try game.away.validateRoster(in: world, historical: match.completedRevision != nil, startedRevision: match.startedRevision)
             try game.home.validateBattingSideSnapshot(in: world, startedRevision: match.startedRevision)
             try game.away.validateBattingSideSnapshot(in: world, startedRevision: match.startedRevision)
             try require(match.startedRevision >= 1 && match.startedRevision <= world.revision)
@@ -178,7 +178,7 @@ struct ManagerSeasonPlay: Codable, Equatable {
                 if let ai {
                     guard let rotation = ai.rotations[team.teamID] else { throw ManagerWorldError.invalidFile }
                     let selected = try ManagerClubAIRules.select(roster: team.players, teamID: team.teamID,
-                        rotation: rotation, scheduledStarterID: cursor, settings: ai.settings)
+                        rotation: rotation, scheduledStarterID: cursor, settings: ai.settings, flexible: team.registrationVersion == 1)
                     try require(team.lineup == selected.lineup && team.starterID == selected.starterID)
                     decisions.append(selected.decision)
                 } else {

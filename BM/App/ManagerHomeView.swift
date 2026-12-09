@@ -233,7 +233,7 @@ struct ManagerHomeView: View {
                     HStack {
                         Text("우리 팀 선발")
                         Spacer()
-                        let confirmation = world.preparation?.confirmations.first { $0.fixtureID == fixture.id }
+                        let confirmation = world.playableConfirmation(for: fixture.id)
                         let game = world.play?.match(fixtureID: fixture.id)?.game
                         let actualStarter = game.map { $0.home.teamID == career.teamID ? $0.home.starterID : $0.away.starterID }
                         let starter = (actualStarter ?? confirmation?.starterID).flatMap { id in world.players.first { $0.id == id } }
@@ -305,7 +305,9 @@ struct ManagerHomeView: View {
     private func financeCard(_ world: ManagerWorld) -> some View {
         let finance = world.finances
         let account = finance?.account(for: career.teamID)
-        let budget: Int? = if let finance, let account, let committed = try? finance.committed(for: account) {
+        let budget: Int? = if world.market != nil {
+            try? ManagerTransferRules.balance(in: world, team: career.teamID).available
+        } else if let finance, let account, let committed = try? finance.committed(for: account) {
             account.openingCash - committed - ManagerCoachUpgradeRules.spent(in: world)
         } else { nil }
         return VStack(alignment: .leading, spacing: 8) {
@@ -322,8 +324,15 @@ struct ManagerHomeView: View {
                 .buttonStyle(ManagementButtonStyle(variant: .secondary, compact: true))
                 .accessibilityIdentifier("managerFinanceOpen")
                 .accessibilityFocused($focused, equals: "finance")
+            marketButton
         }.frame(maxWidth: .infinity, alignment: .leading).padding(12).background(ManagerInfoPalette.panel)
             .overlay(Rectangle().strokeBorder(ManagerInfoPalette.rule)).id("finance")
+    }
+
+    private var marketButton: some View {
+        Button("이적시장 열기") { show("market") }
+            .buttonStyle(ManagementButtonStyle(variant: .secondary, compact: true))
+            .accessibilityIdentifier("managerWorld-market")
     }
 
     private func tacticsBoard(_ world: ManagerWorld) -> some View {
@@ -405,24 +414,18 @@ struct ManagerHomeView: View {
                 Spacer(minLength: 0)
             }
             if key == "roster" {
-                Text("\(world.roster(career.teamID).count)명 · 투수 12명 · 야수 14명")
+                let roster = world.roster(career.teamID)
+                let pitchers = roster.filter { $0.role == .pitcher }.count
+                Text("\(roster.count)명 · 투수 \(pitchers)명 · 야수 \(roster.count - pitchers)명")
                     .managementFont(.label).accessibilityIdentifier("managerRosterCount")
+                if world.leagueID == "domestic-first" { marketButton }
                 ManagerInfoRosterView(world: world, teamID: career.teamID)
-                Button("영입 시장") { show("market") }
-                    .buttonStyle(ManagementButtonStyle(variant: .secondary))
-                    .accessibilityIdentifier("managerWorld-market")
             } else if key == "finance" {
                 ManagerClubFinanceView(world: world, teamID: career.teamID)
-            } else {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("영입·계약 명령 미연결")
-                        .managementFont(.sectionTitle).foregroundStyle(gold)
-                    Text("영입 후보·계약·예산은 아직 연결되지 않았습니다.")
-                        .managementFont(.body).fixedSize(horizontal: false, vertical: true)
-                    Text("이 화면을 열거나 닫아도 선수 능력·피로·진행일은 바뀌지 않습니다.")
-                        .managementFont(.helper).fixedSize(horizontal: false, vertical: true)
-                }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
-                    .background(ManagerInfoPalette.panel)
+            } else if key == "market" {
+                ManagerTransferMarketView(world: world) { command in
+                    accept(try commandStore.transfer(command, for: career))
+                }
             }
         }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
             .background(ManagerInfoPalette.canvas)
@@ -434,7 +437,7 @@ struct ManagerHomeView: View {
                 .buttonStyle(ManagementButtonStyle()).accessibilityIdentifier(record.game.complete ? "managerMatchResult" : "managerMatchResume")
                 .accessibilityValue(qaValue(fixture.id.uuidString))
         } else if fixture.date == world.gameDate {
-            let confirmed = world.preparation?.confirmations.first { $0.fixtureID == fixture.id }
+            let confirmed = world.playableConfirmation(for: fixture.id)
             Button(startFailure == nil ? "경기 시작" : "같은 경기 시작 다시 시도") { start(fixture, world: world) }
                 .buttonStyle(ManagementButtonStyle()).disabled(confirmed == nil || saving || world.play?.activeMatch != nil)
                 .accessibilityIdentifier("managerMatchStart").accessibilityValue(qaValue(fixture.id.uuidString))
@@ -473,7 +476,7 @@ struct ManagerHomeView: View {
     }
 
     private func start(_ fixture: ManagerWorldFixture, world current: ManagerWorld) {
-        guard !saving, let confirmation = current.preparation?.confirmations.first(where: { $0.fixtureID == fixture.id }) else { return }
+        guard !saving, let confirmation = current.playableConfirmation(for: fixture.id) else { return }
         if let startIntent, startIntent.expectedRevision != current.revision || startIntent.expectedGameDate != current.gameDate || startIntent.fixtureID != fixture.id || startIntent.confirmationID != confirmation.id {
             self.startIntent = nil
         }
@@ -569,16 +572,17 @@ private struct ManagerClubFinanceView: View {
 
     var body: some View {
         if let finances = world.finances, let account = finances.account(for: teamID),
-           let months = try? finances.monthlyPayroll(for: account) {
+           let months = try? (world.market == nil ? finances.monthlyPayroll(for: account) : ManagerTransferRules.monthlyPayroll(in: world, team: teamID)) {
+            let marketBalance = world.market.flatMap { _ in try? ManagerTransferRules.balance(in: world, team: teamID) }
             let paid = months.filter(\.paid).reduce(0) { $0 + $1.total }
             let remaining = months.filter { !$0.paid }.reduce(0) { $0 + $1.total }
             let upgrades = teamID == world.controlledClubID ? ManagerCoachUpgradeRules.spent(in: world) : 0
-            let cash = account.openingCash - paid - upgrades
+            let cash = marketBalance?.cash ?? (account.openingCash - paid - upgrades)
             VStack(alignment: .leading, spacing: 12) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("지금 쓸 수 있는 금액").managementFont(.label).foregroundStyle(ManagerInfoPalette.gold)
-                    Text(Self.shortWon(cash - remaining)).managementFont(.metric).monospacedDigit()
-                        .accessibilityLabel(Self.exactWon(cash - remaining))
+                    Text(Self.shortWon(marketBalance?.available ?? (cash - remaining))).managementFont(.metric).monospacedDigit()
+                        .accessibilityLabel(Self.exactWon(marketBalance?.available ?? (cash - remaining)))
                         .accessibilityIdentifier("managerFinanceAvailable")
                     Text("선수에게 지급하기로 한 금액을 뺀 잔액입니다.").managementFont(.helper)
                         .foregroundStyle(ManagerInfoPalette.muted)
@@ -589,6 +593,11 @@ private struct ManagerClubFinanceView: View {
                     amount("누적 급여 지급", paid)
                     amount("누적 코치 강화 지출", upgrades)
                         .accessibilityIdentifier("managerFinanceCoachExpenses")
+                    if let marketBalance {
+                        amount("받은 이적료", marketBalance.feesIn)
+                        amount("지급 이적료", marketBalance.feesOut)
+                        amount("제안 임시 예약", marketBalance.held)
+                    }
                 }.padding(12).background(ManagerInfoPalette.panel).accessibilityIdentifier("managerFinanceBalances")
                 VStack(alignment: .leading, spacing: 10) {
                     Text("월급 일정").managementFont(.sectionTitle).foregroundStyle(ManagerInfoPalette.gold)
@@ -601,18 +610,20 @@ private struct ManagerClubFinanceView: View {
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(12).background(ManagerInfoPalette.panel)
                 DisclosureGroup("선수별 월급 보기") {
                     let displayMonth = months.first(where: { !$0.paid }) ?? months.last
-                    let players = Dictionary(uniqueKeysWithValues: world.roster(teamID).map { ($0.id, $0.name) })
+                    let players = Dictionary(uniqueKeysWithValues: world.players.map { ($0.id, $0.name) })
                     if let displayMonth,
-                       let due = try? finances.playerPayroll(for: account, month: displayMonth.date) {
+                       let due = try? (world.market == nil ? finances.playerPayroll(for: account, month: displayMonth.date) : ManagerTransferRules.playerPayroll(in: world, team: teamID, month: displayMonth.date)) {
                         VStack(alignment: .leading, spacing: 8) {
                             Text(displayMonth.date + (displayMonth.paid ? " 지급 완료" : " 지급 예정"))
                                 .managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
-                            ForEach(account.salaries) { salary in
-                                if let wage = due[salary.playerID] {
+                            ForEach(due.keys.sorted { $0.uuidString < $1.uuidString }, id: \.self) { id in
+                                if let wage = due[id] {
                                     VStack(alignment: .leading, spacing: 3) {
-                                        amount(players[salary.playerID] ?? "선수", wage)
-                                        Text("계약 연봉 " + Self.shortWon(salary.annualWon))
-                                            .managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
+                                        amount(players[id] ?? "선수", wage)
+                                        if world.market == nil, let salary = account.salaries.first(where: { $0.playerID == id }) {
+                                            Text("계약 연봉 " + Self.shortWon(salary.annualWon))
+                                                .managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
+                                        }
                                     }
                                 }
                             }

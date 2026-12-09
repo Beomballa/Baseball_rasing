@@ -93,11 +93,16 @@ enum ManagerCoachUpgradeRules {
         }
     }
 
-    static func budget(in world: ManagerWorld, revision: Int, spent: Int) throws -> ManagerCoachUpgradeBudget {
+    @MainActor static func budget(in world: ManagerWorld, revision: Int, spent: Int) throws -> ManagerCoachUpgradeBudget {
         guard let finance = world.finances, finance.adoptedRevision <= revision,
               let account = finance.account(for: world.controlledClubID) else { throw ManagerCoachUpgradeError.financeNotReady }
         let limit = ((account.openingCash - account.payrollLimit) * 15 / 100 / 10_000) * 10_000
         // Paid salary and the remaining salary obligation add up to this fixed commitment.
+        if world.market != nil {
+            let balance = try ManagerTransferRules.balance(in: world, team: world.controlledClubID,
+                through: revision, ignoringCoachSpend: true)
+            return .init(seasonLimit: limit, spent: spent, operatingAvailable: balance.available - spent)
+        }
         let committed = try finance.committed(for: account)
         return .init(seasonLimit: limit, spent: spent, operatingAvailable: account.openingCash - committed - spent)
     }

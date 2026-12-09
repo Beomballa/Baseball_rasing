@@ -63,11 +63,14 @@ enum ManagerClubAIError: LocalizedError {
     }
 
     static func select(roster: [ManagerWorldPlayer], teamID: String, rotation: [UUID],
-                       scheduledStarterID: UUID?, settings: ManagerClubAISettings)
+                       scheduledStarterID: UUID?, settings: ManagerClubAISettings, flexible: Bool = false)
         throws -> (lineup: ManagerLineup, starterID: UUID, decision: ManagerClubAILineupDecision) {
         try settings.validate()
-        try validateRoster(roster, teamID: teamID)
+        try validateRoster(roster, teamID: teamID, flexible: flexible)
         let players = Dictionary(uniqueKeysWithValues: roster.map { ($0.id, $0) })
+        let rotation: [UUID] = if flexible {
+            Array((rotation.filter { players[$0]?.role == .pitcher } + ManagerLineupRules.suggest(roster: roster).rotation.filter { !rotation.contains($0) }).prefix(5))
+        } else { rotation }
         guard rotation.count == 5, Set(rotation).count == 5,
               rotation.allSatisfy({ players[$0]?.role == .pitcher }) else { throw ManagerClubAIError.invalidRotation }
         let batters = roster.filter { $0.role == .batter }
@@ -118,7 +121,7 @@ enum ManagerClubAIError: LocalizedError {
         var rotations: [String: [UUID]] = [:]
         for teamID in teams where teamID != world.controlledClubID {
             let roster = world.roster(teamID)
-            try validateRoster(roster, teamID: teamID)
+            try validateRoster(roster, teamID: teamID, flexible: world.market?.registrationChanged(through: world.revision) == true)
             let rotation = ManagerLineupRules.suggest(roster: roster).rotation
             guard rotation.count == 5, Set(rotation).count == 5 else { throw ManagerClubAIError.invalidRotation }
             rotations[teamID] = rotation
@@ -126,12 +129,12 @@ enum ManagerClubAIError: LocalizedError {
         return rotations
     }
 
-    private static func validateRoster(_ roster: [ManagerWorldPlayer], teamID: String) throws {
+    private static func validateRoster(_ roster: [ManagerWorldPlayer], teamID: String, flexible: Bool = false) throws {
         let positions = Set(FieldPosition.allCases.map(\.rawValue))
-        guard ManagerCareerStore.teamIDs.contains(teamID), roster.count == 26, Set(roster.map(\.id)).count == roster.count,
+        let legal = flexible ? ManagerTransferRules.legal(roster)
+            : roster.count == 26 && roster.filter({ $0.role == .pitcher }).count == 12 && roster.filter({ $0.role == .batter }).count == 14
+        guard ManagerCareerStore.teamIDs.contains(teamID), legal, Set(roster.map(\.id)).count == roster.count,
               Set(roster.map(\.number)).count == roster.count,
-              roster.filter({ $0.role == .pitcher }).count == 12,
-              roster.filter({ $0.role == .batter }).count == 14,
               roster.allSatisfy({ $0.teamID == teamID && (1...26).contains($0.number)
                   && !$0.name.isEmpty && $0.name.count <= 12 && (0...100).contains($0.fatigue)
                   && $0.abilities.values.allSatisfy { $0.isFinite && (0...100).contains($0) }

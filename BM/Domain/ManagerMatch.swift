@@ -29,11 +29,12 @@ struct ManagerMatchTeam: Codable, Equatable {
     let lineup: ManagerLineup
     let starterID: UUID
     let battingSides: [String: ManagerBattingSide]?
+    let registrationVersion: Int?
 
     init(teamID: String, players: [ManagerWorldPlayer], lineup: ManagerLineup, starterID: UUID,
-         battingSides: [String: ManagerBattingSide]? = nil) {
+         battingSides: [String: ManagerBattingSide]? = nil, registrationVersion: Int? = nil) {
         self.teamID = teamID; self.players = players; self.lineup = lineup; self.starterID = starterID
-        self.battingSides = battingSides
+        self.battingSides = battingSides; self.registrationVersion = registrationVersion
     }
 
     func player(_ id: UUID) -> ManagerWorldPlayer? { players.first { $0.id == id } }
@@ -41,15 +42,16 @@ struct ManagerMatchTeam: Codable, Equatable {
 
     @MainActor func validate() throws {
         if let battingSides {
-            guard battingSides.count == 26, Set(battingSides.keys) == Set(players.map { $0.id.uuidString }) else {
+            guard battingSides.count == players.count, Set(battingSides.keys) == Set(players.map { $0.id.uuidString }) else {
                 throw ManagerMatchError.invalidRecord
             }
         }
         let positions = Set(FieldPosition.allCases.map(\.rawValue))
         let batters = Set(players.filter { $0.role == .batter }.map(\.id))
         let pitchers = Set(players.filter { $0.role == .pitcher }.map(\.id))
-        guard !teamID.isEmpty, players.count == 26, Set(players.map(\.id)).count == 26,
-              batters.count == 14, pitchers.count == 12,
+        let legalCount = registrationVersion == 1 ? ManagerTransferRules.legal(players)
+            : registrationVersion == nil && players.count == 26 && batters.count == 14 && pitchers.count == 12
+        guard !teamID.isEmpty, legalCount, Set(players.map(\.id)).count == players.count,
               players.allSatisfy({ $0.teamID == teamID && !$0.name.isEmpty && (0...100).contains($0.fatigue)
                   && $0.abilities.values.allSatisfy { $0.isFinite && (0...100).contains($0) }
                   && ($0.role == .pitcher ? $0.position == "P" : positions.contains($0.position)) }),
@@ -66,14 +68,19 @@ struct ManagerMatchTeam: Codable, Equatable {
     }
 
     /// Completed games retain their original team and ability snapshot; active games still lock the current roster.
-    func validateRoster(in world: ManagerWorld, historical: Bool) throws {
+    func validateRoster(in world: ManagerWorld, historical: Bool, startedRevision: Int = .max) throws {
+        let changed = world.market?.registrationChanged(through: startedRevision - 1) == true
+        guard registrationVersion == (changed ? 1 : nil) else { throw ManagerWorldError.invalidFile }
+        let roster = world.roster(teamID, through: startedRevision - 1)
         guard historical else {
             guard players == world.roster(teamID) else { throw ManagerWorldError.invalidFile }
             return
         }
         guard Set(world.players.map(\.id)).count == world.players.count,
               Set(players.map(\.number)).count == players.count else { throw ManagerWorldError.invalidFile }
-        let current = Dictionary(uniqueKeysWithValues: world.players.map { ($0.id, $0) })
+        let identity = changed ? roster : world.players
+        if changed && Set(players.map(\.id)) != Set(roster.map(\.id)) { throw ManagerWorldError.invalidFile }
+        let current = Dictionary(uniqueKeysWithValues: identity.map { ($0.id, $0) })
         guard players.allSatisfy({ saved in
             current[saved.id].map { saved.hasSameIdentity(as: $0) } == true
         }) else { throw ManagerWorldError.invalidFile }

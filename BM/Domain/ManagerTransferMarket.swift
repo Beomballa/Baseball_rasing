@@ -1,0 +1,481 @@
+import Foundation
+
+enum ManagerTransferRole: String, Codable, CaseIterable {
+    case regular = "주전 우선", rotation = "로테이션", development = "육성"
+    case starter = "선발 로테이션", bullpen = "불펜 중심", competition = "경쟁"
+
+    static func choices(for player: ManagerWorldPlayer) -> [Self] {
+        player.role == .pitcher ? [.starter, .bullpen, .competition] : [.regular, .rotation, .development]
+    }
+}
+
+struct ManagerTransferTerms: Codable, Equatable {
+    let playerID: UUID
+    let buyerID: String
+    let sellerID: String
+    let fee: Int
+    let weekly: Int
+    let role: ManagerTransferRole
+    var buyerReserveID: UUID?
+}
+
+enum ManagerTransferAction: Codable, Equatable {
+    case offer(ManagerTransferTerms)
+    case confirm(UUID, reserve: UUID?)
+    case accept(ManagerTransferTerms)
+    case withdraw(UUID)
+    case reject(UUID)
+    case register(UUID, replacing: UUID?)
+}
+
+struct ManagerTransferCommand: Codable, Equatable, Identifiable {
+    let id: UUID
+    let revision: Int
+    let date: String
+    let action: ManagerTransferAction
+}
+
+struct ManagerTransferRegistration: Codable, Equatable {
+    let playerID: UUID
+    let teamID: String
+    let number: Int
+    let active: Bool
+}
+
+struct ManagerTransferReceipt: Codable, Equatable, Identifiable {
+    let command: ManagerTransferCommand
+    let deal: ManagerTransferTerms?
+    let registrations: [ManagerTransferRegistration]
+    var id: UUID { command.id }
+    var resultRevision: Int { command.revision + 1 }
+}
+
+struct ManagerTransferMarket: Codable, Equatable {
+    var version = 1
+    var receipts: [ManagerTransferReceipt] = []
+    var deals: [ManagerTransferReceipt] { receipts.filter { $0.deal != nil } }
+    func rosterChanges(through revision: Int = .max) -> [UUID: ManagerTransferRegistration] {
+        receipts.lazy.filter { $0.resultRevision <= revision }.flatMap(\.registrations).reduce(into: [:]) {
+            $0[$1.playerID] = $1
+        }
+    }
+    func registrationChanged(through revision: Int) -> Bool {
+        receipts.contains { $0.resultRevision <= revision && !$0.registrations.isEmpty }
+    }
+}
+
+extension ManagerWorld {
+    func marketPlayers(_ original: [ManagerWorldPlayer], through revision: Int = .max,
+                       registeredOnly: Bool = false) -> [ManagerWorldPlayer] {
+        guard let market, market.registrationChanged(through: revision) else { return original }
+        let updates = market.rosterChanges(through: revision)
+        return original.compactMap { player in
+            guard let entry = updates[player.id] else { return player }
+            if registeredOnly && !entry.active { return nil }
+            var projected = player
+            projected.teamID = entry.teamID; projected.number = entry.number
+            return projected
+        }
+    }
+
+    func canonicalMarketPlayers(_ adjusted: [ManagerWorldPlayer]) -> [ManagerWorldPlayer] {
+        guard market?.registrationChanged(through: revision) == true else { return adjusted }
+        return zip(players, adjusted).map { original, updated in
+            var result = updated
+            result.teamID = original.teamID; result.number = original.number
+            return result
+        }
+    }
+
+    func ownedRoster(_ team: String) -> [ManagerWorldPlayer] {
+        marketPlayers(players).filter { $0.teamID == team }
+    }
+}
+
+enum ManagerTransferError: LocalizedError {
+    case closed, stale, noFinance, illegalRoster, insufficient, duplicate, pending, refused, invalid
+    var errorDescription: String? {
+        switch self {
+        case .closed: "이적시장 열림 상태와 관련 구단의 경기 진행 여부를 확인해 주세요."
+        case .stale: "최신 선수단과 조건을 확인한 뒤 다시 시도해 주세요."
+        case .noFinance: "날짜를 진행해 구단 재정 원장을 먼저 시작해 주세요."
+        case .illegalRoster: "26명 등록 상한 또는 합법적인 타순·수비·선발 구성 조건을 충족하지 못했습니다. 예비 명단이나 다른 후보를 확인해 주세요."
+        case .insufficient: "이적료와 남은 급여를 반영하면 한쪽 구단의 가용 자금 또는 급여 한도가 부족합니다."
+        case .duplicate: "같은 선수의 진행 중 제안이 있습니다."
+        case .pending: "게임 날짜를 한 번 이상 진행해 심사 결과를 확인해 주세요."
+        case .refused: "구단 또는 선수가 이적료·주급·역할 조건을 수락하지 않았습니다."
+        case .invalid: "선수 소속과 계약 조건을 확인해 주세요."
+        }
+    }
+}
+
+struct ManagerTransferBalance {
+    let cash: Int
+    let committed: Int
+    let paid: Int
+    let held: Int
+    let heldPayroll: Int
+    let payrollLimit: Int
+    let feesIn: Int
+    let feesOut: Int
+    var remaining: Int { committed - paid }
+    var available: Int { cash - remaining - held }
+}
+
+@MainActor enum ManagerTransferRules {
+    static let opening = "2026-06-25"
+    static let closing = "2026-07-05"
+    static let seasonEnd = "2026-12-31"
+    static let maxFee = 2_000_000_000
+    static let maxWeekly = 30_000_000
+
+    static func isOpen(_ world: ManagerWorld) -> Bool {
+        guard world.leagueID == "domestic-first", (opening...closing).contains(world.gameDate) else { return false }
+        let completed = world.play?.completedFixtureIDs() ?? []
+        let round = world.fixtures.filter { $0.round == 15 }
+        return round.count == 5 && round.allSatisfy { completed.contains($0.id) }
+    }
+
+    static func legal(_ roster: [ManagerWorldPlayer]) -> Bool {
+        let pitchers = roster.filter { $0.role == .pitcher }.count
+        return roster.count <= 26 && pitchers >= 6 && roster.count - pitchers >= 9
+            && Set(roster.map(\.number)).count == roster.count
+            && Set(roster.filter { $0.role == .batter }.map(\.position)).isSuperset(of: Set(FieldPosition.allCases.map(\.rawValue)))
+    }
+
+    static func through(_ world: ManagerWorld, revision: Int) -> [ManagerTransferReceipt] {
+        world.market?.receipts.filter { $0.resultRevision <= revision } ?? []
+    }
+
+    static func openOffers(in world: ManagerWorld, revision: Int = .max, on date: String? = nil) -> [ManagerTransferReceipt] {
+        let revision = min(revision, world.revision), date = date ?? world.gameDate
+        guard (opening...closing).contains(date) else { return [] }
+        let records = through(world, revision: revision)
+        let consumed = Set(records.compactMap { entry -> UUID? in
+            switch entry.command.action {
+            case let .confirm(id, _), let .withdraw(id): id
+            default: nil
+            }
+        })
+        return records.filter { entry in
+            if case .offer = entry.command.action { return !consumed.contains(entry.id) }
+            return false
+        }
+    }
+
+    static func weeklyCommitment(_ weekly: Int, from date: String) throws -> Int {
+        guard (1...maxWeekly).contains(weekly), date <= seasonEnd else { throw ManagerTransferError.invalid }
+        let days = try GameDate(date).days(to: GameDate("2027-01-01"))
+        return (weekly * days + 6) / 7
+    }
+
+    private struct PayPeriod {
+        let playerID: UUID
+        let team: String
+        let rate: Int
+        let denominator: Int
+        let start: GameDate
+        var end: GameDate
+        func through(_ day: GameDate) -> Int {
+            let elapsed = max(0, start.days(to: min(end, day.adding(days: 1))))
+            let cutoff = day.adding(days: 1)
+            let finalRounding = cutoff > end || (cutoff == end && end.description == "2027-01-01")
+            return (rate * elapsed + (finalRounding ? denominator - 1 : 0)) / denominator
+        }
+    }
+
+    private static func periods(in world: ManagerWorld, through revision: Int) throws -> [PayPeriod] {
+        guard let finance = world.finances, finance.adoptedRevision <= revision else { throw ManagerTransferError.noFinance }
+        let start = try GameDate(finance.startsOn), end = try GameDate("2027-01-01")
+        let days = try GameDate("2026-01-01").days(to: end)
+        var periods = finance.accounts.flatMap { team in
+            team.salaries.map { PayPeriod(playerID: $0.playerID, team: team.teamID, rate: $0.annualWon,
+                denominator: days, start: start, end: end) }
+        }
+        for receipt in through(world, revision: revision) {
+            guard let deal = receipt.deal else { continue }
+            let date = try GameDate(receipt.command.date)
+            guard let index = periods.lastIndex(where: { $0.team == deal.sellerID && $0.playerID == deal.playerID && $0.end == end }),
+                  date >= periods[index].start else { throw ManagerTransferError.invalid }
+            periods[index].end = date
+            periods.append(.init(playerID: deal.playerID, team: deal.buyerID, rate: deal.weekly,
+                                 denominator: 7, start: date, end: end))
+        }
+        return periods
+    }
+
+    private static func coachSpent(in world: ManagerWorld, team: String, revision: Int) -> Int {
+        guard team == world.controlledClubID else { return 0 }
+        return (world.coachStaff?.presetCommands ?? []).reduce(0) { total, entry in
+            if entry.expectedRevision < revision, case let .upgrade(result) = entry.action { return total + result.quote.costWon }
+            return total
+        }
+    }
+
+    static func balance(in world: ManagerWorld, team: String, through revision: Int = .max,
+                        on date: String? = nil, ignoring offerID: UUID? = nil, ignoringCoachSpend: Bool = false) throws -> ManagerTransferBalance {
+        guard let finance = world.finances, let account = finance.account(for: team) else { throw ManagerTransferError.noFinance }
+        let revision = min(revision, world.revision)
+        let periods = try periods(in: world, through: revision).filter { $0.team == team }
+        let last = try finance.payroll.last(where: { $0.resultRevision <= revision }).map { try GameDate($0.paidThrough) }
+        let paid = last.map { day in periods.reduce(0) { $0+$1.through(day) } } ?? 0
+        let end = try GameDate(seasonEnd)
+        let committed = periods.reduce(0) { $0+$1.through(end) }
+        let deals = through(world, revision: revision).compactMap(\.deal)
+        let received = deals.filter { $0.sellerID == team }.reduce(0) { $0+$1.fee }
+        let sent = deals.filter { $0.buyerID == team }.reduce(0) { $0+$1.fee }
+        let onDate = date ?? (revision == world.revision ? world.gameDate : world.play?.receipts.last(where: { $0.resultRevision <= revision })?.resultingGameDate ?? world.startDate)
+        let holds = try openOffers(in: world, revision: revision, on: onDate).filter { $0.id != offerID }.reduce(into: (fees:0, wages:0)) { value, receipt in
+            guard case let .offer(terms) = receipt.command.action, terms.buyerID == team else { return }
+            value.fees += terms.fee
+            value.wages += try weeklyCommitment(terms.weekly, from: receipt.command.date)
+        }
+        let cash = account.openingCash + received - sent - paid
+            - (ignoringCoachSpend ? 0 : coachSpent(in: world, team: team, revision: revision))
+        return .init(cash: cash, committed: committed, paid: paid, held: holds.fees + holds.wages, heldPayroll: holds.wages,
+                     payrollLimit: account.payrollLimit, feesIn: received, feesOut: sent)
+    }
+
+    static func monthlyPayroll(in world: ManagerWorld, team: String) throws -> [ManagerMonthlyPayroll] {
+        guard let finance = world.finances else { throw ManagerTransferError.noFinance }
+        let periods = try periods(in: world, through: world.revision).filter { $0.team == team }
+        var previous = 0
+        let paid = Set(finance.payroll.map(\.paidThrough))
+        return try ManagerClubFinanceRules.paymentDates(starting: finance.startsOn).map { day in
+            let total = periods.reduce(0) { $0+$1.through(day) }
+            defer { previous = total }
+            return .init(date: day.description, total: total-previous, paid: paid.contains(day.description))
+        }
+    }
+
+    static func playerPayroll(in world: ManagerWorld, team: String, month: String) throws -> [UUID: Int] {
+        guard let finance = world.finances else { throw ManagerTransferError.noFinance }
+        let months = try ManagerClubFinanceRules.paymentDates(starting: finance.startsOn)
+        guard let index = months.firstIndex(where: { $0.description == month }) else { return [:] }
+        let day = months[index], previous = index > 0 ? months[index-1] : nil
+        return try periods(in: world, through: world.revision).filter { $0.team == team }.reduce(into: [:]) { result, period in
+            let amount = period.through(day) - (previous.map { period.through($0) } ?? 0)
+            if amount > 0 { result[period.playerID, default: 0] += amount }
+        }
+    }
+
+    static func conditions(for player: ManagerWorldPlayer, in world: ManagerWorld, buyer: String) -> ManagerTransferTerms {
+        let values = player.role == .pitcher ? [player.abilities.velocity, player.abilities.control, player.abilities.stamina]
+            : [player.abilities.contact, player.abilities.power, player.abilities.defense]
+        let score = Int(values.reduce(0,+)/Double(values.count))
+        let annual = world.finances?.accounts.lazy.flatMap(\.salaries).first(where: { $0.playerID == player.id })?.annualWon ?? 100_000_000
+        return .init(playerID: player.id, buyerID: buyer, sellerID: player.teamID,
+                     fee: (30 + score) * 1_000_000, weekly: max(200_000, annual / 52 / 10_000 * 10_000),
+                     role: ManagerTransferRole.choices(for: player)[0])
+    }
+
+    static func incomingID(_ offer: ManagerTransferTerms) -> UUID {
+        ManagerWorldGeneration.identity("manager-transfer-incoming/2026/" + offer.buyerID + "/" + offer.playerID.uuidString)
+    }
+
+    static func incoming(in world: ManagerWorld) -> [ManagerTransferTerms] {
+        guard isOpen(world), world.finances != nil else { return [] }
+        let used = Set((world.market?.receipts ?? []).compactMap { record -> UUID? in
+            switch record.command.action {
+            case let .reject(id): return id
+            case let .accept(terms): return incomingID(terms)
+            default: return nil
+            }
+        })
+        return Array(world.ownedRoster(world.controlledClubID).suffix(10).compactMap { player in
+            let targets = world.rules.teamIDs.filter { $0 != player.teamID }
+            for buyer in targets {
+                let terms = conditions(for: player, in: world, buyer: buyer)
+                if !used.contains(incomingID(terms)), (try? proposedChanges(terms,in: world)) != nil,
+                   (try? requireBudget(terms, in: world)) != nil { return terms }
+            }
+            return nil as ManagerTransferTerms?
+        }.prefix(3))
+    }
+
+    private static func requireTerms(_ terms: ManagerTransferTerms, in world: ManagerWorld) throws -> ManagerWorldPlayer {
+        guard terms.buyerID != terms.sellerID, world.rules.teamIDs.contains(terms.buyerID),
+              world.rules.teamIDs.contains(terms.sellerID),
+              [terms.buyerID,terms.sellerID].contains(world.controlledClubID),
+              (0...maxFee).contains(terms.fee), (1...maxWeekly).contains(terms.weekly),
+              let player = world.ownedRoster(terms.sellerID).first(where: { $0.id == terms.playerID }),
+              ManagerTransferRole.choices(for: player).contains(terms.role) else { throw ManagerTransferError.invalid }
+        return player
+    }
+
+    static func requireBudget(_ terms: ManagerTransferTerms, in world: ManagerWorld, ignoring offerID: UUID? = nil) throws {
+        let newWages = try weeklyCommitment(terms.weekly, from: world.gameDate)
+        let buyer = try balance(in: world, team: terms.buyerID, ignoring: offerID)
+        guard buyer.available >= terms.fee + newWages,
+              buyer.committed + buyer.heldPayroll + newWages <= buyer.payrollLimit else { throw ManagerTransferError.insufficient }
+    }
+
+    static func releasedSalary(for terms: ManagerTransferTerms, in world: ManagerWorld) throws -> Int {
+        let end = try GameDate(seasonEnd), date = try GameDate(world.gameDate)
+        return try periods(in: world, through: world.revision).filter {
+            $0.playerID == terms.playerID && $0.team == terms.sellerID && $0.end > date
+        }.reduce(0) { total, period in
+            var closed = period
+            closed.end = date
+            return total + period.through(end) - closed.through(end)
+        }
+    }
+
+    private static func registration(_ player: ManagerWorldPlayer, active: Bool) -> ManagerTransferRegistration {
+        .init(playerID: player.id, teamID: player.teamID, number: player.number, active: active)
+    }
+
+    static func proposedChanges(_ terms: ManagerTransferTerms, in world: ManagerWorld) throws -> [ManagerTransferRegistration] {
+        var player = try requireTerms(terms, in: world)
+        let seller = world.roster(terms.sellerID).filter { $0.id != player.id }
+        guard legal(seller) else { throw ManagerTransferError.illegalRoster }
+        let buyer = world.roster(terms.buyerID)
+        player.teamID = terms.buyerID
+        let selected: ManagerWorldPlayer?
+        if let id = terms.buyerReserveID {
+            guard terms.buyerID == world.controlledClubID, let reserved = buyer.first(where: { $0.id == id }) else {
+                throw ManagerTransferError.illegalRoster
+            }
+            selected = reserved
+        } else if buyer.count >= 26 {
+            guard terms.buyerID != world.controlledClubID else { throw ManagerTransferError.illegalRoster }
+            selected = buyer.reversed().filter { $0.position == player.position }.first { candidate in
+                legal(buyer.filter { $0.id != candidate.id } + [playerWithNumber(player,candidate.number)])
+            }
+            guard selected != nil else { throw ManagerTransferError.illegalRoster }
+        } else { selected = nil }
+        let remaining = buyer.filter { $0.id != selected?.id }
+        let used = Set(remaining.map(\.number))
+        guard let number = (1...26).first(where: { !used.contains($0) }) else { throw ManagerTransferError.illegalRoster }
+        player.number = number
+        guard legal(remaining + [player]) else { throw ManagerTransferError.illegalRoster }
+        return (selected.map { [registration($0,active:false)] } ?? []) + [registration(player,active:true)]
+    }
+
+    private static func playerWithNumber(_ p: ManagerWorldPlayer, _ number: Int) -> ManagerWorldPlayer {
+        var copy = p; copy.number = number; return copy
+    }
+
+    static func apply(_ command: ManagerTransferCommand, to world: ManagerWorld) throws -> ManagerWorld {
+        if let old = world.market?.receipts.first(where: { $0.id == command.id }) {
+            guard old.command == command else { throw ManagerTransferError.stale }
+            return world
+        }
+        guard command.revision >= 0, command.revision < Int.max, command.revision == world.revision,
+              command.date == world.gameDate else { throw ManagerTransferError.stale }
+        guard isOpen(world), world.play?.activeMatch == nil else { throw ManagerTransferError.closed }
+        guard world.finances != nil else { throw ManagerTransferError.noFinance }
+        let existing = openOffers(in: world)
+        var deal: ManagerTransferTerms?, changes: [ManagerTransferRegistration] = []
+        switch command.action {
+        case let .offer(terms):
+            _ = try requireTerms(terms, in: world)
+            guard !existing.contains(where: { if case let .offer(other) = $0.command.action { other.playerID == terms.playerID } else { false } }) else {
+                throw ManagerTransferError.duplicate
+            }
+            try requireBudget(terms, in: world)
+            _ = try proposedChanges(terms, in: world)
+        case let .confirm(id, reserve):
+            guard let entry = existing.first(where: { $0.id == id }), case var .offer(terms) = entry.command.action else { throw ManagerTransferError.stale }
+            guard entry.command.date < world.gameDate else { throw ManagerTransferError.pending }
+            let player = try requireTerms(terms, in: world)
+            let asking = conditions(for: player, in: world, buyer: terms.buyerID)
+            guard terms.weekly >= asking.weekly,
+                  terms.buyerID == world.controlledClubID ? terms.fee >= asking.fee : terms.fee <= asking.fee * 11 / 10 else {
+                throw ManagerTransferError.refused
+            }
+            terms.buyerReserveID = reserve ?? terms.buyerReserveID
+            try requireBudget(terms, in: world, ignoring: id)
+            changes = try proposedChanges(terms, in: world); deal = terms
+        case let .accept(terms):
+            guard incoming(in: world).contains(terms) else { throw ManagerTransferError.stale }
+            try requireBudget(terms, in: world)
+            changes = try proposedChanges(terms,in:world); deal = terms
+        case let .withdraw(id):
+            guard existing.contains(where: { $0.id == id }) else { throw ManagerTransferError.stale }
+        case let .reject(id):
+            guard incoming(in: world).contains(where: { incomingID($0) == id }) else { throw ManagerTransferError.stale }
+        case let .register(id, replacing):
+            changes = try registrationChanges(id, replacing: replacing, in: world)
+        }
+        var next = world
+        var market = world.market ?? ManagerTransferMarket()
+        market.receipts.append(.init(command: command, deal: deal, registrations: changes))
+        next.market = market
+        next.revision += 1
+        return next
+    }
+
+    private static func registrationChanges(_ id: UUID, replacing: UUID?, in world: ManagerWorld) throws -> [ManagerTransferRegistration] {
+            let own = world.controlledClubID, roster = world.roster(own)
+            guard var player = world.ownedRoster(own).first(where: { $0.id == id }),
+                  !roster.contains(where: { $0.id == id }) else { throw ManagerTransferError.illegalRoster }
+            let outgoing = roster.first { $0.id == replacing }
+            guard replacing == nil || outgoing != nil else { throw ManagerTransferError.illegalRoster }
+            let remaining = roster.filter { $0.id != outgoing?.id }, used = Set(remaining.map(\.number))
+            guard let number = (1...26).first(where: { !used.contains($0) }) else { throw ManagerTransferError.illegalRoster }
+            player.number = number
+            guard legal(remaining + [player]) else { throw ManagerTransferError.illegalRoster }
+            return (outgoing.map { [registration($0,active:false)] } ?? []) + [registration(player,active:true)]
+    }
+
+    static func validate(in world: ManagerWorld) throws {
+        guard let market = world.market else { return }
+        guard market.version == 1, !market.receipts.isEmpty, world.finances != nil else { throw ManagerTransferError.invalid }
+        var previous = -1, date = opening, ids = Set<UUID>(), taken = Set<UUID>()
+        var projected = world
+        projected.market = ManagerTransferMarket()
+        let allIDs = Set(world.players.map(\.id))
+        let otherIDs = Set((world.play?.receipts.map(\.id) ?? []) + (world.preparation?.commandIDs ?? [])
+            + (world.training?.receipts.map(\.id) ?? []) + (world.coachStaff?.presetCommands?.map(\.id) ?? []))
+        for record in market.receipts {
+            let command = record.command
+            guard ids.insert(command.id).inserted, !otherIDs.contains(command.id), command.revision > previous, command.revision < world.revision,
+                  world.finances.map({ $0.adoptedRevision <= command.revision }) == true,
+                  world.play?.matches.contains(where: { $0.startedRevision <= command.revision &&
+                      ($0.completedRevision ?? Int.max) > command.revision }) != true,
+                  command.date >= date, command.date <= world.gameDate, (opening...closing).contains(command.date),
+                  record.registrations.count <= 2, Set(record.registrations.map(\.playerID)).count == record.registrations.count,
+                  record.registrations.allSatisfy({ allIDs.contains($0.playerID) && world.rules.teamIDs.contains($0.teamID)
+                      && (1...26).contains($0.number) }) else { throw ManagerTransferError.invalid }
+            projected.gameDate = command.date; projected.revision = command.revision
+            switch command.action {
+            case let .offer(terms):
+                _ = try requireTerms(terms,in:projected)
+                guard record.deal == nil && record.registrations.isEmpty else { throw ManagerTransferError.invalid }
+            case let .confirm(id,reserve):
+                guard taken.insert(id).inserted, let entry = projected.market?.receipts.first(where: { $0.id == id }),
+                      entry.command.date < command.date, case var .offer(terms) = entry.command.action else { throw ManagerTransferError.invalid }
+                terms.buyerReserveID = reserve ?? terms.buyerReserveID
+                guard record.deal == terms, record.registrations == (try proposedChanges(terms,in:projected)) else { throw ManagerTransferError.invalid }
+            case let .accept(terms):
+                guard terms.sellerID == world.controlledClubID, taken.insert(incomingID(terms)).inserted,
+                      record.deal == terms, record.registrations == (try proposedChanges(terms,in:projected)) else { throw ManagerTransferError.invalid }
+            case let .withdraw(id):
+                guard taken.insert(id).inserted,
+                      projected.market?.receipts.contains(where: { entry in
+                          guard entry.id == id, case .offer = entry.command.action else { return false }
+                          return true
+                      }) == true,
+                      record.deal == nil && record.registrations.isEmpty else { throw ManagerTransferError.invalid }
+            case let .reject(id):
+                guard taken.insert(id).inserted && record.deal == nil && record.registrations.isEmpty else { throw ManagerTransferError.invalid }
+            case let .register(id,replacing):
+                guard record.deal == nil, record.registrations == (try registrationChanges(id,replacing:replacing,in:projected)) else {
+                    throw ManagerTransferError.invalid
+                }
+            }
+            projected.market?.receipts.append(record)
+            previous = command.revision; date = command.date
+        }
+    }
+}
+
+@MainActor extension ManagerWorldStore {
+    func transfer(_ command: ManagerTransferCommand, for career: ManagerCareer) throws -> ManagerWorld {
+        guard let current = try load(for: career) else { throw ManagerWorldError.missingWorld }
+        let next = try ManagerTransferRules.apply(command, to: current)
+        if next.revision != current.revision { try commit(next, for: career, expectedRevision: current.revision) }
+        return next
+    }
+}

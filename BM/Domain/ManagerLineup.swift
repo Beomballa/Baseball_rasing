@@ -106,7 +106,7 @@ struct ManagerPreparationState: Codable, Equatable {
             try require(defaults.expectedRevision >= 0 && defaults.expectedRevision < world.revision)
             let date = try GameDate(defaults.expectedGameDate)
             try require(date >= start && date <= current)
-            try require(ManagerLineupRules.issues(defaults.lineup, in: world).isEmpty)
+            try require(ManagerLineupRules.issues(defaults.lineup, roster: world.roster(world.controlledClubID, through: defaults.expectedRevision)).isEmpty)
         }
         for command in confirmations {
             try require(command.expectedRevision >= 0 && command.expectedRevision < world.revision)
@@ -117,7 +117,7 @@ struct ManagerPreparationState: Codable, Equatable {
             if let played {
                 roster = played.game.home.teamID == world.controlledClubID ? played.game.home.players : played.game.away.players
             } else {
-                roster = world.roster(world.controlledClubID)
+                roster = world.roster(world.controlledClubID, through: command.expectedRevision)
             }
             try require(ManagerLineupRules.issues(command.lineup, roster: roster).isEmpty)
             try require(command.lineup.rotation.contains(command.starterID))
