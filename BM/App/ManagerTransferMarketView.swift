@@ -211,6 +211,16 @@ import SwiftUI
     @State private var reviewing = false
     @State private var error: String?
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private let gold = ManagerInfoPalette.gold
+    private let mint = Color(hex: 0xa5dfc5)
+    private let expense = Color(hex: 0xffc1a3)
+    private var forReview: Bool { reviewing || !editing }
+    private var marketAllowsAction: Bool {
+        ManagerTransferRules.isOpen(world) && world.play?.activeMatch == nil
+    }
+
 
     init(world: ManagerWorld, editor: Context, perform: @escaping (ManagerTransferAction) -> String?) {
         self.world = world; self.editor = editor; self.perform = perform
@@ -238,86 +248,269 @@ import SwiftUI
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment:.leading,spacing:12) {
-                    ManagerInfoPlayerIdentity(player:editor.player,gameDate:world.gameDate)
-                    if registering {
-                        Text("예비 명단 선수의 경기 등록만 바꿉니다. 계약과 급여는 그대로입니다.")
-                            .managementFont(.helper)
-                    } else if editing && !reviewing {
-                        field("제안 이적료 · 만 원",value:$fee)
-                        field("제안 주급 · 만 원",value:$weekly)
-                        Picker("계약 역할",selection:$role) {
-                            ForEach(ManagerTransferRole.choices(for:editor.player),id:\.self) { Text($0.rawValue).tag($0) }
-                        }
-                        Text("계약 종료 · 2026년 12월 31일").managementFont(.label)
-                    }
-                    if editableRoster {
-                        Picker("등록 제외할 선수",selection:$reserve) {
-                            Text("선택하기").tag(UUID?.none)
-                            ForEach(world.roster(world.controlledClubID)) { Text($0.name + " · #" + String($0.number)).tag(Optional($0.id)) }
-                        }.accessibilityIdentifier("managerTransferReservePicker")
-                        Text("제외한 선수는 예비 명단으로 이동하며 기존 계약과 급여는 유지됩니다.")
-                            .managementFont(.helper)
-                    }
-                    if reviewing || !editing, let terms, !registering { receipt(terms) }
-                    if let error { Text(error).managementFont(.helper).fixedSize(horizontal:false,vertical:true).accessibilityIdentifier("managerTransferContractError") }
-                    if editing && !reviewing {
-                        Button("계산서 보기") { reviewing = true }
-                            .buttonStyle(ManagementButtonStyle()).disabled(terms == nil)
-                            .accessibilityIdentifier("managerTransferQuote")
-                    } else {
-                        Button(registering ? "경기 등록" : editing ? "제안 보내기" : "거래 확정") {
-                            guard let action = action() else { return }
-                            error = perform(action)
-                        }.buttonStyle(ManagementButtonStyle())
-                            .disabled(!ManagerTransferRules.isOpen(world) || world.play?.activeMatch != nil || (editableRoster && reserve == nil))
-                            .accessibilityIdentifier("managerTransferCommit")
-                        if editing { Button("조건 수정") { reviewing = false; error = nil }.buttonStyle(ManagementButtonStyle(variant:.secondary)) }
-                        if case .sale = editor.mode {
-                            Button("제안 거절") { error = perform(.reject(ManagerTransferRules.incomingID(editor.terms))) }
-                                .buttonStyle(ManagementButtonStyle(variant:.secondary)).accessibilityIdentifier("managerTransferReject")
-                        }
-                    }
-                }.frame(maxWidth:520).padding(16).frame(maxWidth:.infinity,alignment:.center)
-            }.background(ManagerInfoPalette.canvas).accessibilityIdentifier("managerTransferContractScroll")
-                .navigationTitle(registering ? "경기 등록" : reviewing || !editing ? "계약 계산서" : "선수 계약")
+            VStack(spacing: 0) {
+                ScrollViewReader { scroll in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 12) {
+                            playerCard.id("contract-top")
+                            if registering {
+                                caption("경기 등록만 바뀝니다. 계약과 급여는 그대로 유지됩니다.")
+                            } else if forReview, let terms {
+                                receipt(terms)
+                            } else {
+                                negotiation
+                            }
+                            if editableRoster { rosterSelection }
+                        }.padding(.horizontal, 16).padding(.vertical, 12)
+                            .frame(maxWidth: 560).frame(maxWidth: .infinity)
+                    }.accessibilityIdentifier("managerTransferContractScroll")
+                        .onChange(of: reviewing) { _, _ in scroll.scrollTo("contract-top", anchor: .top) }
+                }
+                actions
+            }.background(ManagerInfoPalette.canvas.ignoresSafeArea())
+                .navigationTitle(registering ? "경기 등록" : forReview ? "계약 계산서" : "선수 계약")
                 .navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement:.cancellationAction) { Button("닫기") { dismiss() } } }
-        }.preferredColorScheme(.dark).foregroundStyle(ManagerInfoPalette.ink)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("닫기") { dismiss() }
+                    }
+                }
+        }.preferredColorScheme(.dark).foregroundStyle(ManagerInfoPalette.ink).tint(gold)
+    }
+
+    private var playerCard: some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 9))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 12))
+        return VStack(alignment: .leading, spacing: 10) {
+            layout {
+                ManagerRosterPortrait(player: editor.player, size: 74)
+                    .overlay(Rectangle().strokeBorder(gold.opacity(0.7)).allowsHitTesting(false))
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(registering ? "예비 명단" : outgoing ? "판매 검토" : "영입 검토")
+                        .managementFont(.helper).foregroundStyle(gold)
+                    Text(editor.player.name).managementFont(.sectionTitle)
+                        .accessibilityAddTraits(.isHeader).accessibilityIdentifier("managerTransferContractPlayer")
+                    caption("#\(editor.player.number) · " + ManagerInfoDisplay.position(editor.player)
+                        + " · " + ManagerInfoDisplay.age(editor.player, on: world.gameDate))
+                }.fixedSize(horizontal: false, vertical: true)
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            if !registering {
+                Divider().overlay(gold.opacity(0.35))
+                clubRoute
+            }
+        }.padding(12)
+            .background {
+                GeometryReader { proxy in
+                    Image("ManagerLockerroom").resizable().interpolation(.none).scaledToFill()
+                        .frame(width: proxy.size.width, height: proxy.size.height).clipped()
+                        .overlay(ManagerInfoPalette.canvas.opacity(0.82))
+                }.accessibilityHidden(true)
+            }
+            .overlay(Rectangle().strokeBorder(gold.opacity(0.52)).allowsHitTesting(false))
+    }
+
+    private var clubRoute: some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 8))
+        return layout {
+            club(editor.terms.sellerID, caption: "현재 소속")
+            if !typeSize.isAccessibilitySize {
+                Image(systemName: "arrow.right").foregroundStyle(gold).accessibilityHidden(true)
+            }
+            club(editor.terms.buyerID, caption: "영입 구단")
+        }
+    }
+
+    private func club(_ id: String, caption label: String) -> some View {
+        let club = ClubIdentity.resolve(teamID: id)
+        return HStack(spacing: 6) {
+            if let club {
+                Image(club.asset).resizable().interpolation(.none).scaledToFit()
+                    .frame(width: 28, height: 28).accessibilityHidden(true)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                caption(label)
+                Text(club?.name ?? id).managementFont(.label).fixedSize(horizontal: false, vertical: true)
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var negotiation: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            heading("제안 조건")
+            let layout = typeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 9))
+                : AnyLayout(HStackLayout(alignment: .top, spacing: 8))
+            layout {
+                field("이적료", value: $fee)
+                field("주급", value: $weekly)
+            }
+            detailLine("계약 종료", "2026년 12월 31일")
+            Picker("계약 역할", selection: $role) {
+                ForEach(ManagerTransferRole.choices(for: editor.player), id: \.self) {
+                    Text($0.rawValue).tag($0)
+                }
+            }.pickerStyle(.menu).frame(minHeight: 44)
+        }.padding(12).background(ManagerInfoPalette.panel)
+            .overlay(Rectangle().strokeBorder(ManagerInfoPalette.rule).allowsHitTesting(false))
+    }
+
+    private var rosterSelection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            heading("경기 등록 조정")
+            Picker("등록 제외할 선수", selection: $reserve) {
+                Text("등록 제외 선수 선택").tag(UUID?.none)
+                ForEach(world.roster(world.controlledClubID)) {
+                    Text($0.name + " · #" + String($0.number)).tag(Optional($0.id))
+                }
+            }.pickerStyle(.menu).frame(minHeight: 44)
+                .accessibilityIdentifier("managerTransferReservePicker")
+            caption("제외된 선수는 예비 명단으로 이동합니다. 계약과 급여는 유지됩니다.")
+        }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
+            .background(ManagerInfoPalette.panel)
+            .overlay(Rectangle().strokeBorder(ManagerInfoPalette.rule).allowsHitTesting(false))
+    }
+
+    private var actions: some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: 6))
+            : AnyLayout(HStackLayout(spacing: 7))
+        return VStack(alignment: .leading, spacing: 7) {
+            if let error {
+                caption(error).foregroundStyle(expense).accessibilityIdentifier("managerTransferContractError")
+            }
+            if forReview && !marketAllowsAction && !registering {
+                caption(world.play?.activeMatch == nil ? "이적시장 닫힘 · 계산서만 열람할 수 있습니다." : "경기 중 · 계약은 경기 종료 후 진행할 수 있습니다.")
+                    .accessibilityIdentifier("managerTransferContractAvailability")
+            }
+            if !forReview {
+                Button("계산서 보기") { reviewing = true }
+                    .buttonStyle(ManagementButtonStyle()).disabled(terms == nil)
+                    .accessibilityIdentifier("managerTransferQuote")
+            } else {
+                layout {
+                    if editing {
+                        Button("조건 수정") { reviewing = false; error = nil }
+                            .buttonStyle(ManagementButtonStyle(variant: .secondary, compact: true))
+                            .accessibilityIdentifier("managerTransferEditTerms")
+                    } else if case .sale = editor.mode {
+                        Button("제안 거절") { error = perform(.reject(ManagerTransferRules.incomingID(editor.terms))) }
+                            .buttonStyle(ManagementButtonStyle(variant: .secondary, compact: true))
+                            .accessibilityIdentifier("managerTransferReject")
+                    }
+                    Button(registering ? "경기 등록" : editing ? "제안 보내기" : "거래 확정") {
+                        guard let action = action() else { return }
+                        error = perform(action)
+                    }.buttonStyle(ManagementButtonStyle(compact: true))
+                        .disabled(!marketAllowsAction || (editableRoster && reserve == nil))
+                        .accessibilityIdentifier("managerTransferCommit")
+                }
+            }
+        }.padding(.horizontal, 16).padding(.vertical, 9)
+            .frame(maxWidth: 560).frame(maxWidth: .infinity)
+            .background(ManagerInfoPalette.canvas)
+            .overlay(alignment: .top) {
+                Rectangle().fill(ManagerInfoPalette.rule).frame(height: 1).accessibilityHidden(true)
+            }
     }
 
     private func field(_ label: String, value: Binding<String>) -> some View {
-        VStack(alignment:.leading,spacing:4) {
-            Text(label).managementFont(.label)
-            TextField(label,text:value).keyboardType(.numberPad).textFieldStyle(.roundedBorder)
-        }
+        VStack(alignment: .leading, spacing: 4) {
+            caption(label + " · 만 원")
+            TextField(label + " · 만 원", text: value).keyboardType(.numberPad)
+                .managementFont(.label).textFieldStyle(.roundedBorder).frame(minHeight: 44)
+        }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func receipt(_ terms: ManagerTransferTerms) -> some View {
         let offerID: UUID? = { if case let .finalize(id) = editor.mode { return id }; return nil }()
-        let balance = try? ManagerTransferRules.balance(in:world,team:world.controlledClubID,ignoring:offerID)
-        let newWages = (try? ManagerTransferRules.weeklyCommitment(terms.weekly,from:world.gameDate)) ?? 0
-        let freed = outgoing ? (try? ManagerTransferRules.releasedSalary(for:terms,in:world)) ?? 0 : 0
-        let delta = outgoing ? terms.fee + freed : -terms.fee-newWages
-        return VStack(alignment:.leading,spacing:7) {
-            Text("확정 시점 예상").managementFont(.sectionTitle).foregroundStyle(ManagerInfoPalette.gold)
-            line(outgoing ? "받는 이적료" : "낼 이적료",won(terms.fee))
-            line(outgoing ? "해제할 미래 급여" : "이번 시즌 남은 급여",won(outgoing ? freed : newWages))
-            line("새 계약 주급",won(terms.weekly))
-            line("새 계약 역할",terms.role.rawValue)
-            line("계약 종료일","2026-12-31")
-            if let balance { line("확정 후 가용 자금",won(balance.available + delta)) }
-            if !outgoing, let balance { line("올해 급여 한도 여유",won(balance.payrollLimit - balance.committed - newWages)) }
-            Text(outgoing ? "이적 전에 발생한 급여는 우리 구단이 지급합니다." : "주급 기준으로 계산하고 게임의 월말에 지급합니다. 제안으로는 이적료가 실제 차감되지 않습니다.")
-                .managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
-        }.padding(12).background(ManagerInfoPalette.panel).accessibilityIdentifier("managerTransferReceipt")
+        let balance = try? ManagerTransferRules.balance(in: world, team: world.controlledClubID, ignoring: offerID)
+        let newWages = (try? ManagerTransferRules.weeklyCommitment(terms.weekly, from: world.gameDate)) ?? 0
+        let freed = outgoing ? (try? ManagerTransferRules.releasedSalary(for: terms, in: world)) ?? 0 : 0
+        let delta = outgoing ? terms.fee + freed : -terms.fee - newWages
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 7))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: 7))
+        return VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 5) {
+                heading("거래가 예산에 미치는 영향").accessibilityIdentifier("managerTransferReceipt")
+                if let balance {
+                    caption("확정 후 예상 가용 예산")
+                    Text(won(balance.available + delta)).managementFont(.metric).monospacedDigit()
+                        .foregroundStyle(gold).fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("managerTransferProjectedBudget")
+                    detailLine("현재 가용 예산", won(balance.available))
+                } else {
+                    caption("구단 재정 원장이 아직 없습니다. 날짜를 진행한 뒤 가용 예산을 확인할 수 있습니다.")
+                        .accessibilityIdentifier("managerTransferBudgetUnavailable")
+                }
+                Text("가용 예산 " + signedWon(delta)).managementFont(.label)
+                    .foregroundStyle(outgoing ? mint : expense).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("managerTransferBudgetDelta")
+            }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color(hex: 0x163c3b))
+                .overlay(Rectangle().strokeBorder(gold.opacity(0.55)).allowsHitTesting(false))
+            layout {
+                amountTile(outgoing ? "이적료 입금" : "이적료 지출",
+                           value: signedWon(outgoing ? terms.fee : -terms.fee),
+                           color: outgoing ? mint : expense, id: "managerTransferFeeTile")
+                amountTile(outgoing ? "미래 급여 약정 해제" : "남은 시즌 급여 약정",
+                           value: signedWon(outgoing ? freed : -newWages),
+                           color: outgoing ? mint : expense, id: "managerTransferWageTile")
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                heading("계약 명세")
+                detailLine("새 계약 주급", won(terms.weekly))
+                detailLine("계약 역할", terms.role.rawValue)
+                detailLine("계약 종료", "2026년 12월 31일")
+                if !outgoing, let balance {
+                    detailLine("올해 급여 한도 여유", won(balance.payrollLimit - balance.committed - newWages))
+                }
+                Divider().overlay(ManagerInfoPalette.rule)
+                caption(outgoing ? "이적 전에 발생한 급여는 이전 구단이 지급합니다."
+                    : "급여는 게임 월말에 지급합니다. 제안을 보내도 이적료가 바로 차감되지는 않습니다.")
+            }.padding(12).background(ManagerInfoPalette.panel)
+                .overlay(Rectangle().strokeBorder(ManagerInfoPalette.rule).allowsHitTesting(false))
+        }
     }
 
-    private func line(_ key: String,_ value: String) -> some View {
-        ViewThatFits(in:.horizontal) {
-            HStack { Text(key).fixedSize(); Spacer(); Text(value).fixedSize().monospacedDigit() }
-            VStack(alignment:.leading,spacing:3) { Text(key); Text(value).monospacedDigit() }
+    private func amountTile(_ label: String, value: String, color: Color, id: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            caption(label)
+            Text(value).managementFont(.label).monospacedDigit().foregroundStyle(color)
+                .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier(id)
+        }.padding(10).frame(maxWidth: .infinity, alignment: .leading)
+            .background(ManagerInfoPalette.panel)
+            .overlay(Rectangle().strokeBorder(ManagerInfoPalette.rule).allowsHitTesting(false))
+    }
+
+    private func heading(_ value: String) -> some View {
+        Text(value).managementFont(.sectionTitle).fixedSize(horizontal: false, vertical: true)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private func caption(_ value: String) -> some View {
+        Text(value).managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func signedWon(_ value: Int) -> String {
+        value == 0 ? won(0) : (value > 0 ? "+" : "−") + won(abs(value))
+    }
+
+    private func detailLine(_ key: String, _ value: String) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                Text(key).fixedSize()
+                Spacer(minLength: 0)
+                Text(value).fixedSize().monospacedDigit()
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                caption(key)
+                Text(value).monospacedDigit().fixedSize(horizontal: false, vertical: true)
+            }.frame(maxWidth: .infinity, alignment: .leading)
         }.managementFont(.label)
     }
 

@@ -612,26 +612,66 @@ final class ManagerLineupFlowTests: XCTestCase {
 
 extension ManagerLineupFlowTests {
     @MainActor func testDomesticMarketClosedStillShowsScoutContractAndInboxWithoutWriting() {
-        let app = launch(session: UUID())
+        checkContractSheet(large: false)
+    }
+
+    @MainActor func testDomesticMarketContractLargestKeepsActionsAboveTheScroll() {
+        checkContractSheet(large: true)
+    }
+
+    @MainActor private func checkContractSheet(large: Bool) {
+        let app = launch(large ? "list" : "training-ready", session: UUID(), large: large)
         defer { app.terminate() }
         _ = openWorld(app)
-        let summary = qaValue(app.staticTexts["managerWorldSummary"])
+        let worldSummary = app.staticTexts["managerWorldSummary"]
+        if !large {
+            let beforeDate = qaValue(worldSummary)
+            tap(app.buttons["managerAdvanceNextGameDate"], in: app, content: true)
+            tap(app.buttons["managerConfirmDateAdvance"], in: app)
+            let advanced = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value != %@", beforeDate), object: worldSummary)
+            XCTAssertEqual(XCTWaiter.wait(for: [advanced], timeout: 10), .completed)
+        }
+        let summary = qaValue(worldSummary)
+        XCTAssertFalse(summary.isEmpty)
         tap(app.buttons["managerWorld-market"].firstMatch, in: app, content: true)
         let status = app.staticTexts["managerTransferStatus"]
         XCTAssertTrue(status.waitForExistence(timeout: 10))
         XCTAssertTrue(status.label.contains("조회 전용"))
-        let row = app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@", "managerTransferCandidate-")).firstMatch
-        XCTAssertTrue(row.waitForExistence(timeout:10))
-        tap(row,in:app,content:true)
-        tap(app.buttons["managerTransferQuote"],in:app,content:true)
+        let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "managerTransferCandidate-")).firstMatch
+        let marketScroll = app.scrollViews["managerWorldScroll"]
+        for _ in 0..<6 where !row.exists { marketScroll.swipeUp() }
+        tap(row, in: app, content: true)
+        tap(app.buttons["managerTransferQuote"], in: app)
+
         let commit = app.buttons["managerTransferCommit"]
-        XCTAssertTrue(commit.waitForExistence(timeout:10))
+        XCTAssertTrue(commit.waitForExistence(timeout: 10))
         XCTAssertFalse(commit.isEnabled)
-        shot(app,"domestic-market-closed-receipt")
-        tap(app.buttons["닫기"].firstMatch,in:app)
-        tap(app.buttons["managerTransferInbox"],in:app,content:true)
+        XCTAssertTrue(app.staticTexts["managerTransferContractPlayer"].exists)
+        XCTAssertTrue(app.staticTexts["managerTransferContractAvailability"].label.contains("열람"))
+        let dock = commit.frame
+        let scroll = app.scrollViews["managerTransferContractScroll"]
+        XCTAssertTrue(scroll.exists)
+        XCTAssertGreaterThanOrEqual(dock.minY, scroll.frame.maxY)
+        shot(app, large ? "contract-largest-player-card" : "contract-standard-budget-card")
+
+        let budget = app.staticTexts[large ? "managerTransferBudgetUnavailable" : "managerTransferProjectedBudget"]
+        XCTAssertTrue(budget.exists)
+        reveal(budget, in: app)
+        XCTAssertTrue(large ? budget.label.contains("원장이 아직 없습니다") : budget.label.hasSuffix("원"))
+        let fee = app.staticTexts["managerTransferFeeTile"]
+        XCTAssertTrue(fee.exists)
+        reveal(fee, in: app)
+        XCTAssertTrue(fee.label.hasPrefix("−"))
+        XCTAssertTrue(app.staticTexts["managerTransferWageTile"].label.hasPrefix("−"))
+        XCTAssertEqual(commit.frame, dock)
+        shot(app, large ? "contract-largest-fee-and-footer" : "contract-standard-amounts")
+
+        tap(app.buttons["managerTransferEditTerms"], in: app)
+        XCTAssertTrue(app.textFields["이적료 · 만 원"].exists)
+        tap(app.buttons["닫기"].firstMatch, in: app)
+        tap(app.buttons["managerTransferInbox"], in: app, content: true)
         XCTAssertTrue(app.staticTexts["받은 제안"].exists)
-        tap(app.buttons["managerWorldReturn"],in:app)
-        XCTAssertEqual(qaValue(app.staticTexts["managerWorldSummary"]),summary)
+        tap(app.buttons["managerWorldReturn"], in: app)
+        XCTAssertEqual(qaValue(worldSummary), summary)
     }
 }
