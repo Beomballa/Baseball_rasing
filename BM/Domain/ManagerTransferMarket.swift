@@ -122,6 +122,20 @@ struct ManagerTransferBalance {
     var available: Int { cash - remaining - held }
 }
 
+enum ManagerTransferQuoteLength: Int, CaseIterable {
+    case current = 1, twoSeasons, threeSeasons
+
+    func endYear(from year: Int) -> Int { year + rawValue - 1 }
+}
+
+struct ManagerTransferAnnualQuote: Equatable, Identifiable {
+    let year: Int
+    let days: Int
+    let commitment: Int
+    let payrollHeadroom: Int?
+    var id: Int { year }
+}
+
 @MainActor enum ManagerTransferRules {
     static let opening = "2026-06-25"
     static let closing = "2026-07-05"
@@ -167,6 +181,29 @@ struct ManagerTransferBalance {
         guard (1...maxWeekly).contains(weekly), date <= seasonEnd else { throw ManagerTransferError.invalid }
         let days = try GameDate(date).days(to: GameDate("2027-01-01"))
         return (weekly * days + 6) / 7
+    }
+
+    /// A projection only. Future years do not have an authorized ledger in the current world.
+    static func annualQuote(_ weekly: Int, from date: String, length: ManagerTransferQuoteLength,
+                            currentBudget: ManagerTransferBalance?) throws -> [ManagerTransferAnnualQuote] {
+        let firstCommitment = try weeklyCommitment(weekly, from: date)
+        let firstDay = try GameDate(date)
+        guard firstDay.year == (try GameDate(seasonEnd)).year else { throw ManagerTransferError.invalid }
+        return try (firstDay.year...length.endYear(from: firstDay.year)).map { year in
+            let current = year == firstDay.year
+            let start = current ? firstDay : try GameDate("\(year)-01-01")
+            let days = start.days(to: try GameDate("\(year + 1)-01-01"))
+            let commitment = current ? firstCommitment : (weekly * days + 6) / 7
+            let headroom = current ? currentBudget.map { $0.payrollLimit - $0.committed - $0.heldPayroll - commitment } : nil
+            return ManagerTransferAnnualQuote(year: year, days: days, commitment: commitment, payrollHeadroom: headroom)
+        }
+    }
+
+    static func offerForQuote(_ terms: ManagerTransferTerms, length: ManagerTransferQuoteLength,
+                              in world: ManagerWorld) -> ManagerTransferAction? {
+        guard length == .current, terms.buyerID == world.controlledClubID,
+              world.finances?.account(for: terms.buyerID) != nil else { return nil }
+        return .offer(terms)
     }
 
     private struct PayPeriod {

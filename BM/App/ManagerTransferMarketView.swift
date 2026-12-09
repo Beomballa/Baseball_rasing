@@ -208,6 +208,7 @@ import SwiftUI
     @State private var weekly: String
     @State private var role: ManagerTransferRole
     @State private var reserve: UUID?
+    @State private var length = ManagerTransferQuoteLength.current
     @State private var reviewing = false
     @State private var error: String?
     @Environment(\.dismiss) private var dismiss
@@ -217,6 +218,14 @@ import SwiftUI
     private let mint = Color(hex: 0xa5dfc5)
     private let expense = Color(hex: 0xffc1a3)
     private var forReview: Bool { reviewing || !editing }
+    private var canChoosePeriod: Bool { if case .buy = editor.mode { true } else { false } }
+    private var futureQuoteOnly: Bool { canChoosePeriod && length != .current }
+    private var missingCurrentBudget: Bool {
+        canChoosePeriod && world.finances?.account(for: world.controlledClubID) == nil
+    }
+    private var endOfContract: String {
+        "\(canChoosePeriod ? length.endYear(from: world.seasonYear) : world.seasonYear)년 12월 31일"
+    }
     private var marketAllowsAction: Bool {
         ManagerTransferRules.isOpen(world) && world.play?.activeMatch == nil
     }
@@ -347,7 +356,8 @@ import SwiftUI
                 field("이적료", value: $fee)
                 field("주급", value: $weekly)
             }
-            detailLine("계약 종료", "2026년 12월 31일")
+            if canChoosePeriod { periodSelection }
+            else { detailLine("계약 종료", endOfContract) }
             Picker("계약 역할", selection: $role) {
                 ForEach(ManagerTransferRole.choices(for: editor.player), id: \.self) {
                     Text($0.rawValue).tag($0)
@@ -355,6 +365,28 @@ import SwiftUI
             }.pickerStyle(.menu).frame(minHeight: 44)
         }.padding(12).background(ManagerInfoPalette.panel)
             .overlay(Rectangle().strokeBorder(ManagerInfoPalette.rule).allowsHitTesting(false))
+    }
+
+    private var periodSelection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            caption("계약 기간 · 같은 주급")
+            let layout = typeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(spacing: 6))
+                : AnyLayout(HStackLayout(spacing: 6))
+            layout {
+                ForEach(ManagerTransferQuoteLength.allCases, id: \.rawValue) { option in
+                    let year = option.endYear(from: world.seasonYear)
+                    Button {
+                        length = option
+                        error = nil
+                    } label: {
+                        Text(verbatim: "\(year)년 말")
+                    }.buttonStyle(ManagementButtonStyle(variant: .secondary, selected: length == option, compact: true))
+                        .accessibilityAddTraits(length == option ? [.isSelected] : [])
+                        .accessibilityIdentifier("managerTransferTerm-\(option.rawValue)")
+                }
+            }
+        }
     }
 
     private var rosterSelection: some View {
@@ -381,7 +413,13 @@ import SwiftUI
             if let error {
                 caption(error).foregroundStyle(expense).accessibilityIdentifier("managerTransferContractError")
             }
-            if forReview && !marketAllowsAction && !registering {
+            if forReview && futureQuoteOnly {
+                caption("예산 미확정 · 견적 전용")
+                    .accessibilityIdentifier("managerTransferContractAvailability")
+            } else if forReview && marketAllowsAction && missingCurrentBudget {
+                caption("구단 재정 원장 미확정 · 견적 전용")
+                    .accessibilityIdentifier("managerTransferContractAvailability")
+            } else if forReview && !marketAllowsAction && !registering {
                 caption(world.play?.activeMatch == nil ? "이적시장 닫힘 · 계산서만 열람할 수 있습니다." : "경기 중 · 계약은 경기 종료 후 진행할 수 있습니다.")
                     .accessibilityIdentifier("managerTransferContractAvailability")
             }
@@ -404,7 +442,7 @@ import SwiftUI
                         guard let action = action() else { return }
                         error = perform(action)
                     }.buttonStyle(ManagementButtonStyle(compact: true))
-                        .disabled(!marketAllowsAction || (editableRoster && reserve == nil))
+                        .disabled(!marketAllowsAction || futureQuoteOnly || missingCurrentBudget || (editableRoster && reserve == nil))
                         .accessibilityIdentifier("managerTransferCommit")
                 }
             }
@@ -437,7 +475,7 @@ import SwiftUI
             VStack(alignment: .leading, spacing: 5) {
                 heading("거래가 예산에 미치는 영향").accessibilityIdentifier("managerTransferReceipt")
                 if let balance {
-                    caption("확정 후 예상 가용 예산")
+                    caption(futureQuoteOnly ? "올해 예상 가용 예산 · 견적" : "확정 후 예상 가용 예산")
                     Text(won(balance.available + delta)).managementFont(.metric).monospacedDigit()
                         .foregroundStyle(gold).fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("managerTransferProjectedBudget")
@@ -460,12 +498,13 @@ import SwiftUI
                            value: signedWon(outgoing ? freed : -newWages),
                            color: outgoing ? mint : expense, id: "managerTransferWageTile")
             }
+            if canChoosePeriod { annualBreakdown(terms, balance: balance) }
             VStack(alignment: .leading, spacing: 8) {
                 heading("계약 명세")
                 detailLine("새 계약 주급", won(terms.weekly))
                 detailLine("계약 역할", terms.role.rawValue)
-                detailLine("계약 종료", "2026년 12월 31일")
-                if !outgoing, let balance {
+                detailLine("계약 종료", endOfContract)
+                if !canChoosePeriod, !outgoing, let balance {
                     detailLine("올해 급여 한도 여유", won(balance.payrollLimit - balance.committed - newWages))
                 }
                 Divider().overlay(ManagerInfoPalette.rule)
@@ -474,6 +513,33 @@ import SwiftUI
             }.padding(12).background(ManagerInfoPalette.panel)
                 .overlay(Rectangle().strokeBorder(ManagerInfoPalette.rule).allowsHitTesting(false))
         }
+    }
+
+    private func annualBreakdown(_ terms: ManagerTransferTerms, balance: ManagerTransferBalance?) -> some View {
+        let years = (try? ManagerTransferRules.annualQuote(terms.weekly, from: world.gameDate,
+                                                          length: length, currentBudget: balance)) ?? []
+        return VStack(alignment: .leading, spacing: 8) {
+            heading("연도별 급여 약정")
+            caption("전 기간 주급 " + won(terms.weekly) + " · 월말 지급")
+            periodSelection
+            ForEach(years) { year in
+                VStack(alignment: .leading, spacing: 4) {
+                    detailLine("\(year.year)년 · \(year.days)일", won(year.commitment),
+                               valueID: "managerTransferAnnualCommitment-\(year.year)")
+                    if let headroom = year.payrollHeadroom {
+                        caption("급여 한도 여유 " + won(headroom))
+                            .foregroundStyle(headroom < 0 ? expense : mint)
+                            .accessibilityIdentifier("managerTransferAnnualBudget-\(year.year)")
+                    } else {
+                        caption("급여 한도 여유 · 예산 미확정")
+                            .accessibilityIdentifier("managerTransferAnnualBudget-\(year.year)")
+                    }
+                }.padding(8).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(ManagerInfoPalette.canvas)
+            }
+            if futureQuoteOnly { caption("이후 시즌 급여는 올해 예산에서 차감하지 않습니다.") }
+        }.padding(12).background(ManagerInfoPalette.panel)
+            .overlay(Rectangle().strokeBorder(ManagerInfoPalette.rule).allowsHitTesting(false))
     }
 
     private func amountTile(_ label: String, value: String, color: Color, id: String) -> some View {
@@ -500,25 +566,31 @@ import SwiftUI
         value == 0 ? won(0) : (value > 0 ? "+" : "−") + won(abs(value))
     }
 
-    private func detailLine(_ key: String, _ value: String) -> some View {
+    private func detailLine(_ key: String, _ value: String, valueID: String? = nil) -> some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 8) {
                 Text(key).fixedSize()
                 Spacer(minLength: 0)
-                Text(value).fixedSize().monospacedDigit()
+                detailValue(value, id: valueID).fixedSize()
             }
             VStack(alignment: .leading, spacing: 3) {
                 caption(key)
-                Text(value).monospacedDigit().fixedSize(horizontal: false, vertical: true)
+                detailValue(value, id: valueID).fixedSize(horizontal: false, vertical: true)
             }.frame(maxWidth: .infinity, alignment: .leading)
         }.managementFont(.label)
+    }
+
+    @ViewBuilder private func detailValue(_ value: String, id: String?) -> some View {
+        if let id { Text(value).monospacedDigit().accessibilityIdentifier(id) }
+        else { Text(value).monospacedDigit() }
     }
 
     private func action() -> ManagerTransferAction? {
         switch editor.mode {
         case let .register(id): return .register(id,replacing:reserve)
         case let .finalize(id): return .confirm(id,reserve:reserve)
-        case .buy,.counter: return terms.map(ManagerTransferAction.offer)
+        case .buy: return terms.flatMap { ManagerTransferRules.offerForQuote($0, length: length, in: world) }
+        case .counter: return terms.map(ManagerTransferAction.offer)
         case .sale: return terms.map(ManagerTransferAction.accept)
         }
     }

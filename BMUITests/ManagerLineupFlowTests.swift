@@ -666,6 +666,74 @@ extension ManagerLineupFlowTests {
         XCTAssertEqual(commit.frame, dock)
         shot(app, large ? "contract-largest-fee-and-footer" : "contract-standard-amounts")
 
+        XCTAssertFalse(app.staticTexts["managerTransferAnnualCommitment-2027"].exists)
+        let beforeSeasonCash = large ? "" : budget.label
+        func dragContractMargin(up: Bool) {
+            let top = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.03, dy: 0.26))
+            let bottom = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.03, dy: 0.78))
+            let start = up ? bottom : top
+            let end = up ? top : bottom
+            start.press(forDuration: 0.08, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.15)
+        }
+        let thirdTerm = app.buttons["managerTransferTerm-3"]
+        XCTAssertEqual(thirdTerm.label, "2028년 말")
+        tap(thirdTerm, in: app, content: true)
+        if large { XCTAssertTrue(thirdTerm.isSelected) }
+        XCTAssertTrue(app.staticTexts["managerTransferContractAvailability"].label.contains("견적 전용"))
+        if !large { shot(app, "multiyear-standard-overview") }
+        XCTAssertFalse(commit.isEnabled)
+        if !large { XCTAssertEqual(budget.label, beforeSeasonCash) }
+        func showAnnualLabel(_ label: XCUIElement) {
+            if !large { reveal(label, in: app); return }
+            for _ in 0..<7 {
+                let viewport = scroll.frame.intersection(app.frame).insetBy(dx: 4, dy: 4)
+                if label.exists && viewport.contains(label.frame) { return }
+                dragContractMargin(up: true)
+            }
+            evidence(app.debugDescription, "annual-contract-scroll")
+            shot(app, "annual-contract-scroll")
+            XCTFail("연도별 급여 항목이 화면에 들어오지 않았습니다.")
+        }
+        let ceiling = app.staticTexts["managerTransferAnnualBudget-2026"]
+        showAnnualLabel(ceiling)
+        XCTAssertEqual(ceiling.label.contains("예산 미확정"), large)
+        let next = app.staticTexts["managerTransferAnnualBudget-2027"]
+        if large { showAnnualLabel(next) }
+        XCTAssertTrue(next.label.contains("예산 미확정"))
+        let leap = app.staticTexts["managerTransferAnnualCommitment-2028"]
+        let lastCeiling = app.staticTexts["managerTransferAnnualBudget-2028"]
+        if large {
+            showAnnualLabel(lastCeiling)
+            XCTAssertTrue(leap.exists)
+            let safe = scroll.frame.intersection(app.frame).insetBy(dx: 4, dy: 4)
+            XCTAssertTrue(safe.contains(lastCeiling.frame) && safe.contains(leap.frame))
+        } else {
+            // Keep all three year cards in the captured viewport.
+            let start = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75))
+            let end = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.37))
+            start.press(forDuration: 0.08, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.15)
+            reveal(lastCeiling, in: app)
+        }
+        XCTAssertTrue(leap.exists && leap.label.hasSuffix("원"))
+        XCTAssertTrue(lastCeiling.label.contains("예산 미확정"))
+        XCTAssertEqual(commit.frame, dock)
+        shot(app, large ? "multiyear-largest-quote" : "multiyear-standard-quote")
+        if !large {
+            tap(app.buttons["managerTransferTerm-2"], in: app, content: true)
+            XCTAssertTrue(next.exists)
+            XCTAssertFalse(leap.exists)
+        }
+        let firstTerm = app.buttons["managerTransferTerm-1"]
+        if large {
+            for _ in 0..<8 {
+                let safe = scroll.frame.intersection(app.frame).insetBy(dx: 4, dy: 4)
+                if firstTerm.exists && safe.contains(firstTerm.frame) { break }
+                dragContractMargin(up: false)
+            }
+        }
+        tap(firstTerm, in: app, content: true)
+        XCTAssertFalse(next.exists)
+        XCTAssertTrue(app.staticTexts["managerTransferContractAvailability"].label.contains("열람"))
         tap(app.buttons["managerTransferEditTerms"], in: app)
         XCTAssertTrue(app.textFields["이적료 · 만 원"].exists)
         tap(app.buttons["닫기"].firstMatch, in: app)

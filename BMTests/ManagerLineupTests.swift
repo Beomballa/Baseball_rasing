@@ -444,6 +444,35 @@ import XCTest
 }
 
 extension ManagerLineupTests {
+    func testFixedWeeklyQuoteSplitsPartialAndLeapSeasons() throws {
+        let budget = ManagerTransferBalance(cash: 900_000_000, committed: 400_000_000, paid: 100_000_000,
+            held: 90_000_000, heldPayroll: 60_000_000, payrollLimit: 1_000_000_000, feesIn: 0, feesOut: 0)
+        let date = "2026-06-26"
+        let weekly = 7_000_000
+        let first = ManagerTransferAnnualQuote(year: 2026, days: 189, commitment: 189_000_000, payrollHeadroom: 351_000_000)
+        let second = ManagerTransferAnnualQuote(year: 2027, days: 365, commitment: 365_000_000, payrollHeadroom: nil)
+        let third = ManagerTransferAnnualQuote(year: 2028, days: 366, commitment: 366_000_000, payrollHeadroom: nil)
+        for (length, expected) in [(ManagerTransferQuoteLength.current, [first]), (.twoSeasons, [first,second]),
+                                   (.threeSeasons, [first,second,third])] {
+            XCTAssertEqual(try ManagerTransferRules.annualQuote(weekly, from: date, length: length, currentBudget: budget), expected)
+        }
+        let unbudgeted = try ManagerTransferRules.annualQuote(weekly, from: date, length: .threeSeasons, currentBudget: nil)
+        XCTAssertTrue(unbudgeted.allSatisfy { $0.payrollHeadroom == nil })
+        XCTAssertEqual(unbudgeted.map(\.commitment), [189_000_000,365_000_000,366_000_000])
+    }
+
+    func testFixedWeeklyQuoteUsesInclusiveDatesAndWholeWonRounding() throws {
+        let budget = ManagerTransferBalance(cash: 0, committed: 200, paid: 0, held: 100, heldPayroll: 100,
+            payrollLimit: 250, feesIn: 0, feesOut: 0)
+        let rows = try ManagerTransferRules.annualQuote(100, from: "2026-12-31", length: .threeSeasons, currentBudget: budget)
+        XCTAssertEqual(rows.map(\.days), [1,365,366])
+        XCTAssertEqual(rows.map(\.commitment), [15,5215,5229])
+        XCTAssertEqual(rows.first?.payrollHeadroom, -65)
+        XCTAssertEqual(rows.first?.commitment, try ManagerTransferRules.weeklyCommitment(100,from: "2026-12-31"))
+        XCTAssertThrowsError(try ManagerTransferRules.annualQuote(0,from: "2026-06-26",length: .current,currentBudget: nil))
+        XCTAssertThrowsError(try ManagerTransferRules.annualQuote(100,from: "2025-12-31",length: .current,currentBudget: nil))
+    }
+
     func testDomesticTransferSettlementConnectsBothPayrollsAndPreservesPlayedGames() throws {
         let directory = try folder(); defer { try? FileManager.default.removeItem(at: directory) }
         let manager = profile()
@@ -508,7 +537,18 @@ extension ManagerLineupTests {
             (try? ManagerTransferRules.proposedChanges(terms,in:world)) != nil &&
             (try? ManagerTransferRules.requireBudget(terms,in:world)) != nil
         })
-        try apply(.offer(purchase))
+        XCTAssertNil(ManagerTransferRules.offerForQuote(purchase, length: .twoSeasons, in: world))
+        XCTAssertNil(ManagerTransferRules.offerForQuote(purchase, length: .threeSeasons, in: world))
+        let beforeQuote = world
+        let balance = try ManagerTransferRules.balance(in: world, team: our)
+        let future = try ManagerTransferRules.annualQuote(purchase.weekly, from: world.gameDate,
+                                                          length: .threeSeasons, currentBudget: balance)
+        XCTAssertNotNil(future[0].payrollHeadroom)
+        XCTAssertTrue(future.dropFirst().allSatisfy { $0.payrollHeadroom == nil })
+        XCTAssertEqual(try store.load(for: manager), beforeQuote)
+        let productionOffer = try XCTUnwrap(ManagerTransferRules.offerForQuote(purchase, length: .current, in: world))
+        XCTAssertEqual(productionOffer, .offer(purchase))
+        try apply(productionOffer)
         let offer = try XCTUnwrap(ManagerTransferRules.openOffers(in:world).first)
         let held = try ManagerTransferRules.balance(in:world,team:our)
         XCTAssertEqual(held.cash,ourSale.cash)
