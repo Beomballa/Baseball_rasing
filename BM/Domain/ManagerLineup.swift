@@ -209,3 +209,38 @@ enum ManagerLineupError: LocalizedError {
         return ManagerLineup(battingOrder: order, defense: defense, rotation: rotation)
     }
 }
+
+struct ManagerLineupCondition: Equatable {
+    enum Status: String {
+        case fresh = "여유", normal = "보통", caution = "주의"
+        case rest = "휴식 권장", strongRest = "강한 휴식 권장"
+    }
+
+    let value: Int
+    let change: Int?
+
+    init(fatigue: Int, previousFatigue: Int?) {
+        value = 100 - fatigue
+        change = previousFatigue.map { $0 - fatigue }
+    }
+
+    var status: Status {
+        switch value {
+        case 80...: .fresh
+        case 60..<80: .normal
+        case 40..<60: .caution
+        case 20..<40: .rest
+        default: .strongRest
+        }
+    }
+
+    static func previousFatigueByPlayer(in world: ManagerWorld) -> [UUID: Int] {
+        guard let comparisonDate = world.nextFixture?.date,
+              let record = world.play?.matches.lazy.filter({
+                  $0.game.fixture.includes(world.controlledClubID) && $0.completedRevision != nil
+                  && $0.game.fixture.date < comparisonDate
+              }).max(by: { $0.game.fixture.date < $1.game.fixture.date }) else { return [:] }
+        let ourTeam = record.game.home.teamID == world.controlledClubID ? record.game.home : record.game.away
+        return Dictionary(uniqueKeysWithValues: ourTeam.players.map { ($0.id, $0.fatigue) })
+    }
+}

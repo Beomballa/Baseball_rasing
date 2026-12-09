@@ -125,7 +125,8 @@ import SwiftUI
     }
 
     var body: some View {
-        GeometryReader { viewport in
+        let lastStartFatigue = ManagerLineupCondition.previousFatigueByPlayer(in: world)
+        return GeometryReader { viewport in
             VStack(spacing: 0) {
                 header(width: viewport.size.width)
                 ScrollView {
@@ -135,10 +136,10 @@ import SwiftUI
                             fixtureTacticsCard(fixture).disabled(preparationLocked || world.play?.activeMatch != nil)
                         }
                         proposal.disabled(preparationLocked)
-                        battingSection.disabled(preparationLocked)
-                        defenseSection.disabled(preparationLocked)
-                        rotationSection.disabled(preparationLocked)
-                        starterSection.disabled(preparationLocked)
+                        battingSection(lastStartFatigue).disabled(preparationLocked)
+                        defenseSection(lastStartFatigue).disabled(preparationLocked)
+                        rotationSection(lastStartFatigue).disabled(preparationLocked)
+                        starterSection(lastStartFatigue).disabled(preparationLocked)
                         reserves
                         validation
                     }
@@ -162,7 +163,7 @@ import SwiftUI
                     }, onClose: { showingTactics = false })
             }
         }
-        .sheet(item: $picker) { request in candidateSheet(request) }
+        .sheet(item: $picker) { request in candidateSheet(request, lastStartFatigue: lastStartFatigue) }
         .managementAlert("현재 초안을 제안으로 바꿀까요?", isPresented: $replacing, kind: .confirmation,
                          identifier: "managerLineupReplaceDialog") {
             Button("제안으로 바꾸기", action: applySuggestion).accessibilityIdentifier("managerLineupReplace")
@@ -268,12 +269,20 @@ import SwiftUI
         }.padding(12).background(panel)
     }
 
-    private var battingSection: some View {
+    private func battingSection(_ lastStartFatigue: [UUID: Int]) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             heading("타순 · 야수 9명")
+            DisclosureGroup {
+                Text("컨디션은 100에서 현재 피로를 뺀 값입니다. 화살표는 지난 공식 경기 시작 시점보다 회복·유지·하락했는지 표시합니다. 비교 기록이 없으면 현재 상태만 표시합니다.")
+                    .managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
+                    .fixedSize(horizontal: false, vertical: true).padding(.top, 5)
+            } label: {
+                Text("컨디션 기준").managementFont(.label).frame(minHeight: 44, alignment: .leading)
+            }.accessibilityIdentifier("managerLineupConditionLegend")
             ForEach(0..<9, id: \.self) { index in
                 VStack(spacing: 8) {
-                    assignment(.batting(index), selected: draft.batting[index], subtitle: "야수만 선택")
+                    assignment(.batting(index), selected: draft.batting[index], subtitle: "야수만 선택",
+                               lastStartFatigue: lastStartFatigue)
                     HStack(spacing: 8) {
                         Button("위로") { moveBatter(at: index, by: -1) }
                             .buttonStyle(ManagementButtonStyle(variant: .secondary, compact: true)).disabled(index == 0)
@@ -290,30 +299,34 @@ import SwiftUI
         }.padding(12).background(panel)
     }
 
-    private var defenseSection: some View {
+    private func defenseSection(_ lastStartFatigue: [UUID: Int]) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             heading("수비 · 주 포지션 8자리")
             Text("각 선수의 주 포지션만 사용할 수 있습니다. 수비 선수는 타순에도 포함해 주세요.")
                 .managementFont(.helper).fixedSize(horizontal: false, vertical: true)
             ForEach(FieldPosition.allCases) { position in
-                assignment(.defense(position), selected: draft.defense[position.rawValue], subtitle: "주 포지션 " + position.label)
+                assignment(.defense(position), selected: draft.defense[position.rawValue], subtitle: "주 포지션 " + position.label,
+                           lastStartFatigue: lastStartFatigue)
             }
         }.padding(12).background(panel)
     }
 
-    private var rotationSection: some View {
+    private func rotationSection(_ lastStartFatigue: [UUID: Int]) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             heading("선발진 · 순서가 있는 5명")
             Text("다른 순번 4명은 불펜으로 넣지 않습니다. 경기 완료 결과가 저장되면 실제 등판한 선발의 다음 선수가 다음 순번 후보가 됩니다.")
                 .managementFont(.helper).fixedSize(horizontal: false, vertical: true)
-            ForEach(0..<5, id: \.self) { index in assignment(.rotation(index), selected: draft.rotation[index], subtitle: "투수만 선택") }
+            ForEach(0..<5, id: \.self) { index in
+                assignment(.rotation(index), selected: draft.rotation[index], subtitle: "투수만 선택",
+                           lastStartFatigue: lastStartFatigue)
+            }
         }.padding(12).background(panel)
     }
 
-    private var starterSection: some View {
+    private func starterSection(_ lastStartFatigue: [UUID: Int]) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             heading("이번 경기 선발")
-            assignment(.starter, selected: draft.starter, subtitle: "선발진 5명 중 직접 선택")
+            assignment(.starter, selected: draft.starter, subtitle: "선발진 5명 중 직접 선택", lastStartFatigue: lastStartFatigue)
                 .disabled(draft.rotation.compactMap { $0 }.isEmpty)
             if let nextStarter {
                 Text("다음 순번 후보 · " + playerName(nextStarter.id)).managementFont(.label).foregroundStyle(gold)
@@ -400,12 +413,31 @@ import SwiftUI
             .fixedSize(horizontal: false, vertical: true)
     }
 
-    private func assignment(_ request: CandidateRequest, selected: UUID?, subtitle: String) -> some View {
+    private func assignment(_ request: CandidateRequest, selected: UUID?, subtitle: String,
+                            lastStartFatigue: [UUID: Int]) -> some View {
         Button { picker = request } label: {
             VStack(alignment: .leading, spacing: 6) {
                 Text(request.title.replacingOccurrences(of: " 선택", with: "")).managementFont(.label).foregroundStyle(gold)
                 if let selected, let selectedPlayer = player(selected) {
-                    ManagerInfoPlayerIdentity(player: selectedPlayer, gameDate: world.gameDate)
+                    let condition = ManagerLineupCondition(fatigue: selectedPlayer.fatigue,
+                                                           previousFatigue: lastStartFatigue[selectedPlayer.id])
+                    if typeSize.isAccessibilitySize {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ManagerInfoPlayerIdentity(player: selectedPlayer, gameDate: world.gameDate)
+                            conditionChip(condition)
+                        }
+                    } else {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 8) {
+                                ManagerInfoPlayerIdentity(player: selectedPlayer, gameDate: world.gameDate)
+                                conditionChip(condition).fixedSize()
+                            }.fixedSize(horizontal: true, vertical: false)
+                            VStack(alignment: .leading, spacing: 8) {
+                                ManagerInfoPlayerIdentity(player: selectedPlayer, gameDate: world.gameDate)
+                                conditionChip(condition)
+                            }
+                        }
+                    }
                 } else {
                     Text("미지정 · 선택하기").managementFont(.sectionTitle)
                     Text(subtitle).managementFont(.helper)
@@ -418,7 +450,32 @@ import SwiftUI
             .accessibilityFocused($focused, equals: request.id)
     }
 
-    private func candidateSheet(_ request: CandidateRequest) -> some View {
+    private func conditionChip(_ condition: ManagerLineupCondition) -> some View {
+        let tone: Color = switch condition.status {
+        case .fresh: Color(hex: 0x97d8bb)
+        case .normal: Color(hex: 0xc2dbe8)
+        case .caution: ManagerInfoPalette.gold
+        case .rest, .strongRest: Color(hex: 0xf4a39c)
+        }
+        let change = condition.change
+        let trend: String = if let change { change > 0 ? "지난 경기보다 \(change)점 회복"
+            : change < 0 ? "지난 경기보다 \(-change)점 하락" : "지난 경기와 동일" }
+        else { "지난 경기 비교 기록 없음" }
+        return HStack(spacing: 4) {
+            if let change {
+                Image(systemName: change > 0 ? "arrow.up" : change < 0 ? "arrow.down" : "arrow.right")
+                    .foregroundStyle(ManagerInfoPalette.ink).accessibilityHidden(true)
+            }
+            Text("\(condition.value)").monospacedDigit()
+            Text(condition.status.rawValue).fixedSize(horizontal: false, vertical: true)
+        }.managementFont(.helper).foregroundStyle(tone)
+            .padding(.horizontal, 6).padding(.vertical, 4)
+            .background(tone.opacity(0.10)).overlay(Rectangle().strokeBorder(tone.opacity(0.60)))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("컨디션 \(condition.value), \(condition.status.rawValue), " + trend)
+    }
+
+    private func candidateSheet(_ request: CandidateRequest, lastStartFatigue: [UUID: Int]) -> some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
@@ -429,6 +486,7 @@ import SwiftUI
                         Button { assign(candidate.id, to: request); picker = nil; focused = request.id } label: {
                             VStack(alignment: .leading, spacing: 6) {
                                 ManagerInfoPlayerIdentity(player: candidate, gameDate: world.gameDate)
+                                conditionChip(.init(fatigue: candidate.fatigue, previousFatigue: lastStartFatigue[candidate.id]))
                                 Text(rawAbilities(candidate)).managementFont(.helper)
                                 Text(currentAssignment(candidate)).managementFont(.helper)
                             }.fixedSize(horizontal: false, vertical: true)

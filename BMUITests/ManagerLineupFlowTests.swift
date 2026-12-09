@@ -155,6 +155,60 @@ final class ManagerLineupFlowTests: XCTestCase {
         attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
     }
 
+    @MainActor func testConditionUsesOfficialComparisonAndSurvivesReopenWithoutSaving() {
+        let app = launch("training-ready", session: UUID())
+        defer { app.terminate() }
+        let managerID = openWorld(app)
+        tap(app.buttons["managerAdvanceNextGameDate"], in: app, content: true)
+        tap(app.buttons["managerConfirmDateAdvance"], in: app)
+        openPreparation(app)
+        let initialRevision = revision(app)
+        let batter = app.buttons["managerBatting-0"]
+        XCTAssertTrue(batter.label.contains("컨디션"))
+        XCTAssertTrue(batter.label.contains("지난 경기와 동일"))
+        let label = batter.label
+        let id = qaValue(batter)
+        XCTAssertFalse(id.isEmpty)
+        reveal(batter, in: app)
+        shot(app, "manager-lineup-condition-actual-row")
+        tap(batter, in: app)
+        let candidate = app.buttons["managerLineupCandidate-" + id]
+        XCTAssertTrue(candidate.waitForExistence(timeout: 10))
+        XCTAssertTrue(candidate.label.contains("지난 경기와 동일"))
+        tap(app.buttons["managerLineupCloseCandidates"], in: app)
+        XCTAssertEqual(revision(app), initialRevision)
+        tap(app.buttons["managerWorldReturn"], in: app)
+        app.terminate(); app.launch()
+        openWorld(app, managerID: managerID)
+        openPreparation(app)
+        XCTAssertEqual(revision(app), initialRevision)
+        XCTAssertEqual(qaValue(batter), id)
+        XCTAssertEqual(batter.label, label)
+    }
+
+    @MainActor func testLargestConditionShowsCurrentStatusWithoutInventingFirstGameArrow() {
+        let app = launch(session: UUID(), large: true)
+        defer { app.terminate() }
+        openWorld(app)
+        openPreparation(app)
+        suggest(app)
+        let batter = app.buttons["managerBatting-0"]
+        reveal(batter, in: app)
+        assertWithinWidth(batter, app: app)
+        XCTAssertTrue(batter.label.contains("컨디션 100"))
+        XCTAssertTrue(batter.label.contains("여유"))
+        XCTAssertTrue(batter.label.contains("지난 경기 비교 기록 없음"))
+        shot(app, "manager-lineup-condition-largest-row")
+        tap(batter, in: app)
+        let candidate = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'managerLineupCandidate-'")).firstMatch
+        XCTAssertTrue(candidate.waitForExistence(timeout: 10))
+        assertWithinWidth(candidate, app: app)
+        XCTAssertTrue(candidate.label.contains("지난 경기 비교 기록 없음"))
+        shot(app, "manager-lineup-condition-largest-candidates")
+        tap(app.buttons["managerLineupCloseCandidates"], in: app)
+        XCTAssertEqual(revision(app), 0)
+    }
+
     @MainActor func testRequestedProposalManualAssignmentsExplicitSaveConfirmAndDiskIdentities() {
         let session = UUID(), app = launch(session: session)
         defer { app.terminate() }

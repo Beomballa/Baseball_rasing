@@ -48,6 +48,68 @@ import XCTest
         }
     }
 
+    func testConditionBandsAndOnlyKnownTrends() {
+        let bands: [(Int, ManagerLineupCondition.Status)] = [
+            (100, .fresh), (80, .fresh), (79, .normal), (60, .normal), (59, .caution),
+            (40, .caution), (39, .rest), (20, .rest), (19, .strongRest), (0, .strongRest)
+        ]
+        for (value, status) in bands {
+            let condition = ManagerLineupCondition(fatigue: 100 - value, previousFatigue: nil)
+            XCTAssertEqual(condition.value, value)
+            XCTAssertEqual(condition.status, status)
+            XCTAssertNil(condition.change)
+        }
+        XCTAssertEqual(ManagerLineupCondition(fatigue: 48, previousFatigue: 53).change, 5)
+        XCTAssertEqual(ManagerLineupCondition(fatigue: 53, previousFatigue: 53).change, 0)
+        XCTAssertEqual(ManagerLineupCondition(fatigue: 63, previousFatigue: 55).change, -8)
+    }
+
+    func testConditionReadsOfficialOpeningRosterWithoutChangingSave() throws {
+        let directory = try folder(); defer { try? FileManager.default.removeItem(at: directory) }
+        let career = profile()
+        var writes = 0
+        let store = ManagerWorldStore(profileURL: directory.appendingPathComponent("profiles.json"), write: { data, url in
+            writes += 1; try data.write(to: url, options: .atomic)
+        })
+        let fresh = try store.open(for: career)
+        XCTAssertTrue(ManagerLineupCondition.previousFatigueByPlayer(in: fresh).isEmpty)
+        var seeded = fresh
+        let playerIndex = try XCTUnwrap(seeded.players.firstIndex {
+            $0.teamID == seeded.controlledClubID && $0.role == .batter
+        })
+        let id = seeded.players[playerIndex].id
+        seeded.players[playerIndex].fatigue = 43
+        seeded.revision += 1
+        try store.commit(seeded, for: career, expectedRevision: fresh.revision)
+        let lineup = ManagerLineupRules.suggest(in: seeded)
+        let confirmation = try confirm(lineup, in: seeded)
+        let prepared = try store.confirmFixture(confirmation, for: career)
+        var playing = try store.startMatch(.init(id: UUID(), expectedRevision: prepared.revision,
+            expectedGameDate: prepared.gameDate, fixtureID: confirmation.fixtureID, confirmationID: confirmation.id), for: career)
+        XCTAssertTrue(ManagerLineupCondition.previousFatigueByPlayer(in: playing).isEmpty)
+        for _ in 0..<20 {
+            guard let active = playing.play?.activeMatch else { break }
+            playing = try store.advanceMatch(.init(id: UUID(), expectedRevision: playing.revision,
+                expectedGameDate: playing.gameDate, fixtureID: confirmation.fixtureID,
+                expectedEventCount: active.game.events.count), for: career)
+        }
+        XCTAssertNil(playing.play?.activeMatch)
+        let firstGame = try XCTUnwrap(playing.play?.match(fixtureID: confirmation.fixtureID))
+        XCTAssertTrue(firstGame.game.complete)
+        let foreignID = try XCTUnwrap(playing.players.first { $0.teamID != playing.controlledClubID }?.id)
+        let readsBefore = writes
+        let url = store.url(for: career.id)
+        let before = try Data(contentsOf: url)
+        let loaded = try XCTUnwrap(ManagerWorldStore(profileURL: directory.appendingPathComponent("profiles.json")).load(for: career))
+        let previous = ManagerLineupCondition.previousFatigueByPlayer(in: loaded)
+        XCTAssertEqual(previous[id], 43)
+        XCTAssertEqual(previous.count, 26)
+        XCTAssertNil(previous[foreignID])
+        XCTAssertEqual(writes, readsBefore)
+        XCTAssertEqual(try Data(contentsOf: url), before)
+        XCTAssertEqual(loaded, playing)
+    }
+
     func testExplicitSuggestionUsesRawAbilitiesStableIDsAndNeverWrites() throws {
         let directory = try folder(); defer { try? FileManager.default.removeItem(at: directory) }
         let career = profile(); var writes = 0
