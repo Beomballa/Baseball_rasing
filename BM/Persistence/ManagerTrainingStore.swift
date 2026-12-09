@@ -26,6 +26,10 @@ import Foundation
     }
 
     func saveCoachPreset(_ command: ManagerCoachPresetCommand, for career: ManagerCareer) throws -> ManagerWorld {
+        switch command.action {
+        case .recruit, .attendance: throw ManagerWorldError.conflict
+        case .save, .activate, .dismiss: break
+        }
         guard let current = try load(for: career), var staff = current.coachStaff else { throw ManagerWorldError.missingWorld }
         if let saved = staff.presetCommands?.first(where: { $0.id == command.id }) {
             guard saved == command else { throw ManagerWorldError.conflict }
@@ -44,6 +48,73 @@ import Foundation
         next.revision += 1
         try commit(next, for: career, expectedRevision: command.expectedRevision)
         return next
+    }
+
+    func enrollCoachRecruitment(_ command: ManagerCoachRecruitmentEnrollCommand, for career: ManagerCareer) throws -> ManagerWorld {
+        guard let current = try load(for: career) else { throw ManagerWorldError.missingWorld }
+        var staff = current.coachStaff ?? .unregistered(for: current.controlledClubID)
+        if case let .existingTeamV1(saved) = staff.recruitmentOrigin, saved.id == command.id {
+            guard saved == command else { throw ManagerWorldError.conflict }
+            return current
+        }
+        guard current.play?.activeMatch == nil else { throw ManagerTrainingError.activeMatch }
+        guard staff.recruitmentOrigin == nil, command.expectedRevision == current.revision,
+              current.revision < Int.max, command.expectedGameDate == current.gameDate else { throw ManagerWorldError.conflict }
+        staff.recruitmentOrigin = .existingTeamV1(command)
+        var next = current
+        next.coachStaff = staff; next.revision += 1
+        try commit(next, for: career, expectedRevision: current.revision)
+        return next
+    }
+
+    func drawCoaches(_ command: ManagerCoachDrawCommand, for career: ManagerCareer) throws -> (world: ManagerWorld, result: ManagerCoachDrawResult) {
+        guard let current = try load(for: career), var staff = current.coachStaff else { throw ManagerWorldError.missingWorld }
+        if let prior = staff.presetCommands?.first(where: { $0.id == command.id }) {
+            guard prior.expectedRevision == command.expectedRevision, prior.expectedGameDate == command.expectedGameDate,
+                  case let .recruit(result) = prior.action, result.size == command.size else { throw ManagerWorldError.conflict }
+            return (current, result)
+        }
+        guard current.play?.activeMatch == nil else { throw ManagerTrainingError.activeMatch }
+        guard command.expectedRevision == current.revision, current.revision < Int.max,
+              command.expectedGameDate == current.gameDate, let tickets = staff.recruitmentTickets(in: current),
+              tickets >= command.size.ticketCost else { throw ManagerWorldError.conflict }
+        let result = ManagerCoachDrawResult(size: command.size, cards: ManagerCoachDrawRules.cards(
+            seed: current.seed, after: staff.presetState.drawCount, size: command.size))
+        let receipt = ManagerCoachPresetCommand(id: command.id, expectedRevision: command.expectedRevision,
+                                                expectedGameDate: command.expectedGameDate, action: .recruit(result))
+        staff.presetCommands = (staff.presetCommands ?? []) + [receipt]
+        var next = current
+        next.coachStaff = staff; next.revision += 1
+        try commit(next, for: career, expectedRevision: current.revision)
+        return (next, result)
+    }
+
+    func claimCoachAttendance(_ command: ManagerCoachAttendanceCommand, for career: ManagerCareer,
+                              now: Date = Date()) throws -> (world: ManagerWorld, reward: ManagerCoachAttendanceReward) {
+        guard let current = try load(for: career), var staff = current.coachStaff, staff.recruitmentOrigin != nil else {
+            throw ManagerWorldError.missingWorld
+        }
+        if let prior = staff.presetCommands?.first(where: { $0.id == command.id }) {
+            guard prior.expectedRevision == command.expectedRevision, prior.expectedGameDate == command.expectedGameDate,
+                  case let .attendance(reward) = prior.action, reward.day == command.localDay else { throw ManagerWorldError.conflict }
+            return (current, reward)
+        }
+        guard current.play?.activeMatch == nil else { throw ManagerTrainingError.activeMatch }
+        let state = staff.presetState
+        guard command.expectedRevision == current.revision, current.revision < Int.max,
+              command.expectedGameDate == current.gameDate, command.localDay == ManagerCoachAttendanceRules.day(for: now),
+              state.attendance.last.map({ command.localDay > $0.day }) ?? true,
+              let rewardTickets = ManagerCoachAttendanceRules.tickets(on: state.attendance.count + 1) else {
+            throw ManagerWorldError.conflict
+        }
+        let reward = ManagerCoachAttendanceReward(day: command.localDay, tickets: rewardTickets)
+        let receipt = ManagerCoachPresetCommand(id: command.id, expectedRevision: command.expectedRevision,
+                                                expectedGameDate: command.expectedGameDate, action: .attendance(reward))
+        staff.presetCommands = (staff.presetCommands ?? []) + [receipt]
+        var next = current
+        next.coachStaff = staff; next.revision += 1
+        try commit(next, for: career, expectedRevision: current.revision)
+        return (next, reward)
     }
 
     func saveTrainingPlan(_ command: ManagerSaveTrainingPlanCommand, for career: ManagerCareer) throws -> ManagerWorld {

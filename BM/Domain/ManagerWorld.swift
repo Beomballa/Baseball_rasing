@@ -258,13 +258,15 @@ enum ManagerWorldError: LocalizedError {
             ManagerWorldFixture(id: identity(prefix + "/fixture/" + $0.id), round: $0.number,
                                 date: $0.date.description, homeID: $0.homeID, awayID: $0.awayID)
         }
+        var initialStaff = ManagerCoachStaff.opening(for: career.teamID, withPresets: true)
+        initialStaff?.recruitmentOrigin = .newTeamV1
         let result = ManagerWorld(version: 1, id: identity(prefix), managerID: career.id, managerName: career.name,
             controlledClubID: career.teamID, leagueID: career.leagueID, startDate: career.startDate, seasonYear: 2026,
             seed: seed, generationVersion: 1,
             rules: ManagerWorldRules(version: 1, teamIDs: teams, gamesPerTeam: 30, gapDays: 6, pitchersPerTeam: 12, battersPerTeam: 14),
             revision: 0, gameDate: career.gameDate,
             clubs: teams.map { team in ManagerWorldClub(id: team, playerIDs: players.filter { $0.teamID == team }.map(\.id)) },
-            players: players, fixtures: fixtures, coachStaff: ManagerCoachStaff.opening(for: career.teamID, withPresets: true))
+            players: players, fixtures: fixtures, coachStaff: initialStaff)
         try result.validate(for: career)
         return result
     }

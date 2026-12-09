@@ -67,6 +67,10 @@ BLOCKED_PARTS = {"secrets", "credentials", ".ssh", ".aws", ".idea", ".vscode", "
 EXACT_PATHS.add("BM/Resources/Assets.xcassets/ManagerCoachPortraits.imageset/Contents.json")
 ART_HASHES["BM/Resources/Assets.xcassets/ManagerCoachPortraits.imageset/coach-portraits.png"] = "dfdea7a78f410d8359e06fe5d7fab8c70608f2a0bd9e5c11213953571014e02a"
 
+# Scout ticket and envelope atlas for the approved coach recruitment presentation.
+EXACT_PATHS.add("BM/Resources/Assets.xcassets/ManagerCoachScoutProps.imageset/Contents.json")
+ART_HASHES["BM/Resources/Assets.xcassets/ManagerCoachScoutProps.imageset/scout-props.png"] = "7d92c3e7ba9e1b9b62ca9d38d313ade9c881a1f80065ab8faf281f8d2ecec4fb"
+
 # Reviewed V91 standalone, unlettered header portrait.
 EXACT_PATHS.add("BM/Resources/Assets.xcassets/PlayerPortraitV91.imageset/Contents.json")
 ART_HASHES["BM/Resources/Assets.xcassets/PlayerPortraitV91.imageset/player-portrait.png"] = "a4c55d90e068630181d0cfc6426ed4c6ef357ab90a0e6c92d9c64a1d14722fde"

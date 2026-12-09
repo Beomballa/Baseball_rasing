@@ -39,6 +39,194 @@ import XCTest
         XCTAssertEqual(roster.filter(ManagerCoachSpecialty.baserunning.applies).count, 14)
     }
 
+    func testCoachRecruitmentWeightsAndPackUsePublishedCatalog() {
+        var counts: [ManagerCoachGrade: Int] = [:]
+        for roll in 0..<ManagerCoachDrawRules.oddsDenominator {
+            let grade = ManagerCoachDrawRules.grade(at: roll)!
+            counts[grade, default: 0] += 1
+        }
+        XCTAssertEqual(counts, [.D: 4000, .C: 3000, .B: 2000, .A: 800, .S: 170, .SS: 25, .SSS: 5])
+        XCTAssertNil(ManagerCoachDrawRules.grade(at: -1)); XCTAssertNil(ManagerCoachDrawRules.grade(at: 10_000))
+        let pack = ManagerCoachDrawRules.cards(seed: 65, after: 7, size: .ten)
+        XCTAssertEqual(pack, (7..<17).flatMap { ManagerCoachDrawRules.cards(seed: 65, after: $0, size: .single) })
+        XCTAssertEqual(pack, ManagerCoachDrawRules.cards(seed: 65, after: 7, size: .ten))
+    }
+
+    func testCoachPresentationKeepsFirstHighestAndExcludesOnlyItsResultSlot() {
+        let cards = [ManagerCoachCard(specialty: .hitting, grade: .B),
+                     ManagerCoachCard(specialty: .baserunning, grade: .S),
+                     ManagerCoachCard(specialty: .pitching, grade: .S),
+                     ManagerCoachCard(specialty: .outfield, grade: .C)]
+            + Array(repeating: ManagerCoachCard(specialty: .hitting, grade: .B), count: 6)
+        var reveal = ManagerCoachDrawPresentation(cards: cards)
+        XCTAssertEqual(reveal.featuredIndex, 1)
+        XCTAssertNil(reveal.shownIndex); XCTAssertNil(reveal.selectedCard)
+        reveal.select(2)
+        XCTAssertNil(reveal.selectedCard)
+        reveal.revealNext(); reveal.revealNext(); reveal.revealNext()
+        XCTAssertEqual(reveal.revealed, 3); XCTAssertEqual(reveal.shownIndex, 2)
+        XCTAssertFalse(reveal.isComplete)
+        reveal.revealAll()
+        XCTAssertEqual(reveal.shownIndex, 1); XCTAssertEqual(reveal.selectedCard, cards[1])
+        XCTAssertEqual(reveal.otherIndices, [0, 2, 3, 4, 5, 6, 7, 8, 9])
+        reveal.select(2); reveal.revealAll(); reveal.revealNext()
+        XCTAssertEqual(reveal.selectedCard, cards[2]); XCTAssertEqual(reveal.shownIndex, 1)
+        XCTAssertEqual(reveal.cards, cards)
+    }
+
+    func testCoachPresentationReopensRecordedCardsWithoutASecondDraw() {
+        let original = ManagerCoachDrawRules.cards(seed: 17, after: 0, size: .ten)
+        var drawn = ManagerCoachDrawPresentation(cards: original)
+        for _ in 0..<12 { drawn.revealNext() }
+        let reopened = ManagerCoachDrawPresentation(cards: original, completed: true)
+        XCTAssertEqual(drawn, reopened)
+        let card = ManagerCoachCard(specialty: .pitching, grade: .SSS)
+        var single = ManagerCoachDrawPresentation(cards: [card]); single.revealAll()
+        XCTAssertTrue(single.isComplete); XCTAssertEqual(single.selectedCard, card)
+        XCTAssertEqual(single.shownIndex, 0); XCTAssertTrue(single.otherIndices.isEmpty)
+    }
+
+    func testCoachCardsUsePublishedSpecialtyEffectsAndDuplicateDismissalKeepsPlacement() throws {
+        let world = try ManagerWorldGeneration.make(for: career())
+        let players = world.roster(world.controlledClubID)
+        let outfielder = try XCTUnwrap(players.first { ["LF", "CF", "RF"].contains($0.position) })
+        let pitcher = try XCTUnwrap(players.first { $0.role == .pitcher })
+        let hitting = ManagerCoachCard(specialty: .hitting, grade: .S)
+        let outfield = ManagerCoachCard(specialty: .outfield, grade: .A)
+        let baserunning = ManagerCoachCard(specialty: .baserunning, grade: .SSS)
+        let pitching = ManagerCoachCard(specialty: .pitching, grade: .SSS)
+        XCTAssertEqual(ManagerCoachEffect.combined([hitting, outfield], for: outfielder), .init(growthPercent: 23, conditionCare: 12))
+        XCTAssertEqual(ManagerCoachEffect.combined([hitting, outfield, baserunning], for: outfielder), .init(growthPercent: 30, conditionCare: 12))
+        XCTAssertEqual(ManagerCoachEffect.combined([hitting, hitting, outfield, pitching], for: pitcher), .init(growthPercent: 17, conditionCare: 8))
+        var state = ManagerCoachPresetState(owned: [hitting], assignments: [hitting], newOpening: true)
+        try state.apply(.recruit(.init(size: .single, cards: [hitting])))
+        XCTAssertEqual(state.available, [hitting]); XCTAssertEqual(state.ownedCount, 2)
+        XCTAssertEqual(state.activeIDs, [hitting.id]); XCTAssertEqual(state.drawCount, 1)
+        try state.apply(.dismiss(coachID: hitting.id))
+        XCTAssertEqual(state.activeIDs, [hitting.id]); XCTAssertEqual(state.ownedCount, 1)
+        try state.apply(.dismiss(coachID: hitting.id))
+        XCTAssertTrue(state.available.isEmpty); XCTAssertTrue(state.activeIDs.isEmpty)
+        XCTAssertEqual(state.drawCount, 1)
+    }
+
+    func testCoachRecruitmentSpendsExactlyOnceAndCreditsOnlyControlledCompletion() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("coach-recruit-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let profiles = folder.appendingPathComponent("managers.json"), manager = career()
+        let store = ManagerWorldStore(profileURL: profiles)
+        let initial = try store.open(for: manager)
+        XCTAssertEqual(initial.coachStaff?.recruitmentTickets(in: initial), 10)
+        let request = ManagerCoachDrawCommand(id: UUID(), expectedRevision: initial.revision, expectedGameDate: initial.gameDate, size: .ten)
+        let first = try store.drawCoaches(request, for: manager)
+        XCTAssertEqual(first.result.cards.count, 10)
+        XCTAssertEqual(first.world.coachStaff?.recruitmentTickets(in: first.world), 0)
+        XCTAssertEqual(first.world.coachStaff?.presetState.ownedCount, (initial.coachStaff?.presetState.ownedCount ?? 0) + 10)
+        XCTAssertEqual(first.world.coachStaff?.presetState.activeIDs, initial.coachStaff?.presetState.activeIDs)
+        XCTAssertEqual(first.world.coachStaff?.presetState.presets, initial.coachStaff?.presetState.presets)
+        var masked = first.world; masked.coachStaff = initial.coachStaff; masked.revision = initial.revision
+        XCTAssertEqual(masked, initial)
+        let cold = ManagerWorldStore(profileURL: profiles)
+        XCTAssertEqual(try cold.drawCoaches(request, for: manager).world, first.world)
+        XCTAssertEqual(try cold.drawCoaches(request, for: manager).result, first.result)
+        let spent = ManagerCoachDrawCommand(id: UUID(), expectedRevision: first.world.revision,
+                                            expectedGameDate: first.world.gameDate, size: .single)
+        XCTAssertThrowsError(try cold.drawCoaches(spent, for: manager))
+        var forged = first.world
+        forged.coachStaff?.presetCommands = [.init(id: request.id, expectedRevision: request.expectedRevision,
+            expectedGameDate: request.expectedGameDate, action: .recruit(.init(size: .ten, cards: Array(first.result.cards.dropLast()))))]
+        XCTAssertThrowsError(try forged.validate(for: manager))
+
+        let fixture = try XCTUnwrap(first.world.nextFixture), lineup = ManagerLineupRules.suggest(in: first.world)
+        let confirm = ManagerConfirmLineupCommand(id: UUID(), expectedRevision: first.world.revision,
+            expectedGameDate: first.world.gameDate, fixtureID: fixture.id, lineup: lineup, starterID: try XCTUnwrap(lineup.rotation.first))
+        let prepared = try store.confirmFixture(confirm, for: manager)
+        var game = try store.startMatch(.init(id: UUID(), expectedRevision: prepared.revision,
+            expectedGameDate: prepared.gameDate, fixtureID: fixture.id, confirmationID: confirm.id), for: manager)
+        XCTAssertEqual(game.coachStaff?.recruitmentTickets(in: game), 0)
+        var steps = 0
+        while let active = game.play?.activeMatch, steps < 30 {
+            game = try store.advanceMatch(.init(id: UUID(), expectedRevision: game.revision, expectedGameDate: game.gameDate,
+                                               fixtureID: fixture.id, expectedEventCount: active.game.events.count), for: manager)
+            steps += 1
+        }
+        XCTAssertNil(game.play?.activeMatch)
+        XCTAssertEqual(game.play?.completedFixtureIDs().count, 5)
+        XCTAssertEqual(game.coachStaff?.recruitmentTickets(in: game), 1)
+        let second = try store.drawCoaches(.init(id: UUID(), expectedRevision: game.revision,
+            expectedGameDate: game.gameDate, size: .single), for: manager)
+        XCTAssertEqual(second.world.coachStaff?.recruitmentTickets(in: second.world), 0)
+        XCTAssertEqual(second.world.play, game.play)
+        let recruit = try XCTUnwrap(second.result.cards.first)
+        let saved = try store.saveCoachPreset(presetCommand(.save(slot: .three, coachIDs: [recruit.id]), in: second.world), for: manager)
+        XCTAssertEqual(saved.coachStaff?.presetState.presets[.three], [recruit.id])
+        XCTAssertEqual(saved.coachStaff?.presetState.activeIDs, initial.coachStaff?.presetState.activeIDs)
+        XCTAssertEqual(try ManagerWorldStore(profileURL: profiles).load(for: manager), saved)
+    }
+
+    func testLegacyRecruitmentEnrollmentDoesNotGrantOpeningTicketsOrCoaches() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("coach-recruit-legacy-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let profiles = folder.appendingPathComponent("managers.json"), manager = career()
+        let store = ManagerWorldStore(profileURL: profiles)
+        var legacy = try store.open(for: manager)
+        legacy.coachStaff = nil
+        let file = store.url(for: manager.id), before = try encoded(legacy)
+        try before.write(to: file, options: .atomic)
+        let cold = ManagerWorldStore(profileURL: profiles)
+        XCTAssertEqual(try cold.open(for: manager), legacy)
+        XCTAssertEqual(try Data(contentsOf: file), before)
+        let request = ManagerCoachRecruitmentEnrollCommand(id: UUID(), expectedRevision: legacy.revision, expectedGameDate: legacy.gameDate)
+        let enrolled = try cold.enrollCoachRecruitment(request, for: manager)
+        XCTAssertEqual(enrolled.coachStaff?.recruitmentTickets(in: enrolled), 0)
+        XCTAssertEqual(enrolled.coachStaff?.presetState.ownedCount, 0)
+        XCTAssertEqual(enrolled.coachStaff?.presetState.activeIDs, [])
+        XCTAssertEqual(enrolled.revision, legacy.revision + 1)
+        XCTAssertEqual(try cold.enrollCoachRecruitment(request, for: manager), enrolled)
+        XCTAssertEqual(try ManagerWorldStore(profileURL: profiles).load(for: manager), enrolled)
+    }
+
+    func testCoachAttendanceUsesKSTAndKeepsThirtyDayRewardHistoryAcrossReopen() throws {
+        let formatter = ISO8601DateFormatter()
+        let beforeMidnight = try XCTUnwrap(formatter.date(from: "2026-12-08T14:59:59Z"))
+        let midnight = try XCTUnwrap(formatter.date(from: "2026-12-08T15:00:00Z"))
+        XCTAssertEqual(ManagerCoachAttendanceRules.day(for: beforeMidnight), "2026-12-08")
+        XCTAssertEqual(ManagerCoachAttendanceRules.day(for: midnight), "2026-12-09")
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("coach-attendance-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let profiles = folder.appendingPathComponent("managers.json"), manager = career()
+        let store = ManagerWorldStore(profileURL: profiles)
+        let initial = try store.open(for: manager)
+        var world = initial
+        let expected = [1, 1, 3, 1, 1, 1, 10, 1, 1, 3, 1, 1, 1, 20, 1, 1, 3, 1, 1, 1, 30, 1, 1, 5, 1, 1, 1, 1, 1, 50]
+        XCTAssertEqual(expected.reduce(0, +), 146)
+        func command(for day: Date, of current: ManagerWorld) -> ManagerCoachAttendanceCommand {
+            .init(id: UUID(), expectedRevision: current.revision, expectedGameDate: current.gameDate,
+                  localDay: ManagerCoachAttendanceRules.day(for: day))
+        }
+        for (index, amount) in expected.enumerated() {
+            let now = beforeMidnight.addingTimeInterval(Double(index * 2) * 86_400)
+            let claim = command(for: now, of: world)
+            let saved = try store.claimCoachAttendance(claim, for: manager, now: now)
+            XCTAssertEqual(saved.reward.tickets, amount, "누적 \(index + 1)일")
+            XCTAssertEqual(saved.world.coachStaff?.presetState.attendance.count, index + 1)
+            XCTAssertThrowsError(try store.claimCoachAttendance(command(for: now, of: saved.world), for: manager, now: now))
+            if index == 0 {
+                XCTAssertThrowsError(try store.claimCoachAttendance(command(for: now.addingTimeInterval(-86_400), of: saved.world),
+                    for: manager, now: now.addingTimeInterval(-86_400)))
+                XCTAssertEqual(try ManagerWorldStore(profileURL: profiles).claimCoachAttendance(claim, for: manager, now: midnight).world, saved.world)
+            }
+            world = saved.world
+        }
+        XCTAssertEqual(world.coachStaff?.recruitmentTickets(in: world), 156)
+        XCTAssertEqual(world.coachStaff?.presetState.attendance.last?.tickets, 50)
+        XCTAssertThrowsError(try store.claimCoachAttendance(command(for: beforeMidnight.addingTimeInterval(60 * 86_400), of: world),
+            for: manager, now: beforeMidnight.addingTimeInterval(60 * 86_400)))
+        let reopened = try ManagerWorldStore(profileURL: profiles).load(for: manager)
+        XCTAssertEqual(reopened, world)
+        var masked = world; masked.coachStaff = initial.coachStaff; masked.revision = initial.revision
+        XCTAssertEqual(masked, initial)
+    }
+
     func testCoachPlacementPersistsOnlyOwnedSameSpecialtyAndIsIsolatedFromTrainingAndMatches() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("coach-state-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }

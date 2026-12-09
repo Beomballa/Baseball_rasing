@@ -2,8 +2,22 @@ import SwiftUI
 import UIKit
 
 @MainActor struct ManagerCoachManagementView: View {
-    private enum Page: String, CaseIterable { case board = "프리셋 배치", library = "코치 관리" }
+    private enum Page: String, CaseIterable {
+        case board = "프리셋 배치", library = "코치 관리", recruitment = "코치 영입"
+        var identifier: String {
+            switch self {
+            case .board: "managerCoachBoardTab"
+            case .library: "managerCoachLibraryTab"
+            case .recruitment: "managerCoachRecruitTab"
+            }
+        }
+    }
     private enum CardPanel { case actions, growth, dismissal }
+    private enum RecruitmentIntent {
+        case enroll(ManagerCoachRecruitmentEnrollCommand)
+        case draw(ManagerCoachDrawCommand)
+        case attendance(ManagerCoachAttendanceCommand)
+    }
     @State private var world: ManagerWorld
     let career: ManagerCareer
     let store: ManagerWorldStore
@@ -23,6 +37,11 @@ import UIKit
     @State private var notice: String?
     @State private var saveFailed = false
     @State private var closingDrafts = false
+    @State private var showingAttendance = false
+    @State private var drawPresentation: ManagerCoachDrawPresentation?
+    @State private var showingDraw = false
+    @State private var recruitPending: RecruitmentIntent?
+    @State private var attendanceNotice: String?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -38,7 +57,8 @@ import UIKit
     private var available: [ManagerCoachCard] { staff?.available ?? [] }
     private var currentDraft: [String] { drafts[slot] ?? base(for: slot) }
     private var locked: Bool { world.play?.activeMatch != nil || trainingDraftPending }
-    private var editable: Bool { staff != nil && !locked && pending == nil }
+    private var canRecruit: Bool { !locked && pending == nil && recruitPending == nil }
+    private var editable: Bool { staff != nil && canRecruit }
     private var accent: Color { ManagerInfoPalette.gold }
     private var danger: Color { Color(hex: 0xf0a099) }
     private func base(for slot: ManagerCoachPresetSlot) -> [String] {
@@ -47,6 +67,28 @@ import UIKit
     }
 
     var body: some View {
+        Group {
+            if showingDraw, let display = Binding($drawPresentation) {
+                ManagerCoachDrawStage(presentation: display,
+                    isOwned: { (staff?.quantities[$0.id] ?? 0) > 0 },
+                    canPlace: { canPlaceDrawnCoach($0, in: $1) },
+                    onBack: { showingDraw = false },
+                    onLibrary: { showingDraw = false; page = .library },
+                    onBoard: { prepareDrawnCoach($0, in: $1) })
+            } else { managementScreen }
+        }.background(ManagerInfoPalette.canvas.ignoresSafeArea())
+            .foregroundStyle(ManagerInfoPalette.ink).tint(accent).preferredColorScheme(.dark)
+            .sheet(item: $selectedCard, onDismiss: { cardPanel = .actions }) { card in actionSheet(card) }
+            .sheet(isPresented: $showingAttendance, onDismiss: { attendanceNotice = nil }) { attendanceSheet }
+            .managementAlert("저장하지 않은 프리셋을 닫을까요?", isPresented: $closingDrafts, kind: .confirmation,
+                             identifier: "managerCoachDiscardDialog") {
+                Button("초안 버리기", role: .destructive) { dismiss() }
+                    .accessibilityIdentifier("managerCoachDiscard")
+                Button("계속 편집", role: .cancel) { }
+            } message: { Text("이미 저장된 배치와 보유 코치는 그대로 남습니다.") }
+    }
+
+    private var managementScreen: some View {
         GeometryReader { viewport in
             VStack(spacing: 0) {
                 header
@@ -60,21 +102,16 @@ import UIKit
                             caption(trainingDraftPending ? "훈련 초안을 먼저 저장하거나 취소해 주세요." : "진행 중인 경기가 끝나면 배치를 바꿀 수 있습니다.")
                                 .accessibilityIdentifier("managerCoachLocked")
                         }
-                        if page == .board { board(viewport.size.width) }
-                        else { library(viewport.size.width) }
+                        switch page {
+                        case .board: board(viewport.size.width)
+                        case .library: library(viewport.size.width)
+                        case .recruitment: recruitment
+                        }
                     }.padding(16).frame(maxWidth: 1080).frame(maxWidth: .infinity, alignment: .top)
                 }.accessibilityIdentifier("managerCoachScroll")
                 footer
             }.background(ManagerInfoPalette.canvas)
-        }.background(ManagerInfoPalette.canvas.ignoresSafeArea())
-            .foregroundStyle(ManagerInfoPalette.ink).tint(accent).preferredColorScheme(.dark)
-            .sheet(item: $selectedCard, onDismiss: { cardPanel = .actions }) { card in actionSheet(card) }
-            .managementAlert("저장하지 않은 프리셋을 닫을까요?", isPresented: $closingDrafts, kind: .confirmation,
-                             identifier: "managerCoachDiscardDialog") {
-                Button("초안 버리기", role: .destructive) { dismiss() }
-                    .accessibilityIdentifier("managerCoachDiscard")
-                Button("계속 편집", role: .cancel) { }
-            } message: { Text("이미 저장된 배치와 보유 코치는 그대로 남습니다.") }
+        }
     }
 
     private var header: some View {
@@ -95,7 +132,7 @@ import UIKit
         let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 6)) : AnyLayout(HStackLayout(spacing: 6))
         return layout {
             ForEach(Page.allCases, id: \.self) { item in
-                choiceButton(item.rawValue, selected: page == item, id: item == .board ? "managerCoachBoardTab" : "managerCoachLibraryTab") { page = item }
+                choiceButton(item.rawValue, selected: page == item, id: item.identifier) { page = item }
             }
         }.padding(.horizontal, 16).padding(.bottom, 10)
             .overlay(alignment: .bottom) { Rectangle().fill(ManagerInfoPalette.rule).frame(height: 1) }
@@ -203,7 +240,9 @@ import UIKit
         let cards = available.filter { (filter == nil || filter == $0.specialty) && (grade == nil || grade == $0.grade)
             && (!reservesOnly || !currentDraft.contains($0.id)) }
         return VStack(alignment: .leading, spacing: 12) {
-            Text("보유 \(available.count)명 · " + slot.label).managementFont(.sectionTitle)
+            let total = staff?.ownedCount ?? 0
+            let inventoryTitle = total == available.count ? "보유 \(available.count)명" : "보유 \(available.count)종 · \(total)장"
+            Text(inventoryTitle + " · " + slot.label).managementFont(.sectionTitle)
                 .accessibilityIdentifier("managerCoachLibraryCount")
             Toggle("미배치만", isOn: $reservesOnly).managementFont(.label)
                 .accessibilityIdentifier("managerCoachReserveFilter")
@@ -256,6 +295,207 @@ import UIKit
         }.managementFont(.helper)
     }
 
+    private var recruitment: some View {
+        let tickets = world.coachStaff?.recruitmentTickets(in: world)
+        return VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .center, spacing: 12) {
+                HStack {
+                    Text("스카우트 데스크").managementFont(.label).accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 8)
+                    Text(tickets.map { "영입권 \($0)장" } ?? "영입 시작 전")
+                        .managementFont(.helper).foregroundStyle(accent).monospacedDigit()
+                        .accessibilityIdentifier("managerCoachTicketBalance")
+                }
+                ManagerCoachScoutArt.envelope.image
+                    .frame(maxWidth: 230, minHeight: 150, maxHeight: 170)
+                    .accessibilityIdentifier("managerCoachEnvelope")
+                VStack(spacing: 3) {
+                    Text("스카우트 카드").managementFont(.sectionTitle)
+                    caption("봉투를 열고 코치를 만나세요.")
+                }
+                if let tickets {
+                    let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+                    layout {
+                        ForEach(ManagerCoachDrawSize.allCases, id: \.rawValue) { size in
+                            Button("\(size.rawValue)장 뽑기") {
+                                performRecruitment(.draw(.init(id: UUID(), expectedRevision: world.revision,
+                                                               expectedGameDate: world.gameDate, size: size)))
+                            }.buttonStyle(ManagementButtonStyle(variant: size == .single ? .primary : .secondary, compact: true))
+                                .disabled(!canRecruit || tickets < size.ticketCost)
+                                .accessibilityHint("영입권 \(size.ticketCost)장 사용")
+                                .accessibilityIdentifier("managerCoachDraw-\(size.rawValue)")
+                        }
+                    }
+                } else {
+                    caption("기존 팀은 시작 보상 없이 영입을 시작합니다. 저장된 경기와 코치는 그대로입니다.")
+                    Button("코치 영입 시작") {
+                        performRecruitment(.enroll(.init(id: UUID(), expectedRevision: world.revision, expectedGameDate: world.gameDate)))
+                    }.buttonStyle(ManagementButtonStyle(compact: true)).disabled(!canRecruit)
+                        .accessibilityIdentifier("managerCoachRecruitEnroll")
+                }
+            }.padding(12).frame(maxWidth: .infinity).background { ManagerCoachScoutBackdrop().clipped() }
+                .overlay { Rectangle().strokeBorder(ManagerInfoPalette.rule).allowsHitTesting(false) }
+
+            if tickets != nil {
+                Button("출석 보상 · \(staff?.attendance.count ?? 0) / 30일") { showingAttendance = true }
+                    .buttonStyle(ManagementButtonStyle(variant: .secondary, compact: true))
+                    .accessibilityIdentifier("managerCoachAttendanceOpen")
+            }
+
+            DisclosureGroup("등급별 영입 확률") {
+                VStack(spacing: 6) {
+                    ForEach(ManagerCoachDrawRules.oddsOrder, id: \.rawValue) { grade in
+                        HStack {
+                            gradeBadge(grade)
+                            Spacer()
+                            Text((Double(grade.drawWeight) / Double(ManagerCoachDrawRules.oddsDenominator))
+                                .formatted(.percent.precision(.fractionLength(0...2)))).monospacedDigit()
+                        }.managementFont(.label)
+                    }
+                    caption("각 영입은 독립 추첨입니다. 같은 등급에서 네 분야의 확률은 같습니다.")
+                }.padding(.vertical, 8)
+            }.managementFont(.label).padding(12).background(ManagerInfoPalette.panel)
+
+            if let result = world.coachStaff?.latestRecruitment {
+                let inProgress = drawPresentation?.isComplete == false
+                Button(inProgress ? "개봉 이어보기" : "최근 영입 결과 · \(result.cards.count)장") {
+                    if drawPresentation == nil {
+                        drawPresentation = ManagerCoachDrawPresentation(cards: result.cards, completed: true)
+                    }
+                    showingDraw = true
+                }.buttonStyle(ManagementButtonStyle(variant: .secondary, compact: true))
+                    .accessibilityIdentifier("managerCoachDrawReview")
+            }
+        }
+    }
+
+    private var attendanceSheet: some View {
+        TimelineView(.periodic(from: Date(), by: 60)) { context in
+            let localDay = ManagerCoachAttendanceRules.day(for: context.date)
+            let claimed = staff?.attendance ?? []
+            let next = claimed.count + 1
+            let reward = ManagerCoachAttendanceRules.tickets(on: next)
+            let alreadyClaimed = claimed.last.map { localDay <= $0.day } ?? false
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(alignment: .top) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            caption("스카우트 데스크 · 한국 시간")
+                            Text("출석 보상").managementFont(.sectionTitle).accessibilityAddTraits(.isHeader)
+                        }
+                        Spacer(minLength: 0)
+                        Button("닫기") { showingAttendance = false }
+                            .buttonStyle(ManagementButtonStyle(variant: .secondary, compact: true)).fixedSize()
+                            .accessibilityIdentifier("managerCoachAttendanceClose")
+                    }
+                    VStack(spacing: 7) {
+                        if let count = claimed.last?.day == localDay ? claimed.last?.tickets : (!alreadyClaimed ? reward : nil) {
+                            Text(alreadyClaimed ? "수령한 보상" : "오늘의 보상").managementFont(.helper)
+                            ManagerCoachScoutArt.ticket.image.frame(maxWidth: 260, minHeight: 112, maxHeight: 145)
+                            Text("영입권 \(count)장").managementFont(.sectionTitle).foregroundStyle(accent)
+                                .accessibilityIdentifier("managerCoachAttendanceToday")
+                        } else if alreadyClaimed {
+                            caption("마지막으로 보상을 받은 날짜 이후에 다시 받을 수 있습니다.")
+                        } else {
+                            caption("30일 출석을 모두 마쳤습니다.")
+                        }
+                    }.padding(12).frame(maxWidth: .infinity).background { ManagerCoachScoutBackdrop().clipped() }
+                    Text("누적 \(claimed.count) / 30일").managementFont(.label).foregroundStyle(accent)
+                        .accessibilityIdentifier("managerCoachAttendanceCount")
+                    attendanceTrack(completed: claimed.count, todayClaimed: alreadyClaimed)
+                    if let milestone = ManagerCoachAttendanceRules.milestones.keys.sorted().first(where: { $0 > claimed.count }) {
+                        caption("다음 보너스 · \(milestone)일차 영입권 \(ManagerCoachAttendanceRules.tickets(on: milestone) ?? 0)장")
+                    }
+                    if let attendanceNotice { caption(attendanceNotice).accessibilityIdentifier("managerCoachAttendanceNotice") }
+                    if let recruitPending, case .attendance = recruitPending {
+                        Button("다시 확인") { performRecruitment(recruitPending) }.buttonStyle(ManagementButtonStyle(compact: true))
+                    } else {
+                        Button(alreadyClaimed ? "수령 완료" : "보상 받기") {
+                            performRecruitment(.attendance(.init(id: UUID(), expectedRevision: world.revision,
+                                expectedGameDate: world.gameDate, localDay: localDay)))
+                        }.buttonStyle(ManagementButtonStyle(compact: true))
+                            .disabled(alreadyClaimed || !canRecruit || reward == nil)
+                            .accessibilityIdentifier("managerCoachAttendanceClaim")
+                    }
+                    DisclosureGroup("30일 보상표") {
+                        VStack(alignment: .leading, spacing: 7) {
+                            caption("아래 날짜 외에는 영입권 1장입니다.")
+                            ForEach(ManagerCoachAttendanceRules.milestones.keys.sorted(), id: \.self) { day in
+                                HStack {
+                                    Text("누적 \(day)일")
+                                    Spacer(minLength: 8)
+                                    Text("영입권 \(ManagerCoachAttendanceRules.tickets(on: day) ?? 0)장").foregroundStyle(accent)
+                                }.managementFont(.label)
+                            }
+                        }.padding(.vertical, 8)
+                    }.managementFont(.label)
+                }.padding(16).frame(maxWidth: 580).frame(maxWidth: .infinity, alignment: .center)
+            }
+        }.background(ManagerInfoPalette.canvas.ignoresSafeArea()).foregroundStyle(ManagerInfoPalette.ink).tint(accent)
+    }
+
+    private func attendanceTrack(completed: Int, todayClaimed: Bool) -> some View {
+        let target = max(1, min(ManagerCoachAttendanceRules.dayCount, completed + (todayClaimed ? 0 : 1)))
+        let start = ((target - 1) / 7) * 7 + 1
+        let end = min(ManagerCoachAttendanceRules.dayCount, start + 6)
+        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: 5),
+                                       count: typeSize.isAccessibilitySize ? 2 : 4), spacing: 5) {
+            ForEach(start...end, id: \.self) { day in
+                let highlight = day == target
+                let status = day <= completed ? "완료" : highlight ? "오늘" : ManagerCoachAttendanceRules.milestones[day].map { "\($0)장" } ?? "예정"
+                VStack(spacing: 4) {
+                    Text("\(day)일").managementFont(.label).monospacedDigit()
+                    Text(status).managementFont(.helper).fixedSize(horizontal: false, vertical: true)
+                }.padding(6).frame(maxWidth: .infinity, minHeight: 50)
+                    .foregroundStyle(highlight ? ManagerInfoPalette.canvas : ManagerInfoPalette.ink)
+                    .background(highlight ? accent : ManagerInfoPalette.panel)
+                    .overlay(Rectangle().strokeBorder(ManagerInfoPalette.rule))
+                    .accessibilityElement(children: .combine)
+            }
+        }
+    }
+
+    private func performRecruitment(_ action: RecruitmentIntent) {
+        let intent = recruitPending ?? action
+        recruitPending = intent
+        do {
+            let next: ManagerWorld
+            switch intent {
+            case let .enroll(command):
+                next = try store.enrollCoachRecruitment(command, for: career)
+                notice = "코치 영입을 시작했습니다."
+            case let .draw(command):
+                let saved = try store.drawCoaches(command, for: career)
+                next = saved.world; notice = nil
+                drawPresentation = ManagerCoachDrawPresentation(cards: saved.result.cards)
+                showingDraw = true
+            case let .attendance(command):
+                let saved = try store.claimCoachAttendance(command, for: career)
+                next = saved.world; attendanceNotice = "영입권 \(saved.reward.tickets)장을 받았습니다."
+            }
+            world = next; onSave(next); recruitPending = nil; saveFailed = false
+        } catch {
+            saveFailed = true
+            if case .attendance = intent { attendanceNotice = "저장을 확인하지 못했습니다. 다시 확인해 주세요." }
+            else { notice = "영입 저장을 확인하지 못했습니다. 다시 확인해 주세요." }
+        }
+    }
+
+    private func canPlaceDrawnCoach(_ card: ManagerCoachCard, in target: ManagerCoachPresetSlot) -> Bool {
+        guard editable, let staff, (staff.quantities[card.id] ?? 0) > 0 else { return false }
+        let ids = drafts[target] ?? base(for: target)
+        if ids.contains(card.id) { return true }
+        return staff.cards(for: ids).filter { $0.specialty != card.specialty }.count < ManagerCoachPresetState.capacity
+    }
+
+    private func prepareDrawnCoach(_ card: ManagerCoachCard, in target: ManagerCoachPresetSlot) {
+        guard canPlaceDrawnCoach(card, in: target), let staff else { return }
+        slot = target
+        let ids = staff.cards(for: currentDraft).filter { $0.specialty != card.specialty }.map(\.id)
+        updateDraft(ids + [card.id])
+        field = card.specialty; page = .board; showingDraw = false
+    }
+
     private var footer: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let notice {
@@ -265,6 +505,9 @@ import UIKit
             if let pending {
                 Button("저장 재시도") { perform(pending.action) }.buttonStyle(ManagementButtonStyle(compact: true))
                     .accessibilityIdentifier("managerCoachRetry")
+            } else if let recruitPending, !showingAttendance {
+                Button("다시 확인") { performRecruitment(recruitPending) }.buttonStyle(ManagementButtonStyle(compact: true))
+                    .accessibilityIdentifier("managerCoachRecruitRetry")
             } else if page == .board, staff != nil {
                 let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 6)) : AnyLayout(HStackLayout(spacing: 8))
                 layout {
@@ -278,7 +521,7 @@ import UIKit
                         .accessibilityIdentifier("managerCoachApply")
                 }
             }
-        }.ifCoachFooterVisible(notice != nil || pending != nil || (page == .board && staff != nil))
+        }.ifCoachFooterVisible(notice != nil || pending != nil || recruitPending != nil || (page == .board && staff != nil))
     }
 
     private func actionSheet(_ card: ManagerCoachCard) -> some View {
@@ -295,13 +538,16 @@ import UIKit
                 cardContent(card, placed: current?.id == card.id)
                 if cardPanel == .dismissal {
                     caption(dismissalImpact(card))
-                    caption("보유 목록에서 제거하며, 포함된 모든 프리셋에서도 빠집니다. 되돌릴 수 없습니다.")
+                    caption((staff?.quantities[card.id] ?? 0) > 1
+                            ? "보유 수량에서 1장을 제거합니다. 다른 카드는 그대로 유지됩니다."
+                            : "보유 목록에서 제거하며, 포함된 모든 프리셋에서도 빠집니다. 되돌릴 수 없습니다.")
                     Button("해고 확정", role: .destructive) { perform(.dismiss(coachID: card.id)) }
                         .buttonStyle(ManagementButtonStyle(variant: .secondary, compact: true))
                         .foregroundStyle(danger).disabled(!editable).accessibilityIdentifier("managerCoachConfirmDismiss")
                 } else if cardPanel == .growth {
                     caption("현재 등급 " + card.grade.rawValue + " · 담당 " + card.specialty.target)
-                    caption("코치 성장과 훈련 보너스는 영입 단계에서 연결됩니다.")
+                    caption("설계 효과 · 훈련 성장 +\(card.effect.growthPercent)% · 컨디션 관리 +\(card.effect.conditionCare)점")
+                    caption("효과 수치는 설계 기준입니다. 실제 훈련 정산에는 아직 반영되지 않습니다.")
                         .accessibilityIdentifier("managerCoachGrowthNotice")
                 } else {
                     if let current, current.id != card.id {
@@ -336,6 +582,7 @@ import UIKit
     }
 
     private func dismissalImpact(_ card: ManagerCoachCard) -> String {
+        if (staff?.quantities[card.id] ?? 0) > 1 { return "같은 카드가 남아 있어 현재 배치와 프리셋은 유지됩니다." }
         let slots = ManagerCoachPresetSlot.allCases.filter { staff?.presets[$0]?.contains(card.id) == true || drafts[$0]?.contains(card.id) == true }
         let labels = slots.map(\.label) + (staff?.activeIDs.contains(card.id) == true ? ["현재 적용 배치"] : [])
         return labels.isEmpty ? "영향받는 프리셋 없음" : "영향받는 배치 · " + labels.joined(separator: ", ")
@@ -370,11 +617,19 @@ import UIKit
             case let .activate(slot):
                 notice = slot.label + " 적용 완료"
             case let .dismiss(id):
-                for slot in Array(drafts.keys) {
-                    let remaining = (drafts[slot] ?? []).filter { $0 != id }
-                    drafts[slot] = Set(base(for: slot)) == Set(remaining) ? nil : remaining
+                if staff?.quantities[id] == nil {
+                    for slot in Array(drafts.keys) {
+                        let remaining = (drafts[slot] ?? []).filter { $0 != id }
+                        drafts[slot] = Set(base(for: slot)) == Set(remaining) ? nil : remaining
+                    }
+                    notice = "해고한 코치를 보유 목록과 프리셋에서 제거했습니다."
+                } else {
+                    notice = "보유 카드에서 1장을 제거했습니다. 배치는 그대로입니다."
                 }
-                selectedCard = nil; notice = "해고한 코치를 보유 목록과 프리셋에서 제거했습니다."
+                selectedCard = nil
+            case let .recruit(result):
+                notice = "코치 카드 \(result.size.rawValue)장 영입 완료"
+            case .attendance: break
             }
         } catch {
             notice = "저장을 확인하지 못했습니다. 다시 시도해 주세요."
@@ -389,7 +644,12 @@ import UIKit
                 Text(card.specialty.coachName).managementFont(.label)
                 Text(card.specialty.label + (placed ? " · 배치 중" : " · 미배치"))
                     .managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
-                gradeBadge(card.grade)
+                HStack(spacing: 6) {
+                    gradeBadge(card.grade)
+                    if let quantity = staff?.quantities[card.id], quantity > 1 {
+                        Text("\(quantity)장").managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
+                    }
+                }
             }.fixedSize(horizontal: false, vertical: true)
         }.padding(8).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .background(ManagerInfoPalette.panel).contentShape(Rectangle())
@@ -432,7 +692,7 @@ private extension ManagerCoachSpecialty {
     }
 }
 
-@MainActor private struct ManagerCoachPortrait: View {
+@MainActor struct ManagerCoachPortrait: View {
     let position: ManagerCoachSpecialty
     let size: CGFloat
     private static let portraits: [UIImage] = {

@@ -205,6 +205,118 @@ final class ManagerTrainingFlowTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["managerTrainingHeading"].waitForExistence(timeout: 10))
     }
 
+    @MainActor func testCoachAttendanceDrawAndPresetShareOneSavedInventory() {
+        let app = launch("training-ready", session: UUID()); defer { app.terminate() }
+        let manager = openHome(app), before = openTraining(app)
+        let coach = app.buttons["managerCoachOpen"], recruit = app.buttons["managerCoachRecruitTab"]
+        let three = app.buttons["managerCoachPreset-3"], one = app.buttons["managerCoachPreset-1"]
+        let balance = app.staticTexts["managerCoachTicketBalance"]
+        let attendance = app.buttons["managerCoachAttendanceOpen"], claim = app.buttons["managerCoachAttendanceClaim"]
+        let attendanceClose = app.buttons["managerCoachAttendanceClose"]
+        tap(coach, in: app); tap(three, in: app); tap(recruit, in: app, content: false)
+        // The training-ready scenario already completes our first fixture. Other fixtures do not add tickets.
+        XCTAssertEqual(balance.label, "영입권 11장")
+        tap(attendance, in: app)
+        XCTAssertEqual(app.staticTexts["managerCoachAttendanceCount"].label, "누적 0 / 30일")
+        XCTAssertEqual(app.staticTexts["managerCoachAttendanceToday"].label, "영입권 1장")
+        shot(app, "manager-coach-attendance-day-one")
+        tap(claim, in: app)
+        XCTAssertEqual(app.staticTexts["managerCoachAttendanceCount"].label, "누적 1 / 30일")
+        XCTAssertFalse(claim.isEnabled)
+        tap(attendanceClose, in: app, content: false)
+        let attendanceDismissed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: attendanceClose)
+        XCTAssertEqual(XCTWaiter.wait(for: [attendanceDismissed], timeout: 5), .completed)
+        XCTAssertEqual(balance.label, "영입권 12장")
+        shot(app, "manager-coach-envelope-desk")
+        tap(app.buttons["managerCoachDraw-1"], in: app)
+        XCTAssertTrue(app.staticTexts["managerCoachRecruitResults"].waitForExistence(timeout: 10))
+        let featured = app.buttons["managerCoachDrawFeatured"]
+        XCTAssertTrue(featured.exists)
+        XCTAssertFalse(app.staticTexts["managerCoachDrawProgress"].exists)
+        shot(app, "manager-coach-scout-result")
+        tap(app.buttons["managerCoachDrawPlace"], in: app, content: false)
+        tap(app.buttons["managerCoachDrawPlace-3"], in: app, content: false)
+        XCTAssertEqual(app.staticTexts["managerCoachDraftCount"].label, "1 / 3 배치")
+        tap(app.buttons["managerCoachSave"], in: app, content: false)
+        XCTAssertTrue(one.label.contains("적용 중"))
+        tap(app.buttons["managerCoachClose"], in: app, content: false)
+        let after = state(app)
+        XCTAssertEqual(number("revision", in: after), number("revision", in: before) + 3)
+        for key in ["gameDate", "dayCount", "focus", "planReceiptCount", "recordsFingerprint"] {
+            XCTAssertEqual(before[key], after[key], key)
+        }
+        app.terminate(); app.launch()
+        _ = openHome(app, id: manager); _ = openTraining(app)
+        tap(coach, in: app); tap(three, in: app)
+        XCTAssertEqual(app.staticTexts["managerCoachDraftCount"].label, "1 / 3 배치")
+        XCTAssertTrue(one.label.contains("적용 중"))
+        tap(recruit, in: app, content: false)
+        XCTAssertEqual(balance.label, "영입권 11장")
+        tap(app.buttons["managerCoachDrawReview"], in: app)
+        XCTAssertTrue(featured.waitForExistence(timeout: 10))
+        tap(app.buttons["managerCoachDrawBack"], in: app, content: false)
+        tap(attendance, in: app)
+        XCTAssertFalse(claim.isEnabled)
+        XCTAssertEqual(app.staticTexts["managerCoachAttendanceCount"].label, "누적 1 / 30일")
+        attach(["before": before, "after": after], "manager-coach-attendance-recruit-official-boundary")
+    }
+
+    @MainActor func testTenCoachRevealUsesSavedBatchAndKeepsHighestCenteredDuringSelection() {
+        let app = launch("training-ready", session: UUID()); defer { app.terminate() }
+        let manager = openHome(app), initial = openTraining(app)
+        let coach = app.buttons["managerCoachOpen"], recruit = app.buttons["managerCoachRecruitTab"]
+        let draw = app.buttons["managerCoachDraw-10"], review = app.buttons["managerCoachDrawReview"]
+        let progress = app.staticTexts["managerCoachDrawProgress"], back = app.buttons["managerCoachDrawBack"]
+        let balance = app.staticTexts["managerCoachTicketBalance"]
+        tap(coach, in: app); tap(recruit, in: app, content: false)
+        XCTAssertEqual(balance.label, "영입권 11장")
+        tap(draw, in: app)
+        XCTAssertTrue(progress.waitForExistence(timeout: 10))
+        XCTAssertEqual(progress.label, "0 / 10장 공개")
+        tap(app.buttons["managerCoachDrawNext"], in: app, content: false)
+        XCTAssertEqual(progress.label, "1 / 10장 공개")
+        XCTAssertTrue(element("managerCoachDrawRevealed-0", in: app).exists)
+        shot(app, "manager-coach-ten-reveal-in-progress")
+        tap(back, in: app, content: false)
+        XCTAssertEqual(balance.label, "영입권 1장"); XCTAssertFalse(draw.isEnabled)
+        tap(review, in: app); XCTAssertEqual(progress.label, "1 / 10장 공개")
+        tap(app.buttons["managerCoachDrawRevealAll"], in: app, content: false)
+        let featured = app.buttons["managerCoachDrawFeatured"]
+        XCTAssertTrue(featured.waitForExistence(timeout: 10))
+        let winner = featured.label
+        let thumbnails = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'managerCoachRecruitResult-'"))
+        XCTAssertEqual(thumbnails.count, 9)
+        let order = ["D", "C", "B", "A", "S", "SS", "SSS"]
+        func rank(_ label: String) -> Int? {
+            let grade = label.components(separatedBy: ", ").first { $0.hasSuffix(" 등급") }
+            return grade.flatMap { order.firstIndex(of: String($0.dropLast(3))) }
+        }
+        let cardRanks = thumbnails.allElementsBoundByIndex.compactMap { rank($0.label) }
+        let featuredRank = rank(winner)
+        XCTAssertEqual(cardRanks.count, 9); XCTAssertNotNil(featuredRank)
+        XCTAssertEqual(([featuredRank ?? -1] + cardRanks).max(), featuredRank)
+        shot(app, "manager-coach-ten-final")
+        tap(thumbnails.firstMatch, in: app)
+        XCTAssertEqual(featured.label, winner)
+        XCTAssertTrue(app.staticTexts["managerCoachDrawSelection"].label.hasPrefix("선택 · "))
+        tap(app.buttons["managerCoachDrawLibrary"], in: app, content: false)
+        XCTAssertTrue(app.staticTexts["managerCoachLibraryCount"].waitForExistence(timeout: 10))
+        tap(app.buttons["managerCoachClose"], in: app, content: false)
+        let saved = state(app)
+        XCTAssertEqual(number("revision", in: saved), number("revision", in: initial) + 1)
+        for key in ["gameDate", "dayCount", "focus", "planReceiptCount", "recordsFingerprint"] {
+            XCTAssertEqual(saved[key], initial[key], key)
+        }
+        app.terminate(); app.launch()
+        _ = openHome(app, id: manager); _ = openTraining(app)
+        tap(coach, in: app); tap(recruit, in: app, content: false)
+        XCTAssertEqual(balance.label, "영입권 1장")
+        tap(review, in: app)
+        XCTAssertTrue(featured.waitForExistence(timeout: 10)); XCTAssertEqual(featured.label, winner)
+        XCTAssertEqual(thumbnails.count, 9)
+        attach(["before": initial, "after": saved, "featured": winner], "manager-coach-ten-readonly-boundary")
+    }
+
     @MainActor private func openTraining(_ app: XCUIApplication) -> [String: String] {
         tap(app.buttons["managerWorld-training"], in: app)
         let result = state(app)

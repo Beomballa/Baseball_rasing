@@ -30,19 +30,168 @@ enum ManagerCoachSpecialty: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .hitting, .baserunning: player.role == .batter
         case .pitching: player.role == .pitcher
-        case .outfield: player.role == .batter && ["LF", "CF", "RF"].contains(player.position)
+        case .outfield: player.role == .batter && ["LF", "CF", "RF", "OF"].contains(player.position)
         }
     }
 }
 
 enum ManagerCoachGrade: String, Codable, CaseIterable {
     case D, C, B, A, S, SS, SSS
+
+    var drawWeight: Int {
+        switch self {
+        case .D: 4_000
+        case .C: 3_000
+        case .B: 2_000
+        case .A: 800
+        case .S: 170
+        case .SS: 25
+        case .SSS: 5
+        }
+    }
+
+    var effectStep: Int { Self.allCases.firstIndex(of: self) ?? 0 }
+}
+
+struct ManagerCoachEffect: Equatable {
+    let growthPercent: Int
+    let conditionCare: Int
+
+    static func combined(_ cards: [ManagerCoachCard], for player: ManagerWorldPlayer) -> Self {
+        let applicable = cards.filter { $0.specialty.applies(to: player) }
+        let bestBySpecialty = Dictionary(grouping: applicable, by: \.specialty)
+            .values.compactMap { $0.max { $0.grade.effectStep < $1.grade.effectStep } }.map(\.effect)
+        return Self(growthPercent: min(30, bestBySpecialty.reduce(0) { $0 + $1.growthPercent }),
+                    conditionCare: min(12, bestBySpecialty.reduce(0) { $0 + $1.conditionCare }))
+    }
 }
 
 struct ManagerCoachCard: Codable, Equatable, Identifiable {
     let specialty: ManagerCoachSpecialty
     let grade: ManagerCoachGrade
     var id: String { specialty.rawValue + "-" + grade.rawValue }
+
+    var effect: ManagerCoachEffect {
+        let base: (growth: Int, care: Int)
+        switch specialty {
+        case .hitting, .pitching: base = (5, 2)
+        case .outfield: base = (4, 3)
+        case .baserunning: base = (2, 4)
+        }
+        return .init(growthPercent: base.growth + 2 * grade.effectStep, conditionCare: base.care + grade.effectStep)
+    }
+}
+
+enum ManagerCoachDrawSize: Int, Codable, CaseIterable {
+    case single = 1, ten = 10
+    var ticketCost: Int { rawValue }
+}
+
+enum ManagerCoachDrawRules {
+    static let oddsOrder: [ManagerCoachGrade] = [.SSS, .SS, .S, .A, .B, .C, .D]
+    static let oddsDenominator = 10_000
+
+    static func grade(at roll: Int) -> ManagerCoachGrade? {
+        guard (0..<oddsDenominator).contains(roll) else { return nil }
+        var cutoff = 0
+        for grade in oddsOrder {
+            cutoff += grade.drawWeight
+            if roll < cutoff { return grade }
+        }
+        return nil
+    }
+
+    // Every draw has its own index in a stream separate from the match RNG. A 10-pack
+    // uses the same ten outcomes as ten single draws at the same point in the stream.
+    static func cards(seed: UInt64, after drawn: Int, size: ManagerCoachDrawSize) -> [ManagerCoachCard] {
+        (0..<size.rawValue).map { offset in
+            var stream = Stream(state: (seed ^ 0x434f_4143_485f_5631) &+ ((UInt64(drawn) &+ UInt64(offset)) &* 0x7fd1_9ca3_55b1_3533))
+            let roll = stream.uniform(oddsDenominator), face = stream.uniform(ManagerCoachSpecialty.allCases.count)
+            return ManagerCoachCard(specialty: ManagerCoachSpecialty.allCases[face], grade: grade(at: roll)!)
+        }
+    }
+
+    private struct Stream {
+        var state: UInt64
+
+        mutating func uniform(_ count: Int) -> Int {
+            let bound = UInt64(count), threshold = (0 &- bound) % bound
+            while true {
+                state &+= 0x9e37_79b9_7f4a_7c15
+                let first = (state ^ (state >> 30)) &* 0xbf58_476d_1ce4_e5b9
+                let second = (first ^ (first >> 27)) &* 0x94d0_49bb_1331_11eb
+                let bits = second ^ (second >> 31)
+                if bits >= threshold { return Int(bits % bound) }
+            }
+        }
+    }
+}
+
+struct ManagerCoachDrawResult: Codable, Equatable {
+    let size: ManagerCoachDrawSize
+    let cards: [ManagerCoachCard]
+}
+
+struct ManagerCoachRecruitmentEnrollCommand: Codable, Equatable {
+    let id: UUID
+    let expectedRevision: Int
+    let expectedGameDate: String
+}
+
+struct ManagerCoachDrawCommand: Codable, Equatable {
+    let id: UUID
+    let expectedRevision: Int
+    let expectedGameDate: String
+    let size: ManagerCoachDrawSize
+}
+
+enum ManagerCoachAttendanceRules {
+    static let dayCount = 30
+    static let milestones = [3: 3, 7: 10, 10: 3, 14: 20, 17: 3, 21: 30, 24: 5, 30: 50]
+
+    static func tickets(on day: Int) -> Int? {
+        guard (1...dayCount).contains(day) else { return nil }
+        return milestones[day] ?? 1
+    }
+
+    static func day(for date: Date) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 9 * 60 * 60)!
+        let parts = calendar.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
+    }
+}
+
+struct ManagerCoachAttendanceCommand: Codable, Equatable {
+    let id: UUID
+    let expectedRevision: Int
+    let expectedGameDate: String
+    let localDay: String
+}
+
+struct ManagerCoachAttendanceReward: Codable, Equatable {
+    let day: String
+    let tickets: Int
+    var version: Int = 1
+}
+
+enum ManagerCoachRecruitmentOrigin: Codable, Equatable {
+    case newTeamV1
+    case existingTeamV1(ManagerCoachRecruitmentEnrollCommand)
+
+    var adoptedRevision: Int {
+        if case let .existingTeamV1(command) = self { return command.expectedRevision + 1 }
+        return 0
+    }
+
+    func earnedTickets(in world: ManagerWorld, through revision: Int) -> Int {
+        let fixtures = world.play?.matches.compactMap { record -> UUID? in
+            guard let completion = record.completedRevision, completion > adoptedRevision, completion <= revision,
+                  record.game.fixture.includes(world.controlledClubID) else { return nil }
+            return record.game.fixture.id
+        } ?? []
+        return (self == .newTeamV1 ? 10 : 0) + Set(fixtures).count
+    }
 }
 
 struct ManagerCoachPlacementCommand: Codable, Equatable, Identifiable {
@@ -63,6 +212,8 @@ enum ManagerCoachPresetAction: Codable, Equatable {
     case save(slot: ManagerCoachPresetSlot, coachIDs: [String])
     case activate(ManagerCoachPresetSlot)
     case dismiss(coachID: String)
+    case recruit(ManagerCoachDrawResult)
+    case attendance(ManagerCoachAttendanceReward)
 }
 
 struct ManagerCoachPresetCommand: Codable, Equatable, Identifiable {
@@ -75,6 +226,9 @@ struct ManagerCoachPresetCommand: Codable, Equatable, Identifiable {
 struct ManagerCoachPresetState: Equatable {
     static let capacity = 3
     private(set) var available: [ManagerCoachCard]
+    private(set) var quantities: [String: Int]
+    private(set) var drawCount = 0
+    private(set) var attendance: [ManagerCoachAttendanceReward] = []
     private(set) var presets: [ManagerCoachPresetSlot: [String]] = [:]
     private(set) var active: ManagerCoachPresetSlot?
     private(set) var legacyIDs: [String] = []
@@ -82,6 +236,7 @@ struct ManagerCoachPresetState: Equatable {
 
     init(owned: [ManagerCoachCard], assignments: [ManagerCoachCard], newOpening: Bool) {
         available = owned
+        quantities = owned.reduce(into: [:]) { $0[$1.id, default: 0] += 1 }
         if newOpening || assignments.count <= Self.capacity {
             appliedIDs = Array(assignments.prefix(Self.capacity)).map(\.id)
             presets[.one] = appliedIDs
@@ -92,6 +247,8 @@ struct ManagerCoachPresetState: Equatable {
     }
 
     var activeIDs: [String] { active == nil ? legacyIDs : appliedIDs }
+    var ownedCount: Int { quantities.values.reduce(0, +) }
+    var attendanceTickets: Int { attendance.reduce(0) { $0 + $1.tickets } }
 
     func isApplied(_ slot: ManagerCoachPresetSlot) -> Bool {
         active == slot && Set(presets[slot] ?? []) == Set(appliedIDs)
@@ -115,11 +272,27 @@ struct ManagerCoachPresetState: Equatable {
             appliedIDs = ids
             legacyIDs = []
         case let .dismiss(id):
-            guard available.contains(where: { $0.id == id }) else { throw ManagerWorldError.conflict }
+            guard let quantity = quantities[id], quantity > 0 else { throw ManagerWorldError.conflict }
+            if quantity > 1 { quantities[id] = quantity - 1; return }
+            quantities.removeValue(forKey: id)
             available.removeAll { $0.id == id }
             for slot in Array(presets.keys) { presets[slot]?.removeAll { $0 == id } }
             legacyIDs.removeAll { $0 == id }
             appliedIDs.removeAll { $0 == id }
+        case let .recruit(result):
+            guard result.cards.count == result.size.rawValue else { throw ManagerWorldError.conflict }
+            for card in result.cards {
+                if quantities[card.id] == nil { available.append(card) }
+                quantities[card.id, default: 0] += 1
+            }
+            drawCount += result.size.rawValue
+        case let .attendance(reward):
+            guard reward.version == 1, (try? GameDate(reward.day)) != nil,
+                  attendance.last.map({ reward.day > $0.day }) ?? true,
+                  ManagerCoachAttendanceRules.tickets(on: attendance.count + 1) == reward.tickets else {
+                throw ManagerWorldError.conflict
+            }
+            attendance.append(reward)
         }
     }
 }
@@ -132,6 +305,7 @@ struct ManagerCoachStaff: Codable, Equatable {
     var changes: [ManagerCoachPlacementCommand] = []
     var presetOpening: Bool? = nil
     var presetCommands: [ManagerCoachPresetCommand]? = nil
+    var recruitmentOrigin: ManagerCoachRecruitmentOrigin? = nil
 
     // Preview opening-clubs.js and opening-budget.js use this authored domestic order.
     static func opening(for clubID: String, withPresets: Bool = false) -> Self? {
@@ -155,6 +329,24 @@ struct ManagerCoachStaff: Codable, Equatable {
                     presetOpening: withPresets ? true : nil)
     }
 
+    static func unregistered(for clubID: String) -> Self {
+        Self(clubID: clubID, owned: [], openingAssignments: [])
+    }
+
+    func recruitmentTickets(in world: ManagerWorld) -> Int? {
+        recruitmentOrigin.map {
+            let state = presetState
+            return $0.earnedTickets(in: world, through: world.revision) + state.attendanceTickets - state.drawCount
+        }
+    }
+
+    var latestRecruitment: ManagerCoachDrawResult? {
+        presetCommands?.reversed().lazy.compactMap { command -> ManagerCoachDrawResult? in
+            if case let .recruit(result) = command.action { return result }
+            return nil
+        }.first
+    }
+
     private func legacyAssignment(in specialty: ManagerCoachSpecialty) -> ManagerCoachCard? {
         if let change = changes.last(where: { $0.specialty == specialty }) {
             return owned.first { $0.id == change.coachID }
@@ -169,11 +361,15 @@ struct ManagerCoachStaff: Codable, Equatable {
         return .init(owned: owned, assignments: ordered.compactMap(legacyAssignment), newOpening: presetOpening == true)
     }
 
-    var presetState: ManagerCoachPresetState {
+    func presetState(before revision: Int) -> ManagerCoachPresetState {
         var state = openingState
-        for command in presetCommands ?? [] { try? state.apply(command.action) } // The saved journal is validated at load/commit.
+        for command in presetCommands ?? [] where command.expectedRevision < revision {
+            try? state.apply(command.action) // The saved journal is validated at load/commit.
+        }
         return state
     }
+
+    var presetState: ManagerCoachPresetState { presetState(before: .max) }
 
     func assigned(in specialty: ManagerCoachSpecialty) -> ManagerCoachCard? {
         let state = presetState
@@ -184,19 +380,38 @@ struct ManagerCoachStaff: Codable, Equatable {
 
     func validate(in world: ManagerWorld) throws {
         guard version == 1, clubID == world.controlledClubID,
-              Set(owned.map(\.id)).count == owned.count, !owned.isEmpty, owned.count <= 6,
+              Set(owned.map(\.id)).count == owned.count, owned.count <= 6,
               Set(openingAssignments.map(\.specialty)).count == openingAssignments.count,
               openingAssignments.allSatisfy(owned.contains), presetOpening != false else {
             throw ManagerWorldError.invalidFile
         }
         let commands = presetCommands ?? []
-        let ids = changes.map(\.id) + commands.map(\.id)
+        let enrollment: ManagerCoachRecruitmentEnrollCommand?
+        if case let .existingTeamV1(command) = recruitmentOrigin {
+            guard command.expectedRevision >= 0, command.expectedRevision < world.revision,
+                  command.expectedGameDate >= world.startDate, command.expectedGameDate <= world.gameDate,
+                  (try? GameDate(command.expectedGameDate)) != nil else { throw ManagerWorldError.invalidFile }
+            enrollment = command
+        } else { enrollment = nil }
+        if recruitmentOrigin == .newTeamV1 {
+            guard presetOpening == true, let expected = Self.opening(for: clubID, withPresets: true),
+                  owned == expected.owned, openingAssignments == expected.openingAssignments else { throw ManagerWorldError.invalidFile }
+        }
+        guard !owned.isEmpty || (enrollment != nil && openingAssignments.isEmpty && changes.isEmpty && presetOpening == nil) else {
+            throw ManagerWorldError.invalidFile
+        }
+        let ids = changes.map(\.id) + commands.map(\.id) + (enrollment.map { [$0.id] } ?? [])
         guard Set(ids).count == ids.count else { throw ManagerWorldError.invalidFile }
         guard !ids.isEmpty else { return }
         let prep = world.preparation
         let existingIDs = Set((prep?.commandIDs ?? []) + (world.play?.receipts.map(\.id) ?? []) + (world.training?.receipts.map(\.id) ?? []))
         let existingRevisions = Set((prep?.commandRevisions ?? []).compactMap { (0..<Int.max).contains($0) ? $0 + 1 : nil }
             + (world.play?.receipts.map(\.resultRevision) ?? []) + (world.training?.receipts.map(\.resultRevision) ?? []))
+        if let enrollment {
+            guard !existingIDs.contains(enrollment.id), !existingRevisions.contains(enrollment.expectedRevision + 1),
+                  !changes.contains(where: { $0.expectedRevision == enrollment.expectedRevision }),
+                  !commands.contains(where: { $0.expectedRevision == enrollment.expectedRevision }) else { throw ManagerWorldError.invalidFile }
+        }
         var previousRevision = -1
         var previousDate = world.startDate
         var placements = Dictionary(uniqueKeysWithValues: openingAssignments.map { ($0.specialty, $0.id) })
@@ -217,6 +432,18 @@ struct ManagerCoachStaff: Codable, Equatable {
                   !existingRevisions.contains(command.expectedRevision + 1), !existingIDs.contains(command.id),
                   command.expectedGameDate >= previousDate, command.expectedGameDate <= world.gameDate,
                   (try? GameDate(command.expectedGameDate)) != nil else { throw ManagerWorldError.invalidFile }
+            if case let .recruit(result) = command.action {
+                guard let origin = recruitmentOrigin, command.expectedRevision >= origin.adoptedRevision,
+                      origin.earnedTickets(in: world, through: command.expectedRevision) + state.attendanceTickets - state.drawCount >= result.size.ticketCost,
+                      result.cards == ManagerCoachDrawRules.cards(seed: world.seed, after: state.drawCount, size: result.size) else {
+                    throw ManagerWorldError.invalidFile
+                }
+            }
+            if case .attendance = command.action {
+                guard let origin = recruitmentOrigin, command.expectedRevision >= origin.adoptedRevision else {
+                    throw ManagerWorldError.invalidFile
+                }
+            }
             let before = state
             do { try state.apply(command.action) } catch { throw ManagerWorldError.invalidFile }
             guard before != state else { throw ManagerWorldError.invalidFile }
@@ -227,13 +454,18 @@ struct ManagerCoachStaff: Codable, Equatable {
 
     static func permitsTransition(from old: ManagerWorld, to new: ManagerWorld) -> Bool {
         if old.coachStaff == new.coachStaff { return true }
-        guard let prior = old.coachStaff, let updated = new.coachStaff, old.play?.activeMatch == nil else { return false }
+        guard let updated = new.coachStaff, old.play?.activeMatch == nil else { return false }
+        let prior = old.coachStaff ?? Self.unregistered(for: old.controlledClubID)
         var expectedStaff = prior
-        if (updated.presetCommands?.count ?? 0) == (prior.presetCommands?.count ?? 0) + 1,
+        if prior.recruitmentOrigin == nil, case let .existingTeamV1(command) = updated.recruitmentOrigin,
+           command.expectedRevision == old.revision, command.expectedGameDate == old.gameDate {
+            expectedStaff.recruitmentOrigin = .existingTeamV1(command)
+        } else if old.coachStaff != nil,
+           (updated.presetCommands?.count ?? 0) == (prior.presetCommands?.count ?? 0) + 1,
            let command = updated.presetCommands?.last, command.expectedRevision == old.revision,
            command.expectedGameDate == old.gameDate {
             expectedStaff.presetCommands = (prior.presetCommands ?? []) + [command]
-        } else if prior.presetCommands == nil, let command = updated.changes.last,
+        } else if old.coachStaff != nil, prior.presetCommands == nil, let command = updated.changes.last,
                   command.expectedRevision == old.revision, command.expectedGameDate == old.gameDate {
             expectedStaff.changes.append(command)
         } else { return false }
