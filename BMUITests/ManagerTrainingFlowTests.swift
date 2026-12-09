@@ -106,6 +106,136 @@ final class ManagerTrainingFlowTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["managerWorldSummary"].waitForExistence(timeout: 10)); return selected
     }
 
+    @MainActor func testCoachCardUpgradeFailureRelaunchProtectionAndFinanceMatch() {
+        executionTimeAllowance = 600
+        let session = UUID(), app = launch("coach-upgrade", session: session)
+        defer { app.terminate() }
+        let manager = openHome(app)
+        let open = app.buttons["managerCoachOpen"], library = app.buttons["managerCoachLibraryTab"]
+        let card = app.buttons["managerCoachCard-pitching-S"], confirm = app.buttons["managerCoachUpgradeConfirm"]
+        let close = app.buttons["managerCoachCardClose"], title = app.staticTexts["managerCoachUpgradeLevel"]
+        func goToGrowth() {
+            _ = openTraining(app)
+            tap(open, in: app); tap(library, in: app, content: false)
+            tap(card, in: app); tap(app.buttons["managerCoachGrowth"], in: app)
+        }
+        goToGrowth()
+        XCTAssertEqual(title.label, "Lv.1 → Lv.2")
+        shot(app, "coach-upgrade-confirmation")
+        tap(confirm, in: app)
+        XCTAssertTrue(app.staticTexts["Lv.2 달성"].waitForExistence(timeout: 10))
+        shot(app, "coach-upgrade-success")
+        let charge = element("managerCoachUpgradeCharged", in: app)
+        XCTAssertTrue(charge.exists)
+        XCTAssertEqual(charge.value as? String, "−200만 원")
+        XCTAssertTrue(element("managerCoachUpgradeEffects", in: app).exists)
+        tap(close, in: app, content: false)
+        tap(card, in: app); tap(app.buttons["managerCoachGrowth"], in: app)
+        tap(confirm, in: app)
+        XCTAssertTrue(app.staticTexts["Lv.3 달성"].waitForExistence(timeout: 10))
+        tap(close, in: app, content: false)
+        tap(card, in: app); tap(app.buttons["managerCoachGrowth"], in: app)
+        XCTAssertEqual(title.label, "Lv.3 → Lv.4")
+        tap(confirm, in: app)
+        XCTAssertTrue(app.staticTexts["Lv.3 유지"].waitForExistence(timeout: 10))
+        shot(app, "coach-upgrade-failure-card")
+        XCTAssertEqual(charge.value as? String, "−500만 원")
+        let protection = element("managerCoachUpgradeProtection", in: app)
+        XCTAssertTrue(protection.exists)
+        XCTAssertTrue(protection.label.contains("100%"))
+        let history = app.buttons["managerCoachUpgradeHistory"]
+        XCTAssertEqual(history.value as? String, "3건, 접힘")
+        tap(history, in: app)
+        XCTAssertEqual(history.value as? String, "3건, 펼쳐짐")
+        let failedRecord = app.descendants(matching: .any).matching(identifier: "managerCoachUpgradeHistoryRow")
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "실패")).firstMatch
+        reveal(failedRecord, in: app)
+        XCTAssertTrue(failedRecord.label.contains("Lv.3 유지"))
+        XCTAssertTrue(failedRecord.label.contains("−500만 원"))
+        shot(app, "coach-upgrade-expanded-history")
+        tap(history, in: app)
+        let review = app.buttons["managerCoachUpgradeRetryReview"]
+        reveal(review, in: app); shot(app, "coach-upgrade-failed-and-protected")
+        tap(review, in: app)
+        XCTAssertEqual(title.label, "Lv.3 → Lv.4")
+        // The confirm label and later real protected receipt are stable; a top-edge swipe can dismiss this iOS sheet.
+        XCTAssertTrue(confirm.waitForExistence(timeout: 10))
+        XCTAssertTrue(confirm.label.contains("보호 시도 확정"))
+        shot(app, "coach-upgrade-protected-rate")
+        app.terminate(); app.launch()
+        _ = openHome(app, id: manager)
+        goToGrowth()
+        XCTAssertEqual(title.label, "Lv.3 → Lv.4")
+        XCTAssertTrue(confirm.label.contains("보호 시도 확정"))
+        shot(app, "coach-upgrade-protection-reopened")
+        tap(confirm, in: app)
+        XCTAssertTrue(app.staticTexts["Lv.4 달성"].waitForExistence(timeout: 10))
+        reveal(app.buttons["managerCoachUpgradeHistory"], in: app)
+        shot(app, "coach-upgrade-result-summary")
+        tap(close, in: app, content: false)
+        tap(app.buttons["managerCoachClose"], in: app, content: false)
+        closeTraining(app)
+        tap(app.buttons["managerFinanceOpen"], in: app)
+        let expense = app.staticTexts.matching(identifier: "managerFinanceBalances")
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "누적 코치 강화 지출")).firstMatch
+        XCTAssertTrue(expense.waitForExistence(timeout: 10))
+        XCTAssertEqual(expense.label, "누적 코치 강화 지출, 15,000,000원")
+        shot(app, "coach-upgrade-expense-ledger")
+    }
+
+    @MainActor func testLargestCoachUpgradeResultCanReadChargeAndOpenHistory() {
+        let app = launch("coach-upgrade", session: UUID(), large: true)
+        defer { app.terminate() }
+        _ = openHome(app)
+        _ = openTraining(app)
+        tap(app.buttons["managerCoachOpen"], in: app)
+        tap(app.buttons["managerCoachLibraryTab"], in: app, content: false)
+        tap(app.buttons["managerCoachCard-pitching-S"], in: app)
+        tap(app.buttons["managerCoachGrowth"], in: app)
+        tap(app.buttons["managerCoachUpgradeConfirm"], in: app)
+        XCTAssertTrue(app.staticTexts["Lv.2 달성"].waitForExistence(timeout: 10))
+        let charge = element("managerCoachUpgradeCharged", in: app)
+        reveal(charge, in: app)
+        XCTAssertEqual(charge.value as? String, "−200만 원")
+        XCTAssertLessThanOrEqual(charge.frame.maxX, app.frame.maxX)
+        shot(app, "coach-upgrade-largest-charge")
+        let history = app.buttons["managerCoachUpgradeHistory"]
+        tap(history, in: app)
+        XCTAssertEqual(history.value as? String, "1건, 펼쳐짐")
+        let newest = element("managerCoachUpgradeHistoryRow", in: app)
+        reveal(newest, in: app)
+        XCTAssertTrue(newest.label.contains("Lv.1 → Lv.2"))
+        XCTAssertTrue(newest.label.contains("−200만 원"))
+        XCTAssertLessThanOrEqual(newest.frame.maxX, app.frame.maxX)
+        shot(app, "coach-upgrade-largest-history")
+    }
+
+    @MainActor func testCoachEffectsAndClubFinanceInExistingManagerNavigation() {
+        let session = UUID(), app = launch("training-ready", session: session)
+        defer { app.terminate() }
+        let manager = openHome(app)
+        tap(app.buttons["managerFinanceOpen"], in: app)
+        XCTAssertTrue(element("managerFinancePending", in: app).exists)
+        shot(app, "club-finance-before-first-date")
+        tap(app.buttons["managerWorldReturn"], in: app, content: false)
+        tap(app.buttons["managerAdvanceNextGameDate"], in: app)
+        tap(app.buttons["managerConfirmDateAdvance"], in: app)
+        tap(app.buttons["managerFinanceOpen"], in: app)
+        XCTAssertTrue(element("managerFinanceAvailable", in: app).exists)
+        XCTAssertTrue(element("managerFinanceNextPay", in: app).exists)
+        shot(app, "club-finance-readonly-dashboard")
+        tap(app.buttons["managerWorldReturn"], in: app, content: false)
+        _ = openTraining(app)
+        XCTAssertTrue(app.staticTexts["managerTrainingActiveCoaches"].exists)
+        shot(app, "training-assigned-coaches")
+        closeTraining(app)
+        app.terminate()
+        let reopened = launch("training-ready", session: session)
+        _ = openHome(reopened, id: manager)
+        tap(reopened.buttons["managerFinanceOpen"], in: reopened)
+        XCTAssertTrue(element("managerFinanceAvailable", in: reopened).exists)
+    }
+
     @MainActor func testCoachPresetSavesAppliesReopensAndConfirmsDismissal() {
         let app = launch("training-ready", session: UUID()); defer { app.terminate() }
         let manager = openHome(app), original = openTraining(app)
@@ -449,7 +579,17 @@ final class ManagerTrainingFlowTests: XCTestCase {
         XCTAssertEqual(number("revision", in: after), number("revision", in: saved) + 1)
         let finalBatter = values(row(batterID, in: app)); samePlayer(batter, finalBatter)
         XCTAssertGreaterThan(decimal("ability-contact", in: finalBatter), decimal("ability-contact", in: batter))
-        XCTAssertLessThanOrEqual(decimal("ability-contact", in: finalBatter) - decimal("ability-contact", in: batter), 0.180000001)
+        // 영입이나 보유가 아닌 적용 중인 C 타격 코치의 7%만 난이도 기준에 더합니다.
+        var expectedContact = decimal("ability-contact", in: batter)
+        var preDayFatigue = number("fatigue", in: batter)
+        for index in 0..<6 {
+            let load = index == 0 ? number("todayPA", in: batter) : 0
+            let afterGame = min(100, preDayFatigue + load)
+            expectedContact = min(100, expectedContact + 0.03 * max(0.7, 1 - max(0, Double(afterGame - 40)) * 0.005) * 1.07)
+            preDayFatigue = max(0, min(100, afterGame + 4) - 4)
+        }
+        XCTAssertEqual(decimal("ability-contact", in: finalBatter), expectedContact, accuracy: 1e-10)
+        XCTAssertEqual(finalBatter["lastCoachGrowthPercent"], "7")
         for ability in ["power", "discipline", "speed", "defense", "arm"] { XCTAssertEqual(finalBatter["ability-" + ability], batter["ability-" + ability]) }
         var expectedFatigue = number("fatigue", in: batter)
         for index in 0..<6 {

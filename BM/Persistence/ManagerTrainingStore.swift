@@ -27,7 +27,7 @@ import Foundation
 
     func saveCoachPreset(_ command: ManagerCoachPresetCommand, for career: ManagerCareer) throws -> ManagerWorld {
         switch command.action {
-        case .recruit, .attendance: throw ManagerWorldError.conflict
+        case .recruit, .attendance, .upgrade: throw ManagerWorldError.conflict
         case .save, .activate, .dismiss: break
         }
         guard let current = try load(for: career), var staff = current.coachStaff else { throw ManagerWorldError.missingWorld }
@@ -48,6 +48,43 @@ import Foundation
         next.revision += 1
         try commit(next, for: career, expectedRevision: command.expectedRevision)
         return next
+    }
+
+    func savedCoachUpgrade(_ request: ManagerCoachUpgradeRequest, for career: ManagerCareer)
+        throws -> (world: ManagerWorld, result: ManagerCoachUpgradeResult)? {
+        guard let world = try load(for: career) else { throw ManagerWorldError.missingWorld }
+        return try savedCoachUpgrade(request, in: world).map { (world, $0) }
+    }
+
+    private func savedCoachUpgrade(_ request: ManagerCoachUpgradeRequest, in world: ManagerWorld) throws -> ManagerCoachUpgradeResult? {
+        guard let saved = world.coachStaff?.presetCommands?.first(where: { $0.id == request.id }) else { return nil }
+        guard saved.expectedRevision == request.expectedRevision, saved.expectedGameDate == request.expectedGameDate,
+              case let .upgrade(result) = saved.action, result.quote.coachID == request.coachID else {
+            throw ManagerWorldError.conflict
+        }
+        return result
+    }
+
+    func upgradeCoach(_ request: ManagerCoachUpgradeRequest, for career: ManagerCareer)
+        throws -> (world: ManagerWorld, result: ManagerCoachUpgradeResult) {
+        guard let current = try load(for: career), var staff = current.coachStaff else { throw ManagerCoachUpgradeError.notOwned }
+        if let replay = try savedCoachUpgrade(request, in: current) { return (current, replay) }
+        guard current.revision < Int.max, request.expectedRevision == current.revision,
+              request.expectedGameDate == current.gameDate else { throw ManagerCoachUpgradeError.outdated }
+        guard current.play?.activeMatch == nil else { throw ManagerCoachUpgradeError.matchInProgress }
+        let state = staff.presetState
+        let quote = try ManagerCoachUpgradeRules.quote(for: request.coachID, state: state)
+        let budget = try ManagerCoachUpgradeRules.budget(in: current, revision: current.revision, spent: state.upgradeSpent)
+        guard budget.available >= quote.costWon else { throw ManagerCoachUpgradeError.insufficientFunds }
+        let result = ManagerCoachUpgradeRules.result(for: quote, seed: current.seed, attempt: state.upgradeAttempts)
+        let saved = ManagerCoachPresetCommand(id: request.id, expectedRevision: request.expectedRevision,
+                                              expectedGameDate: request.expectedGameDate, action: .upgrade(result))
+        staff.presetCommands = (staff.presetCommands ?? []) + [saved]
+        var next = current
+        next.coachStaff = staff
+        next.revision += 1
+        try commit(next, for: career, expectedRevision: current.revision)
+        return (next, result)
     }
 
     func enrollCoachRecruitment(_ command: ManagerCoachRecruitmentEnrollCommand, for career: ManagerCareer) throws -> ManagerWorld {

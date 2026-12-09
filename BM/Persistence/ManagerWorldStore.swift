@@ -120,6 +120,12 @@ import Foundation
               ManagerCoachStaff.permitsTransition(from: current, to: world) else {
             throw ManagerWorldError.conflict
         }
+        let dateReceipt = world.play?.receipts.last.flatMap { receipt -> ManagerPlayReceipt? in
+            guard receipt.resultRevision == world.revision, case .date = receipt.command else { return nil }
+            return receipt
+        }
+        let expectedFinances = try dateReceipt.map { try ManagerClubFinanceRules.closing($0, from: current) } ?? current.finances
+        guard world.finances == expectedFinances else { throw ManagerWorldError.conflict }
         if let setups = current.preparation?.tacticsSetups {
             guard Array((world.preparation?.tacticsSetups ?? []).prefix(setups.count)) == setups else {
                 throw ManagerWorldError.conflict
@@ -127,6 +133,9 @@ import Foundation
         }
         if let training = current.training {
             guard let updated = world.training, updated.preservesPrefix(of: training) else { throw ManagerWorldError.conflict }
+            if training.coachEffectsAdoptedRevision == nil, let newRevision = updated.coachEffectsAdoptedRevision {
+                guard newRevision == dateReceipt?.resultRevision else { throw ManagerWorldError.conflict }
+            }
         }
         if let play = current.play {
             guard let updated = world.play, updated.version == play.version, updated.adoptedAt == play.adoptedAt,

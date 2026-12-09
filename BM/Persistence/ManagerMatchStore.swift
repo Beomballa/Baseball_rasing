@@ -114,10 +114,12 @@ import Foundation
         var play = current.play ?? ManagerSeasonPlay(adoptedAt: current.gameDate)
         let plan = try play.datePlan(in: current, kind: command.kind, from: current.gameDate, revision: current.revision)
         let resultRevision = current.revision + 1
-        play.receipts.append(ManagerPlayReceipt(command: payload, resultRevision: resultRevision,
-            resultingGameDate: plan.target, resultEventCount: nil, closedDates: plan.dates, closedFixtureIDs: plan.fixtures))
+        let receipt = ManagerPlayReceipt(command: payload, resultRevision: resultRevision,
+            resultingGameDate: plan.target, resultEventCount: nil, closedDates: plan.dates, closedFixtureIDs: plan.fixtures)
+        play.receipts.append(receipt)
         var next = current; next.play = play; next.gameDate = plan.target; next.revision = resultRevision
         try ManagerTrainingRules.applyClosedDates(plan.dates, to: &next, resultRevision: resultRevision)
+        next.finances = try ManagerClubFinanceRules.closing(receipt, from: current)
         try commit(next, for: career, expectedRevision: command.expectedRevision)
         return next
     }

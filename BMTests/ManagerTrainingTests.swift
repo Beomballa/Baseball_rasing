@@ -371,6 +371,241 @@ import XCTest
         XCTAssertEqual(try ManagerWorldStore(profileURL: profiles).load(for: manager), applied)
     }
 
+    func testCoachEffectsStartOnNewClosingDatesWithoutRewritingLegacyOrUsingSavedDraft() throws {
+        var base = try world()
+        for index in base.players.indices { base.players[index].fatigue = 61 }
+        let openingStaff = try XCTUnwrap(base.coachStaff)
+        base.coachStaff = nil
+        let planned = try save(.init(focus: .skills), in: base)
+        var legacy = try close(["2026-04-02"], in: planned)
+        let prefix = try encoded(legacy.training?.days)
+        legacy.coachStaff = openingStaff
+        let drafted = try XCTUnwrap(legacy.coachStaff)
+        let draftCommand = presetCommand(.save(slot: .two, coachIDs: []), in: legacy)
+        legacy.coachStaff?.presetCommands = [draftCommand]
+        legacy.revision += 1
+        XCTAssertNil(legacy.training?.coachEffectsAdoptedRevision)
+        let beforeRead = try encoded(legacy)
+        let predicted = try ManagerTrainingRules.preview(in: legacy)
+        XCTAssertEqual(try encoded(legacy), beforeRead)
+        let batter = try XCTUnwrap(legacy.roster(legacy.controlledClubID).first { $0.role == .batter })
+        let expected = try XCTUnwrap(drafted.assigned(in: .hitting)).effect
+        let next = try close(["2026-04-03"], in: legacy)
+        XCTAssertEqual(next.training?.coachEffectsAdoptedRevision, next.revision)
+        XCTAssertEqual(try encoded(next.training?.days.prefix(1).map { $0 }), prefix)
+        let rows = try XCTUnwrap(next.training?.days.last?.players)
+        XCTAssertEqual(rows, predicted)
+        let result = try result(batter.id, in: rows)
+        XCTAssertEqual(result.coachGrowthPercent, expected.growthPercent)
+        XCTAssertEqual(result.coachRecovery, expected.conditionCare / 4 > 0 ? expected.conditionCare / 4 : nil)
+        let share = 0.03 * ManagerTrainingRules.fatigueFactor(Double(batter.fatigue)) / 3
+        XCTAssertEqual(try XCTUnwrap(result.changes.first).after - batter.abilities.contact,
+                       share * (1 + Double(expected.growthPercent) / 100), accuracy: 1e-10)
+        XCTAssertTrue(rows.filter { row in next.roster(next.controlledClubID).allSatisfy { $0.id != row.playerID } }
+            .allSatisfy { $0.coachGrowthPercent == nil && $0.coachRecovery == nil })
+        var switched = next
+        let activate = presetCommand(.activate(.two), in: switched)
+        switched.coachStaff?.presetCommands?.append(activate)
+        switched.revision += 1
+        let after = try close(["2026-04-04"], in: switched)
+        XCTAssertEqual(after.training?.days[1], next.training?.days[1])
+        XCTAssertTrue(try XCTUnwrap(after.training?.days.last?.players).allSatisfy { $0.coachGrowthPercent == nil && $0.coachRecovery == nil })
+        try JSONDecoder().decode(ManagerWorld.self, from: encoded(after)).validate(for: career())
+    }
+
+    func testCoachHistoricalLegacyPlacementDoesNotReadALaterReplacement() throws {
+        let manager = falconsCareer(), world = try ManagerWorldGeneration.make(for: manager)
+        var staff = try XCTUnwrap(world.coachStaff)
+        let original = try XCTUnwrap(staff.assigned(in: .pitching))
+        let changed = try XCTUnwrap(staff.owned.first { $0.specialty == .pitching && $0.id != original.id })
+        staff.changes.append(.init(id: UUID(), expectedRevision: 4, expectedGameDate: world.gameDate,
+                                   specialty: .pitching, coachID: changed.id))
+        XCTAssertTrue(staff.activeCards(before: 4).contains(original))
+        XCTAssertFalse(staff.activeCards(before: 4).contains(changed))
+        XCTAssertTrue(staff.activeCards(before: 5).contains(changed))
+        XCTAssertFalse(staff.activeCards(before: 5).contains(original))
+    }
+
+    func testClubSalaryInstallmentsProrateLeapYearAndCloseExactly() throws {
+        let salary = ManagerPlayerSalary(playerID: UUID(), annualWon: 127_003_001)
+        let start = try GameDate("2028-02-22"), close = try GameDate("2029-01-01")
+        let months = try ManagerClubFinanceRules.paymentDates(starting: start.description)
+        XCTAssertEqual(months.first?.description, "2028-02-29")
+        XCTAssertEqual(months.last?.description, "2028-12-31")
+        let installments = try ManagerClubFinanceRules.schedule(for: salary, starting: start.description, months: months)
+        XCTAssertEqual(installments[0], salary.annualWon * 8 / 366)
+        XCTAssertEqual(installments.reduce(0, +), (salary.annualWon * start.days(to: close) + 365) / 366)
+    }
+
+    func testClubPayrollOnRealDateSaveIsAtomicAndNeverBackfillsOrPaysTwice() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("finance-test-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let profiles = folder.appendingPathComponent("managers.json"), manager = career()
+        let store = ManagerWorldStore(profileURL: profiles)
+        var legacy = try store.open(for: manager)
+        XCTAssertNil(legacy.finances)
+        legacy.gameDate = "2026-08-30"
+        let url = store.url(for: manager.id)
+        let bytes = try encoded(legacy)
+        try bytes.write(to: url, options: .atomic)
+        func advance(_ world: ManagerWorld) -> ManagerAdvanceDateCommand {
+            .init(id: UUID(), expectedRevision: world.revision, expectedGameDate: world.gameDate, kind: .oneDay)
+        }
+        let cold = ManagerWorldStore(profileURL: profiles)
+        XCTAssertNil(try cold.load(for: manager)?.finances)
+        XCTAssertEqual(try Data(contentsOf: url), bytes)
+        let opened = try cold.advanceDate(advance(legacy), for: manager)
+        let operation = advance(opened), openedBytes = try Data(contentsOf: url)
+        let shouldFail = ManagerWorldStore(profileURL: profiles, write: { _, _ in throw CocoaError(.fileWriteUnknown) })
+        XCTAssertThrowsError(try shouldFail.advanceDate(operation, for: manager))
+        XCTAssertEqual(try Data(contentsOf: url), openedBytes)
+        let paid = try cold.advanceDate(operation, for: manager)
+        let ledger = try XCTUnwrap(paid.finances)
+        XCTAssertEqual(ledger.startsOn, "2026-08-30")
+        XCTAssertEqual(ledger.accounts.count, 10)
+        XCTAssertEqual(ledger.payroll, [.init(paidThrough: "2026-08-31", resultRevision: paid.revision)])
+        let account = try XCTUnwrap(ledger.account(for: manager.teamID))
+        XCTAssertEqual(account.salaries.count, 26)
+        let months = try ledger.monthlyPayroll(for: account)
+        let first = try XCTUnwrap(months.first)
+        XCTAssertTrue(first.paid); XCTAssertGreaterThan(first.total, 0)
+        XCTAssertEqual(try ledger.playerPayroll(for: account, month: first.date).values.reduce(0, +), first.total)
+        XCTAssertEqual(months.reduce(0) { $0 + $1.total }, try ledger.committed(for: account))
+        XCTAssertEqual(paid.players, legacy.players)
+        XCTAssertEqual(try ManagerWorldStore(profileURL: profiles).advanceDate(operation, for: manager), paid)
+        var corrupt = paid
+        corrupt.finances?.payroll.append(try XCTUnwrap(ledger.payroll.first))
+        XCTAssertThrowsError(try corrupt.validate(for: manager))
+    }
+
+    func testCoachUpgradeTermsCapsAndSeparateRollStream() throws {
+        XCTAssertEqual(ManagerCoachGrade.allCases.map(ManagerCoachUpgradeRules.maximum), [3, 3, 3, 5, 7, 7, 8])
+        XCTAssertEqual((2...8).compactMap { ManagerCoachUpgradeRules.terms(target: $0)?.cost },
+                       [2_000_000, 3_000_000, 5_000_000, 7_500_000, 11_000_000, 15_000_000, 19_000_000])
+        XCTAssertEqual((2...8).compactMap { ManagerCoachUpgradeRules.terms(target: $0)?.chance }, [100, 100, 85, 75, 65, 55, 40])
+        XCTAssertNil(ManagerCoachUpgradeRules.terms(target: 9))
+        let card = ManagerCoachCard(specialty: .hitting, grade: .SSS)
+        XCTAssertEqual(ManagerCoachUpgradeRules.effect(for: card, level: 1), card.effect)
+        XCTAssertEqual(ManagerCoachUpgradeRules.effect(for: card, level: 7), .init(growthPercent: 23, conditionCare: 11))
+        XCTAssertEqual(ManagerCoachUpgradeRules.effect(for: card, level: 8), .init(growthPercent: 24, conditionCare: 12))
+        let world = try ManagerWorldGeneration.make(for: upgradeCareer())
+        let player = try XCTUnwrap(world.roster(world.controlledClubID).first { $0.position == "CF" })
+        let outfield = ManagerCoachCard(specialty: .outfield, grade: .SSS)
+        XCTAssertEqual(ManagerCoachEffect.combined([card, card, outfield], levels: [card.id: 8, outfield.id: 8],
+                                                  for: player), .init(growthPercent: 30, conditionCare: 12))
+        XCTAssertEqual((0..<4).map { ManagerCoachUpgradeRules.roll(seed: world.seed, attempt: $0) }, [95, 17, 86, 39])
+    }
+
+    func testDuplicateKeepsCoachingLevelAndProtectionUntilLastDismissal() throws {
+        let card = ManagerCoachCard(specialty: .pitching, grade: .S)
+        var staff = ManagerCoachPresetState(owned: [card], assignments: [card], newOpening: true)
+        try staff.apply(.recruit(.init(size: .single, cards: [card])))
+        for attempt in 0..<3 {
+            let quote = try ManagerCoachUpgradeRules.quote(for: card.id, state: staff)
+            let result = ManagerCoachUpgradeRules.result(for: quote, seed: 8_187_427_649_442_711_608, attempt: attempt)
+            try staff.apply(.upgrade(result))
+        }
+        XCTAssertEqual(staff.upgradeProgress(card.id), .init(level: 3, protected: true))
+        let spent = staff.upgradeSpent
+        try staff.apply(.dismiss(coachID: card.id))
+        XCTAssertEqual(staff.upgradeProgress(card.id), .init(level: 3, protected: true))
+        XCTAssertTrue(staff.activeIDs.contains(card.id))
+        try staff.apply(.dismiss(coachID: card.id))
+        try staff.apply(.recruit(.init(size: .single, cards: [card])))
+        XCTAssertEqual(staff.upgradeProgress(card.id), .init())
+        XCTAssertEqual(staff.upgradeSpent, spent)
+        XCTAssertEqual(staff.upgradeAttempts, 3)
+        XCTAssertFalse(staff.activeIDs.contains(card.id))
+    }
+
+    func testCoachUpgradeStoreAtomicFailureProtectionColdReplayAndPastTraining() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("coach-upgrade-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("manager.json"), manager = upgradeCareer()
+        var fail = 0
+        let store = ManagerWorldStore(profileURL: url, write: { data, file in
+            if fail == 1 { fail = 0; throw CocoaError(.fileWriteOutOfSpace) }
+            try data.write(to: file, options: .atomic)
+            if fail == 2 { fail = 0; throw CocoaError(.fileWriteUnknown) }
+        })
+        let started = try store.open(for: manager)
+        let coach = try XCTUnwrap(started.coachStaff?.assigned(in: .pitching))
+        XCTAssertEqual(coach.grade, .S)
+        func request(_ world: ManagerWorld, coachID: String? = nil) -> ManagerCoachUpgradeRequest {
+            .init(id: UUID(), expectedRevision: world.revision, expectedGameDate: world.gameDate, coachID: coachID ?? coach.id)
+        }
+        func date(_ world: ManagerWorld) throws -> ManagerWorld {
+            try store.advanceDate(.init(id: UUID(), expectedRevision: world.revision,
+                                        expectedGameDate: world.gameDate, kind: .oneDay), for: manager)
+        }
+        XCTAssertThrowsError(try store.upgradeCoach(request(started), for: manager)) {
+            XCTAssertEqual($0 as? ManagerCoachUpgradeError, .financeNotReady)
+        }
+        var rest = started; rest.gameDate = "2026-04-02"; rest.revision += 1
+        try store.commit(rest, for: manager, expectedRevision: started.revision)
+        let plan = try store.saveTrainingPlan(.init(id: UUID(), expectedRevision: rest.revision,
+            expectedGameDate: rest.gameDate, plan: .init(focus: .skills)), for: manager)
+        let baseline = try date(plan), before = try encoded(baseline)
+        let file = store.url(for: manager.id)
+        let usageBefore = try Data(contentsOf: file)
+        let firstRequest = request(baseline)
+        fail = 1
+        XCTAssertThrowsError(try store.upgradeCoach(firstRequest, for: manager))
+        XCTAssertEqual(try Data(contentsOf: file), usageBefore)
+        XCTAssertNil(try store.savedCoachUpgrade(firstRequest, for: manager))
+        let first = try store.upgradeCoach(firstRequest, for: manager)
+        XCTAssertEqual(first.result.levelAfter, 2)
+        let secondRequest = request(first.world)
+        fail = 2
+        XCTAssertThrowsError(try store.upgradeCoach(secondRequest, for: manager))
+        let reread = ManagerWorldStore(profileURL: url)
+        let second = try XCTUnwrap(reread.savedCoachUpgrade(secondRequest, for: manager))
+        XCTAssertEqual(second.result.levelAfter, 3)
+        XCTAssertEqual(try reread.upgradeCoach(secondRequest, for: manager).world, second.world)
+        XCTAssertThrowsError(try reread.upgradeCoach(request(second.world, coachID: "hitting-SSS"), for: manager))
+        let risky = request(second.world)
+        let failed = try reread.upgradeCoach(risky, for: manager)
+        XCTAssertFalse(failed.result.succeeded)
+        XCTAssertEqual(failed.result.levelAfter, 3)
+        XCTAssertEqual(failed.result.quote.chance, 85)
+        XCTAssertEqual(failed.world.coachStaff?.presetState.upgradeSpent, 10_000_000)
+        XCTAssertEqual(try reread.upgradeCoach(risky, for: manager).world, failed.world)
+        let cold = ManagerWorldStore(profileURL: url)
+        let frozen = try XCTUnwrap(cold.load(for: manager))
+        XCTAssertEqual(frozen.coachStaff?.presetState.upgradeProgress(coach.id), .init(level: 3, protected: true))
+        var tampered = frozen
+        let bad = ManagerCoachUpgradeResult(quote: failed.result.quote, levelAfter: 4)
+        tampered.coachStaff?.presetCommands?.removeLast()
+        tampered.coachStaff?.presetCommands?.append(.init(id: risky.id, expectedRevision: risky.expectedRevision,
+            expectedGameDate: risky.expectedGameDate, action: .upgrade(bad)))
+        XCTAssertThrowsError(try tampered.validate(for: manager))
+        let protected = try cold.upgradeCoach(request(frozen), for: manager)
+        XCTAssertTrue(protected.result.quote.usesProtection)
+        XCTAssertEqual(protected.result.quote.chance, 100)
+        XCTAssertEqual(protected.result.levelAfter, 4)
+        XCTAssertEqual(protected.world.coachStaff?.presetState.upgradeProgress(coach.id), .init(level: 4, protected: false))
+        XCTAssertEqual(ManagerCoachUpgradeRules.spent(in: protected.world), 15_000_000)
+        XCTAssertEqual(protected.world.finances, baseline.finances)
+        let originalBudget = try ManagerCoachUpgradeRules.budget(in: baseline, revision: baseline.revision, spent: 0)
+        let nextBudget = try ManagerCoachUpgradeRules.budget(in: protected.world, revision: protected.world.revision, spent: 15_000_000)
+        XCTAssertEqual(originalBudget.available - nextBudget.available, 15_000_000)
+        XCTAssertEqual(protected.world.play, baseline.play)
+        XCTAssertEqual(protected.world.training, baseline.training)
+        XCTAssertEqual(protected.world.players, baseline.players)
+        XCTAssertEqual(protected.world.coachStaff?.recruitmentTickets(in: protected.world), baseline.coachStaff?.recruitmentTickets(in: baseline))
+        let after = try date(protected.world)
+        XCTAssertEqual(after.training?.days.first, baseline.training?.days.first)
+        let pitcher = try XCTUnwrap(after.roster(after.controlledClubID).first(where: { $0.role == .pitcher }))
+        XCTAssertEqual(after.training?.days.last?.players.first(where: { $0.playerID == pitcher.id })?.coachGrowthPercent, 16)
+        XCTAssertEqual(try encoded(baseline), before)
+        XCTAssertEqual(try ManagerWorldStore(profileURL: url).load(for: manager), after)
+    }
+
+    private func upgradeCareer() -> ManagerCareer {
+        .init(id: UUID(uuidString: "A3560000-0000-4000-8000-000000000065")!, name: "한지훈", teamID: "pro-falcons",
+              leagueID: "domestic-first", startDate: "2026-04-01", gameDate: "2026-04-01")
+    }
+
     private func falconsCareer() -> ManagerCareer {
         let original = career()
         return ManagerCareer(id: original.id, name: original.name, teamID: "pro-falcons", leagueID: original.leagueID,

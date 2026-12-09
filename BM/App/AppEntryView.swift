@@ -915,6 +915,18 @@ struct AppEntryVerification: View {
                     try worlds.commit(world, for: career, expectedRevision: 0)
                 }
             }
+            if managerScenario == "coach-upgrade", !FileManager.default.fileExists(atPath: managerFile.path) {
+                let managers = ManagerCareerStore(url: managerFile)
+                // This isolated QA seed produces a real Lv.4 failure after two guaranteed upgrades.
+                var draft = ManagerDraft(id: UUID(uuidString: "A3560000-0000-4000-8000-000000000065")!)
+                draft.name = "한지훈"; draft.teamID = "pro-falcons"
+                let career = try managers.create(draft)
+                try prepareSeasonWorld(career, profileURL: managerFile, sample: "training-ready")
+                let worlds = ManagerWorldStore(profileURL: managerFile)
+                guard let initial = try worlds.load(for: career) else { throw ManagerWorldError.missingWorld }
+                _ = try worlds.advanceDate(.init(id: UUID(), expectedRevision: initial.revision,
+                                                 expectedGameDate: initial.gameDate, kind: .nextGameDate), for: career)
+            }
             if managerScenario.hasPrefix("backup-") || managerScenario.hasPrefix("recovery-") {
                 let archive = managerFile.appendingPathExtension("qa-import.json")
                 if !FileManager.default.fileExists(atPath: managerFile.path) {

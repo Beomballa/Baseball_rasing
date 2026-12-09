@@ -132,9 +132,9 @@ struct ManagerHomeView: View {
         } message: {
             if let world, let kind = requestedDateKind, let target = try? world.advanceDateTarget(kind: kind) {
                 Text("\(world.gameDate) → \(target)\n" + (world.training == nil
-                    ? "훈련 운영은 아직 도입하지 않았습니다. 날짜만 진행합니다."
+                    ? "훈련 계획이 없어 훈련은 정산하지 않습니다."
                     : "출발일부터 도착 전날까지 훈련·경기 부담·휴식을 날짜별로 정산합니다.")
-                    + "\n다음 경기는 자동으로 시작하지 않습니다.")
+                    + "\n월말을 지나면 선수 급여를 정산합니다. 다음 경기는 자동으로 시작하지 않습니다.")
             }
         }
     }
@@ -294,11 +294,36 @@ struct ManagerHomeView: View {
                 }
             }.frame(maxWidth: .infinity, alignment: .leading).padding(16).background(panel)
                 .accessibilityIdentifier("managerTrainingHomeSummary")
+            if world.leagueID == "domestic-first" { financeCard(world) }
             Text("선수단 \(world.roster(career.teamID).count)명 · 시즌 \(world.rules.gamesPerTeam)경기")
                 .managementFont(.label).padding(12).background(Color(hex: 0x36271c))
                 .accessibilityIdentifier("managerWorldSummary")
                 .accessibilityValue(qaValue(world.id.uuidString + "/" + String(world.revision)))
         }.padding(.horizontal, 16).padding(.vertical, 12)
+    }
+
+    private func financeCard(_ world: ManagerWorld) -> some View {
+        let finance = world.finances
+        let account = finance?.account(for: career.teamID)
+        let budget: Int? = if let finance, let account, let committed = try? finance.committed(for: account) {
+            account.openingCash - committed - ManagerCoachUpgradeRules.spent(in: world)
+        } else { nil }
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("구단 재정").managementFont(.sectionTitle).foregroundStyle(gold).accessibilityAddTraits(.isHeader)
+            if let budget {
+                Text("지금 쓸 수 있는 금액").managementFont(.helper)
+                Text(ManagerClubFinanceView.shortWon(budget)).managementFont(.metric).monospacedDigit()
+                    .accessibilityLabel("가용 예산 " + ManagerClubFinanceView.exactWon(budget))
+            } else {
+                Text("다음 날짜 진행부터 예산을 확정합니다.").managementFont(.helper)
+                    .foregroundStyle(ManagerInfoPalette.muted)
+            }
+            Button("구단 재정 보기") { show("finance") }
+                .buttonStyle(ManagementButtonStyle(variant: .secondary, compact: true))
+                .accessibilityIdentifier("managerFinanceOpen")
+                .accessibilityFocused($focused, equals: "finance")
+        }.frame(maxWidth: .infinity, alignment: .leading).padding(12).background(ManagerInfoPalette.panel)
+            .overlay(Rectangle().strokeBorder(ManagerInfoPalette.rule)).id("finance")
     }
 
     private func tacticsBoard(_ world: ManagerWorld) -> some View {
@@ -386,6 +411,8 @@ struct ManagerHomeView: View {
                 Button("영입 시장") { show("market") }
                     .buttonStyle(ManagementButtonStyle(variant: .secondary))
                     .accessibilityIdentifier("managerWorld-market")
+            } else if key == "finance" {
+                ManagerClubFinanceView(world: world, teamID: career.teamID)
             } else {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("영입·계약 명령 미연결")
@@ -500,7 +527,7 @@ struct ManagerHomeView: View {
         if gameFromSeason { gameFromSeason = false; showingSeason = world != nil }
     }
     private func title(_ key: String) -> String {
-        ["prepare": "경기 준비", "roster": "선수단", "training": "훈련", "market": "영입 시장", "schedule": "일정", "season": "시즌 기록"] [key] ?? "감독실"
+        ["prepare": "경기 준비", "roster": "선수단", "training": "훈련", "market": "영입 시장", "schedule": "일정", "season": "시즌 기록", "finance": "구단 재정"] [key] ?? "감독실"
     }
     private func clubName(_ id: String) -> String { ClubIdentity.resolve(teamID: id)?.name ?? id }
     private func qaValue(_ value: String) -> String {
@@ -522,5 +549,113 @@ struct ManagerHomeView: View {
             }
             accept(stored); focused = "prepare"
         } catch { failure = error.localizedDescription; world = nil }
+    }
+}
+
+
+private struct ManagerClubFinanceView: View {
+    let world: ManagerWorld
+    let teamID: String
+
+    static func exactWon(_ value: Int) -> String {
+        value.formatted(.number.locale(Locale(identifier: "ko_KR"))) + "원"
+    }
+
+    static func shortWon(_ value: Int) -> String {
+        guard value >= 10_000_000 else { return exactWon(value) }
+        let tenths = value / 10_000_000
+        return "\(tenths / 10).\(tenths % 10)억 원"
+    }
+
+    var body: some View {
+        if let finances = world.finances, let account = finances.account(for: teamID),
+           let months = try? finances.monthlyPayroll(for: account) {
+            let paid = months.filter(\.paid).reduce(0) { $0 + $1.total }
+            let remaining = months.filter { !$0.paid }.reduce(0) { $0 + $1.total }
+            let upgrades = teamID == world.controlledClubID ? ManagerCoachUpgradeRules.spent(in: world) : 0
+            let cash = account.openingCash - paid - upgrades
+            VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("지금 쓸 수 있는 금액").managementFont(.label).foregroundStyle(ManagerInfoPalette.gold)
+                    Text(Self.shortWon(cash - remaining)).managementFont(.metric).monospacedDigit()
+                        .accessibilityLabel(Self.exactWon(cash - remaining))
+                        .accessibilityIdentifier("managerFinanceAvailable")
+                    Text("선수에게 지급하기로 한 금액을 뺀 잔액입니다.").managementFont(.helper)
+                        .foregroundStyle(ManagerInfoPalette.muted)
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(12).background(ManagerInfoPalette.panel)
+                VStack(spacing: 7) {
+                    amount("현재 잔액", cash)
+                    amount("남은 지급 약정", remaining)
+                    amount("누적 급여 지급", paid)
+                    amount("누적 코치 강화 지출", upgrades)
+                        .accessibilityIdentifier("managerFinanceCoachExpenses")
+                }.padding(12).background(ManagerInfoPalette.panel).accessibilityIdentifier("managerFinanceBalances")
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("월급 일정").managementFont(.sectionTitle).foregroundStyle(ManagerInfoPalette.gold)
+                    if let next = months.first(where: { !$0.paid }) { payroll(next) }
+                    if let last = months.last(where: \.paid) { payroll(last) }
+                    DisclosureGroup("전체 월별 원장") {
+                        VStack(alignment: .leading, spacing: 8) { ForEach(months) { payroll($0, primary: false) } }
+                            .padding(.top, 6)
+                    }.tint(ManagerInfoPalette.gold).accessibilityIdentifier("managerFinanceLedger")
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(12).background(ManagerInfoPalette.panel)
+                DisclosureGroup("선수별 월급 보기") {
+                    let displayMonth = months.first(where: { !$0.paid }) ?? months.last
+                    let players = Dictionary(uniqueKeysWithValues: world.roster(teamID).map { ($0.id, $0.name) })
+                    if let displayMonth,
+                       let due = try? finances.playerPayroll(for: account, month: displayMonth.date) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(displayMonth.date + (displayMonth.paid ? " 지급 완료" : " 지급 예정"))
+                                .managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
+                            ForEach(account.salaries) { salary in
+                                if let wage = due[salary.playerID] {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        amount(players[salary.playerID] ?? "선수", wage)
+                                        Text("계약 연봉 " + Self.shortWon(salary.annualWon))
+                                            .managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
+                                    }
+                                }
+                            }
+                        }.padding(.top, 8)
+                    }
+                }.managementFont(.label).padding(12).background(ManagerInfoPalette.panel)
+                    .accessibilityIdentifier("managerFinanceSalaries")
+                Text("게임 속 월말을 지날 때 급여를 자동 지급합니다. 현재 시즌 일정이 끝난 뒤의 월급은 지급 약정으로 남습니다. 금액은 게임 속 계약 기준이며 예상 몸값과 다릅니다.")
+                    .managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
+            }.fixedSize(horizontal: false, vertical: true)
+        } else {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("아직 시작하지 않은 회계 원장").managementFont(.sectionTitle).foregroundStyle(ManagerInfoPalette.gold)
+                Text("다음 날짜를 확정하면 구단별 예산과 선수 연봉이 정해집니다. 이전 날짜의 급여는 차감하지 않습니다.")
+                    .managementFont(.body).foregroundStyle(ManagerInfoPalette.ink)
+            }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(ManagerInfoPalette.panel)
+                .accessibilityIdentifier("managerFinancePending")
+        }
+    }
+
+    private func amount(_ label: String, _ value: Int) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                Text(label).fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: 0)
+                Text(Self.exactWon(value)).fixedSize().monospacedDigit()
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(label)
+                Text(Self.exactWon(value)).monospacedDigit()
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        }.managementFont(.label).frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+    }
+
+    private func payroll(_ period: ManagerMonthlyPayroll, primary: Bool = true) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            amount(period.date, period.total)
+            Text(period.paid ? "지급 완료" : "지급 예정").managementFont(.helper)
+                .foregroundStyle(period.paid ? Color(hex: 0x97d8bb) : ManagerInfoPalette.gold)
+        }.frame(maxWidth: .infinity, alignment: .leading).padding(8).background(ManagerInfoPalette.canvas)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier(primary ? (period.paid ? "managerFinanceLastPay" : "managerFinanceNextPay")
+                                     : "managerFinancePay-" + period.date)
     }
 }

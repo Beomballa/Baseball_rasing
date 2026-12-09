@@ -131,6 +131,7 @@ struct ManagerWorld: Codable, Equatable, Identifiable {
     var training: ManagerTrainingState? = nil
     var battingSides: ManagerBattingSides? = nil
     var coachStaff: ManagerCoachStaff? = nil
+    var finances: ManagerClubFinances? = nil
 
     func roster(_ teamID: String) -> [ManagerWorldPlayer] { players.filter { $0.teamID == teamID } }
     var controlledFixtures: [ManagerWorldFixture] { fixtures.filter { $0.includes(controlledClubID) } }
@@ -197,8 +198,9 @@ struct ManagerWorld: Codable, Equatable, Identifiable {
         try battingSides?.validate(in: self)
         try preparation?.validate(in: self)
         try play?.validate(in: self, reusing: completedGames)
-        try training?.validate(in: self)
+        try finances?.validate(in: self)
         try coachStaff?.validate(in: self)
+        try training?.validate(in: self)
     }
 }
 

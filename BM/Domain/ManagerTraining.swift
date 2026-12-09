@@ -57,10 +57,12 @@ struct ManagerCoachEffect: Equatable {
     let growthPercent: Int
     let conditionCare: Int
 
-    static func combined(_ cards: [ManagerCoachCard], for player: ManagerWorldPlayer) -> Self {
+    static func combined(_ cards: [ManagerCoachCard], levels: [String: Int] = [:],
+                         for player: ManagerWorldPlayer) -> Self {
         let applicable = cards.filter { $0.specialty.applies(to: player) }
         let bestBySpecialty = Dictionary(grouping: applicable, by: \.specialty)
-            .values.compactMap { $0.max { $0.grade.effectStep < $1.grade.effectStep } }.map(\.effect)
+            .values.compactMap { $0.max { $0.grade.effectStep < $1.grade.effectStep } }
+            .map { ManagerCoachUpgradeRules.effect(for: $0, level: levels[$0.id] ?? 1) }
         return Self(growthPercent: min(30, bestBySpecialty.reduce(0) { $0 + $1.growthPercent }),
                     conditionCare: min(12, bestBySpecialty.reduce(0) { $0 + $1.conditionCare }))
     }
@@ -214,6 +216,7 @@ enum ManagerCoachPresetAction: Codable, Equatable {
     case dismiss(coachID: String)
     case recruit(ManagerCoachDrawResult)
     case attendance(ManagerCoachAttendanceReward)
+    case upgrade(ManagerCoachUpgradeResult)
 }
 
 struct ManagerCoachPresetCommand: Codable, Equatable, Identifiable {
@@ -233,6 +236,13 @@ struct ManagerCoachPresetState: Equatable {
     private(set) var active: ManagerCoachPresetSlot?
     private(set) var legacyIDs: [String] = []
     private var appliedIDs: [String] = []
+    private(set) var upgrades: [String: ManagerCoachUpgradeProgress] = [:]
+    private(set) var upgradeSpent = 0
+    private(set) var upgradeAttempts = 0
+
+    func upgradeProgress(_ coachID: String) -> ManagerCoachUpgradeProgress {
+        upgrades[coachID] ?? .init()
+    }
 
     init(owned: [ManagerCoachCard], assignments: [ManagerCoachCard], newOpening: Bool) {
         available = owned
@@ -275,6 +285,7 @@ struct ManagerCoachPresetState: Equatable {
             guard let quantity = quantities[id], quantity > 0 else { throw ManagerWorldError.conflict }
             if quantity > 1 { quantities[id] = quantity - 1; return }
             quantities.removeValue(forKey: id)
+            upgrades.removeValue(forKey: id)
             available.removeAll { $0.id == id }
             for slot in Array(presets.keys) { presets[slot]?.removeAll { $0 == id } }
             legacyIDs.removeAll { $0 == id }
@@ -293,6 +304,15 @@ struct ManagerCoachPresetState: Equatable {
                 throw ManagerWorldError.conflict
             }
             attendance.append(reward)
+        case let .upgrade(result):
+            let quote = try ManagerCoachUpgradeRules.quote(for: result.quote.coachID, state: self)
+            guard result.version == 1, quote == result.quote,
+                  result.levelAfter == quote.targetLevel || (result.levelAfter == quote.fromLevel && quote.chance < 100) else {
+                throw ManagerWorldError.invalidFile
+            }
+            upgrades[quote.coachID] = .init(level: result.levelAfter, protected: !result.succeeded)
+            upgradeSpent += quote.costWon
+            upgradeAttempts += 1
         }
     }
 }
@@ -347,22 +367,23 @@ struct ManagerCoachStaff: Codable, Equatable {
         }.first
     }
 
-    private func legacyAssignment(in specialty: ManagerCoachSpecialty) -> ManagerCoachCard? {
-        if let change = changes.last(where: { $0.specialty == specialty }) {
+    private func legacyAssignment(in specialty: ManagerCoachSpecialty, before revision: Int) -> ManagerCoachCard? {
+        if let change = changes.last(where: { $0.specialty == specialty && $0.expectedRevision < revision }) {
             return owned.first { $0.id == change.coachID }
         }
         return openingAssignments.first { $0.specialty == specialty }
     }
 
-    private var openingState: ManagerCoachPresetState {
+    private func openingState(before revision: Int) -> ManagerCoachPresetState {
         // Keep the authored batting/pitching ordering; in old four-coach saves keep every assignment.
         let fields = openingAssignments.map(\.specialty)
         let ordered = fields + ManagerCoachSpecialty.allCases.filter { !fields.contains($0) }
-        return .init(owned: owned, assignments: ordered.compactMap(legacyAssignment), newOpening: presetOpening == true)
+        return .init(owned: owned, assignments: ordered.compactMap { legacyAssignment(in: $0, before: revision) },
+                     newOpening: presetOpening == true)
     }
 
     func presetState(before revision: Int) -> ManagerCoachPresetState {
-        var state = openingState
+        var state = openingState(before: revision)
         for command in presetCommands ?? [] where command.expectedRevision < revision {
             try? state.apply(command.action) // The saved journal is validated at load/commit.
         }
@@ -370,6 +391,11 @@ struct ManagerCoachStaff: Codable, Equatable {
     }
 
     var presetState: ManagerCoachPresetState { presetState(before: .max) }
+
+    func activeCards(before revision: Int) -> [ManagerCoachCard] {
+        let saved = presetState(before: revision)
+        return saved.cards(for: saved.activeIDs)
+    }
 
     func assigned(in specialty: ManagerCoachSpecialty) -> ManagerCoachCard? {
         let state = presetState
@@ -426,7 +452,7 @@ struct ManagerCoachStaff: Codable, Equatable {
             previousRevision = change.expectedRevision
             previousDate = change.expectedGameDate
         }
-        var state = openingState
+        var state = openingState(before: .max)
         for command in commands {
             guard command.expectedRevision > previousRevision, command.expectedRevision < world.revision,
                   !existingRevisions.contains(command.expectedRevision + 1), !existingIDs.contains(command.id),
@@ -443,6 +469,22 @@ struct ManagerCoachStaff: Codable, Equatable {
                 guard let origin = recruitmentOrigin, command.expectedRevision >= origin.adoptedRevision else {
                     throw ManagerWorldError.invalidFile
                 }
+            }
+            if case let .upgrade(result) = command.action {
+                do {
+                    let quote = try ManagerCoachUpgradeRules.quote(for: result.quote.coachID, state: state)
+                    let budget = try ManagerCoachUpgradeRules.budget(in: world, revision: command.expectedRevision, spent: state.upgradeSpent)
+                    guard world.play?.receipts.last(where: { $0.resultRevision <= command.expectedRevision })?.resultingGameDate
+                            == command.expectedGameDate,
+                          !(world.play?.matches.contains { match in
+                              match.startCommand != nil && match.startedRevision <= command.expectedRevision
+                                  && (match.completedRevision ?? Int.max) > command.expectedRevision
+                          } ?? false),
+                          budget.available >= quote.costWon,
+                          result == ManagerCoachUpgradeRules.result(for: quote, seed: world.seed, attempt: state.upgradeAttempts) else {
+                        throw ManagerWorldError.invalidFile
+                    }
+                } catch { throw ManagerWorldError.invalidFile }
             }
             let before = state
             do { try state.apply(command.action) } catch { throw ManagerWorldError.invalidFile }
@@ -574,6 +616,8 @@ struct ManagerTrainingPlayerResult: Codable, Equatable, Identifiable {
     let afterFatigue: Int
     let changes: [ManagerTrainingAbilityChange]
     var aiReason: ManagerClubAITrainingReason? = nil
+    var coachGrowthPercent: Int? = nil
+    var coachRecovery: Int? = nil
     var id: UUID { playerID }
 }
 
@@ -594,6 +638,7 @@ struct ManagerTrainingState: Codable, Equatable {
     var receipts: [ManagerTrainingPlanReceipt]
     var days: [ManagerTrainingDay] = []
     var clubAI: ManagerClubAIAdoption? = nil
+    var coachEffectsAdoptedRevision: Int? = nil
 
     func preservesPrefix(of previous: Self) -> Bool {
         let sameVersion = version == previous.version
@@ -604,6 +649,7 @@ struct ManagerTrainingState: Codable, Equatable {
             && Array(receipts.prefix(previous.receipts.count)) == previous.receipts
             && Array(days.prefix(previous.days.count)) == previous.days
             && (previous.clubAI == nil || clubAI == previous.clubAI)
+            && (previous.coachEffectsAdoptedRevision == nil || coachEffectsAdoptedRevision == previous.coachEffectsAdoptedRevision)
     }
 
     /// Read validation replays saved inputs, never runs match RNG or edits a legacy world.
@@ -655,6 +701,11 @@ struct ManagerTrainingState: Codable, Equatable {
         } else { try require(aiReceipts.isEmpty) }
         let count = adoption.days(to: current)
         try require((0...366).contains(count) && days.count == count)
+        if let coachRevision = coachEffectsAdoptedRevision {
+            try require(coachRevision > adoptedRevision && coachRevision <= world.revision
+                        && days.contains { $0.resultRevision == coachRevision })
+            try require(!ManagerTrainingRules.coachCards(in: world, before: coachRevision - 1).isEmpty)
+        }
         var players = initialPlayers, adoptionPlayers = initialPlayers, priorDayRevision = adoptedRevision
         for (index, day) in days.enumerated() {
             let expectedDate = adoption.adding(days: index).description
@@ -667,8 +718,11 @@ struct ManagerTrainingState: Codable, Equatable {
             try require(dateReceipt.closedDates.contains(day.date))
             let aiVersion = clubAI.flatMap { day.resultRevision > $0.adoptedRevision ? 1 : nil }
             try require(day.clubAIVersion == aiVersion)
+            let coaches = coachEffectsAdoptedRevision.map { $0 <= day.resultRevision } == true
+                ? ManagerTrainingRules.coachInputs(in: world, before: day.resultRevision - 1) : (cards: [], levels: [:])
             let computed = try ManagerTrainingRules.day(date: day.date, players: players, world: world,
-                                                       plan: planReceipt.command.plan, clubAIVersion: aiVersion)
+                                                       plan: planReceipt.command.plan, clubAIVersion: aiVersion,
+                                                       coachCards: coaches.cards, coachLevels: coaches.levels)
             try require(computed.results == day.players)
             players = computed.players; priorDayRevision = day.resultRevision
             if let ai = clubAI, day.resultRevision <= ai.adoptedRevision { adoptionPlayers = players }
@@ -773,10 +827,15 @@ enum ManagerTrainingError: LocalizedError {
               dates == (0..<count).map({ first.adding(days: $0).description }) else {
             throw ManagerTrainingError.invalidState
         }
+        let coaches = coachInputs(in: world, before: resultRevision - 1)
+        if training.coachEffectsAdoptedRevision == nil, !coaches.cards.isEmpty {
+            training.coachEffectsAdoptedRevision = resultRevision
+        }
         var players = world.players
         for date in dates {
             let aiVersion = training.clubAI.flatMap { resultRevision > $0.adoptedRevision ? 1 : nil }
-            let computed = try day(date: date, players: players, world: world, plan: training.plan, clubAIVersion: aiVersion)
+            let computed = try day(date: date, players: players, world: world, plan: training.plan,
+                                   clubAIVersion: aiVersion, coachCards: coaches.cards, coachLevels: coaches.levels)
             training.days.append(ManagerTrainingDay(date: date, resultRevision: resultRevision,
                 planCommandID: planReceipt.id, players: computed.results, clubAIVersion: aiVersion))
             players = computed.players
@@ -787,8 +846,20 @@ enum ManagerTrainingError: LocalizedError {
     static func preview(in world: ManagerWorld) throws -> [ManagerTrainingPlayerResult] {
         guard let training = world.training else { return [] }
         guard world.play?.activeMatch == nil else { throw ManagerTrainingError.activeMatch }
+        let coaches = coachInputs(in: world, before: world.revision)
         return try day(date: world.gameDate, players: world.players, world: world, plan: training.plan,
-                       clubAIVersion: training.clubAI == nil ? nil : 1).results
+                       clubAIVersion: training.clubAI == nil ? nil : 1,
+                       coachCards: coaches.cards, coachLevels: coaches.levels).results
+    }
+
+    static func coachCards(in world: ManagerWorld, before revision: Int) -> [ManagerCoachCard] {
+        world.coachStaff?.activeCards(before: revision) ?? []
+    }
+
+    fileprivate static func coachInputs(in world: ManagerWorld, before revision: Int) -> (cards: [ManagerCoachCard], levels: [String: Int]) {
+        guard let staff = world.coachStaff else { return ([], [:]) }
+        let state = staff.presetState(before: revision)
+        return (state.cards(for: state.activeIDs), state.upgrades.mapValues(\.level))
     }
 
     private struct Workload {
@@ -834,7 +905,8 @@ enum ManagerTrainingError: LocalizedError {
     }
 
     static func day(date: String, players: [ManagerWorldPlayer], world: ManagerWorld,
-                     plan: ManagerTrainingPlan, clubAIVersion: Int? = nil) throws -> (players: [ManagerWorldPlayer], results: [ManagerTrainingPlayerResult]) {
+                     plan: ManagerTrainingPlan, clubAIVersion: Int? = nil,
+                     coachCards: [ManagerCoachCard] = [], coachLevels: [String: Int] = [:]) throws -> (players: [ManagerWorldPlayer], results: [ManagerTrainingPlayerResult]) {
         _ = try GameDate(date)
         guard Set(players.map(\.id)).count == players.count else { throw ManagerTrainingError.invalidState }
         try plan.validate(roster: players.filter { $0.teamID == world.controlledClubID })
@@ -864,11 +936,14 @@ enum ManagerTrainingError: LocalizedError {
                 aiReason = reason
                 effectivePlan = ManagerTrainingPlan(focus: reason == .recovery ? .rest : .balanced)
             } else { effectivePlan = ManagerTrainingPlan(); aiReason = nil }
+            let boost: ManagerCoachEffect? = original.teamID == world.controlledClubID && !coachCards.isEmpty
+                ? ManagerCoachEffect.combined(coachCards, levels: coachLevels, for: original) : nil
             let targetAbilities = targets(for: original, plan: effectivePlan)
             let trainingCost = targetAbilities.isEmpty ? 0 : normalTrainingCost
             var player = original, changes: [ManagerTrainingAbilityChange] = []
             if !targetAbilities.isEmpty {
-                let share = dailyGrowth * fatigueFactor(Double(afterGame)) / Double(targetAbilities.count)
+                let baseShare = dailyGrowth * fatigueFactor(Double(afterGame)) / Double(targetAbilities.count)
+                let share = baseShare * (1 + Double(boost?.growthPercent ?? 0) / 100)
                 for ability in targetAbilities {
                     let before = ability.value(in: original.abilities), after = min(100, before + share)
                     ability.setting(after, in: &player.abilities)
@@ -876,12 +951,16 @@ enum ManagerTrainingError: LocalizedError {
                 }
             }
             let afterTraining = min(100, afterGame + trainingCost)
-            let recovery = min(afterTraining, sleepRecovery + (targetAbilities.isEmpty && !activity.participated ? restRecovery : 0))
+            let baseRecovery = min(afterTraining, sleepRecovery + (targetAbilities.isEmpty && !activity.participated ? restRecovery : 0))
+            let extraRecovery = min(afterTraining - baseRecovery, (boost?.conditionCare ?? 0) / 4)
+            let recovery = baseRecovery + extraRecovery
             player.fatigue = afterTraining - recovery
             updated.append(player)
             results.append(ManagerTrainingPlayerResult(playerID: original.id, beforeFatigue: original.fatigue,
                 gameCost: gameCost, trainingCost: trainingCost, recovery: recovery,
-                afterFatigue: player.fatigue, changes: changes, aiReason: aiReason))
+                afterFatigue: player.fatigue, changes: changes, aiReason: aiReason,
+                coachGrowthPercent: !changes.isEmpty && (boost?.growthPercent ?? 0) > 0 ? boost?.growthPercent : nil,
+                coachRecovery: extraRecovery > 0 ? extraRecovery : nil))
         }
         return (updated, results)
     }

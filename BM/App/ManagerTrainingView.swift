@@ -91,7 +91,7 @@ import CryptoKit
         .fullScreenCover(isPresented: $showingCoaches, onDismiss: { focused = "managerCoachOpen" }) {
             ManagerCoachManagementView(world: world, career: career, store: ManagerWorldStore(profileURL: profileURL, write: write),
                                        trainingDraftPending: dirty || intent != nil || saving,
-                                       onSave: { saved in world = saved; onChange(saved) })
+                                       onSave: { saved in world = saved; onChange(saved); refreshPreview() })
         }
         .managementAlert("저장하지 않은 계획을 닫을까요?", isPresented: $discarding, kind: .confirmation,
                          identifier: "managerTrainingDiscardDialog") {
@@ -107,20 +107,38 @@ import CryptoKit
 
     private var coachesLink: some View {
         let staff = world.coachStaff
-        let assigned = staff?.assignmentCount ?? 0
-        return Button { showingCoaches = true } label: {
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("코치 관리").managementFont(.label).foregroundStyle(ManagerInfoPalette.ink)
-                    Text("보유 \(staff?.presetState.available.count ?? 0)명 · 배치 \(assigned)명 · 공석 \(4 - assigned)칸")
-                        .managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
-                }.fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.right").foregroundStyle(ManagerInfoPalette.gold).accessibilityHidden(true)
-            }.padding(12).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .background(ManagerInfoPalette.panel).contentShape(Rectangle())
-        }.buttonStyle(.plain)
-            .accessibilityIdentifier("managerCoachOpen").accessibilityFocused($focused, equals: "managerCoachOpen")
+        let cards = staff?.activeCards(before: world.revision) ?? []
+        return VStack(alignment: .leading, spacing: 10) {
+            Text("우리 팀 코치 효과").managementFont(.sectionTitle).foregroundStyle(ManagerInfoPalette.gold)
+                .accessibilityAddTraits(.isHeader)
+            if cards.isEmpty {
+                Text("배치된 코치가 없습니다. 코치를 배치할 때까지 기존 훈련·회복을 사용합니다.")
+                    .managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
+            } else {
+                Text(staff?.presetState.active.map { "적용 중 · " + $0.label } ?? "적용 중 · 기존 배치")
+                    .managementFont(.label).foregroundStyle(ManagerInfoPalette.ink)
+                    .accessibilityIdentifier("managerTrainingActiveCoaches")
+                Text(world.training == nil ? "훈련 계획을 저장한 뒤부터 코치 효과가 정산됩니다."
+                     : "다음 날짜 정산부터 담당 선수의 성장과 회복을 지원합니다.")
+                    .managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
+                ForEach(cards) { card in
+                    HStack(alignment: .center, spacing: 10) {
+                        ManagerCoachPortrait(position: card.specialty, size: 42)
+                        VStack(alignment: .leading, spacing: 4) {
+                            let level = staff?.presetState.upgradeProgress(card.id).level ?? 1
+                            let effect = ManagerCoachUpgradeRules.effect(for: card, level: level)
+                            Text("\(card.specialty.coachName) · \(card.grade.rawValue) · Lv.\(level)").managementFont(.label)
+                            Text(card.specialty.target + " · 훈련 성장 +\(effect.growthPercent)%")
+                                .managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
+                        }.fixedSize(horizontal: false, vertical: true)
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            Button("코치 관리") { showingCoaches = true }
+                .buttonStyle(ManagementButtonStyle(variant: .secondary, compact: true))
+                .accessibilityIdentifier("managerCoachOpen").accessibilityFocused($focused, equals: "managerCoachOpen")
+        }.fixedSize(horizontal: false, vertical: true).padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading).background(ManagerInfoPalette.panel)
     }
 
     private func header(width: CGFloat) -> some View {
@@ -594,6 +612,14 @@ import CryptoKit
                 Text("\(result.beforeFatigue) → \(result.afterFatigue)").managementFont(.metric).monospacedDigit()
                     .foregroundStyle(ManagerInfoPalette.gold)
             }
+            if let growth = result.coachGrowthPercent {
+                Text("코치 성장 보정 +\(growth)%").managementFont(.helper).foregroundStyle(ManagerInfoPalette.gold)
+                    .accessibilityIdentifier("managerTrainingCoachGrowthResult")
+            }
+            if let recovery = result.coachRecovery {
+                Text("코치 지원 · 선수 추가 회복 \(recovery)점").managementFont(.helper).foregroundStyle(ManagerInfoPalette.gold)
+                    .accessibilityIdentifier("managerTrainingCoachRecoveryResult")
+            }
             if result.changes.isEmpty {
                 Text("능력 성장 없음").managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
             } else {
@@ -767,6 +793,8 @@ import CryptoKit
         }
         if let latest = world.training?.days.last?.players.first(where: { $0.playerID == player.id }) {
             values["lastBeforeFatigue"] = String(latest.beforeFatigue); values["lastAfterFatigue"] = String(latest.afterFatigue)
+            values["lastCoachGrowthPercent"] = latest.coachGrowthPercent.map(String.init)
+            values["lastCoachRecovery"] = latest.coachRecovery.map(String.init)
         }
         return values
     }
