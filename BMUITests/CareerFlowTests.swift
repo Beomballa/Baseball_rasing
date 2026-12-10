@@ -3150,6 +3150,73 @@ extension CareerFlowTests {
         return app
     }
 
+    @MainActor func testPlayerStadiumBoardExpandsOnLiveHomeRunAndClosesAfterTheLastTouch() throws {
+        continueAfterFailure = false
+        // The go-ahead fixture loads first and second. Its first home approach leaves time
+        // to observe the compact board before the runner rounds third.
+        let expectedRuns = 3
+        let app = try launchIsolatedCareerQA(pitcher: true, arguments: [
+            "-qa-v191-opponent-homer", "go-ahead", "-qa-inplay-scoreboard-timing",
+            "-bm-music-enabled", "NO", "-bm-sound-enabled", "NO",
+            "-bm-umpire-voice-enabled", "NO", "-bm-haptics-enabled", "NO"])
+        defer { app.terminate() }
+        let clock = app.descendants(matching: .any).matching(identifier: "playerInplayScoreboardClock").firstMatch
+        let stadium = app.descendants(matching: .any).matching(identifier: "playerInplayStadiumScoreboard").firstMatch
+        let field = app.descendants(matching: .any).matching(identifier: "homeRunCanvas").firstMatch
+        let pitch = app.buttons["gamePitch"]
+        waitForEnabled(pitch, timeout: 90)
+        pitch.tap()
+        Thread.sleep(forTimeInterval: 0.8)
+        app.buttons["gameRelease"].tap()
+        var snapshots: [[String]] = []
+        var compact: CGRect?, expanded: CGRect?
+        func capture(_ name: String) {
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = name; shot.lifetime = .keepAlways; add(shot)
+        }
+        let deadline = ProcessInfo.processInfo.systemUptime + 30
+        while ProcessInfo.processInfo.systemUptime < deadline {
+            if clock.exists, let raw = clock.value as? String {
+                let row = raw.components(separatedBy: "/")
+                if row.count == 9, row != snapshots.last {
+                    snapshots.append(row)
+                    if row[5] == "false", compact == nil {
+                        XCTAssertTrue(field.exists)
+                        compact = stadium.frame
+                        capture("player-inplay-scoreboard-compact")
+                    }
+                    if row[5] == "true", expanded == nil {
+                        expanded = stadium.frame
+                        capture("player-inplay-scoreboard-expanded")
+                    }
+                    if row[4] == "false", let time = Double(row[0]), let end = Double(row[3]), time >= end {
+                        capture("player-inplay-scoreboard-collapsed")
+                        break
+                    }
+                }
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.08))
+        }
+        let proof = XCTAttachment(string: snapshots.map { $0.joined(separator: "/") }.joined(separator: "\n"))
+        proof.name = "player-home-approach-touch-collapse"; proof.lifetime = .keepAlways; add(proof)
+        let early = try XCTUnwrap(snapshots.first { $0[4] == "false" && (Double($0[0]) ?? .infinity) < (Double($0[1]) ?? -1) })
+        let expandedSample = try XCTUnwrap(snapshots.first { $0[4] == "true" })
+        let collapsed = try XCTUnwrap(snapshots.first { $0[4] == "false" && (Double($0[0]) ?? -1) >= (Double($0[3]) ?? .infinity) })
+        let start = try XCTUnwrap(Double(expandedSample[1])), touch = try XCTUnwrap(Double(expandedSample[2]))
+        let end = try XCTUnwrap(Double(expandedSample[3]))
+        let base = try XCTUnwrap(Int(early[7]))
+        let inning = try XCTUnwrap(Int(early[8]))
+        XCTAssertEqual(end - touch, 1.5, accuracy: 0.000001)
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(Double(expandedSample[0])), start)
+        XCTAssertTrue(snapshots.contains { (Int($0[7]) ?? -1) > base && (Int($0[7]) ?? .max) < base + expectedRuns },
+                      "둘 이상의 주자가 있는 실제 홈런에서 홈인 사이에 점수가 순차 증가해야 합니다.")
+        XCTAssertEqual(collapsed[5], "false")
+        XCTAssertEqual(collapsed[7], String(base + expectedRuns))
+        XCTAssertEqual(collapsed[8], String(inning + expectedRuns))
+        XCTAssertEqual(collapsed[6], early[6])
+        XCTAssertGreaterThan(try XCTUnwrap(expanded).width, try XCTUnwrap(compact).width)
+    }
+
     @MainActor private func verifyOpponentHomeRun(_ scenario: String, title: String, runs: Int) throws {
         continueAfterFailure = false
         let app = try launchIsolatedCareerQA(pitcher: true, arguments: ["-qa-v191-opponent-homer", scenario])
@@ -4840,13 +4907,15 @@ extension CareerFlowTests {
 @MainActor extension CareerFlowTests {
     /// 일반 준비 화면의 전광판 값을 현재 HUD/저장 경계와 대조한다. VoiceOver는 켜지 않는다.
     func testStadiumBoardBothRolesTracksVisibleStateAndReopensWithoutChanges() throws {
-        guard ProcessInfo.processInfo.environment["BM_REOPEN_STEP01"] == "1" else {throw XCTSkip("전용 QA 자료")}
+        guard Bundle(for: CareerFlowTests.self).bundleIdentifier == "dev.bm.career.performanceqa.bmuitests" else {
+            throw XCTSkip("전용 QA 자료")
+        }
         continueAfterFailure=false;typealias S=V161CareerIntegrationScenario
         var rows:[[String:Any]]=[]
         for pitcher in [false,true] {
             let app=XCUIApplication(bundleIdentifier:S.bundleID)
-            let session=String(format:"B003B003-2026-4125-8000-%012d",pitcher ? 2:1)
-            app.launchArguments=S.gameArguments(session:session,pitcher:pitcher)+["-qa-full-career-root","-qa-reopen-audit"]
+            let session=UUID().uuidString
+            app.launchArguments=S.gameArguments(session:session,pitcher:pitcher)+["-qa-full-career-root","-qa-reopen-audit","-bm-music-enabled","NO","-bm-sound-enabled","NO","-bm-umpire-voice-enabled","NO","-bm-haptics-enabled","NO"]
             app.launch();S.waitHome(app);S.openGame(app)
             func observed(_ key:String) throws -> ([String:String],String) {
                 let raw=try XCTUnwrap(S.pausedReopenAudit(app)[key]);S.tap(app,"closeGameDetails")

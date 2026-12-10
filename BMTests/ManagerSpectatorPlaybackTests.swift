@@ -256,6 +256,53 @@ import XCTest
             out: outAt != nil, retiredAt: outAt)
     }
 
+    func testPlayerBoardUsesSavedHomeTouchesForBothInningAndTotalWithoutAnEarlyRun() throws {
+        let first = UUID(), second = UUID(), out = UUID()
+        let runners = [
+            homeRunner(first, start: 1, arrival: 4),
+            homeRunner(second, start: 2, arrival: 7),
+            homeRunner(out, start: 3, arrival: 9, outAt: 8)
+        ]
+        let timeline = InplayScoreboardTimeline(runners: runners, stopAt: 9.4, officialRuns: 2,
+                                               creditedIDs: Set([first.uuidString, second.uuidString]))
+        let window = try XCTUnwrap(timeline.window)
+        XCTAssertEqual(window.start, 1)
+        XCTAssertEqual(window.lastHomeAt, 8)
+        XCTAssertEqual(window.end, 9.5)
+        XCTAssertFalse(window.contains(elapsed: 0.999))
+        XCTAssertTrue(window.contains(elapsed: 1))
+        XCTAssertTrue(window.contains(elapsed: 9.499))
+        XCTAssertFalse(window.contains(elapsed: 9.5))
+        let before = InplayScoreboardDisplay(away: .init(id: "away", name: "원정", total: 3),
+            home: .init(id: "home", name: "홈", total: 4), half: 3, marks: ["3", "3", "0", "1", "—", "—"])
+        let board = PlayerInplayScoreboard(timeline: timeline, before: before, completedScore: (away: 3, home: 6))
+        for (time, runs) in [(0.0, 0), (3.999, 0), (4.0, 1), (6.999, 1), (7.0, 2), (8.0, 2), (9.5, 2)] {
+            let frame = board.projection(at: time, resolved: time >= 9.4)
+            XCTAssertEqual(frame.home.total, 4 + runs)
+            XCTAssertEqual(frame.away.total, 3)
+            XCTAssertEqual(frame.marks, ["3", "3", "0", String(1 + runs), "—", "—"])
+        }
+        XCTAssertEqual(board.before, before)
+    }
+
+    func testPlayerBoardLeavesUntimedRunsAndUncreditedCrossingsOutOfTheLiveScore() {
+        let runner = UUID()
+        let crossing = homeRunner(runner, start: 1, arrival: 3)
+        let void = InplayScoreboardTimeline(runners: [crossing], stopAt: 4, officialRuns: 0)
+        XCTAssertNotNil(void.window)
+        XCTAssertEqual(void.visibleRuns(at: 3.5), 0)
+        let walk = InplayScoreboardTimeline(runners: [], stopAt: 4, officialRuns: 1)
+        XCTAssertNil(walk.window)
+        XCTAssertEqual(walk.visibleRuns(at: 3.999), 0)
+        XCTAssertEqual(walk.visibleRuns(at: 4), 1)
+        let before = InplayScoreboardDisplay(away: .init(id: "away", name: "원정", total: 3),
+            home: .init(id: "home", name: "홈", total: 0), half: 2, marks: ["—", "—", "—", "—"])
+        let legacy = PlayerInplayScoreboard(timeline: nil, before: before, completedScore: (away: 4, home: 0))
+        XCTAssertEqual(legacy.projection(at: 3.9, resolved: false), before)
+        XCTAssertEqual(legacy.projection(at: 4, resolved: true).away.total, 4)
+        XCTAssertEqual(legacy.projection(at: 4, resolved: true).marks, before.marks)
+    }
+
     func testScoreboardWaitsForHomeApproachAndHoldsThroughTheLastOfSeveralTouches() throws {
         let game = try finishedGame(), original = game
         let ids = Array(game.away.lineup.battingOrder.prefix(2))

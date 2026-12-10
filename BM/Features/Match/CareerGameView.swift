@@ -1342,6 +1342,63 @@ struct CareerGameView: View {
             .accessibilityLabel("주자 \(details.occupancy) · 주자 정보 보기")
             .accessibilityIdentifier("openResolvedRunnerDetails")
     }
+    private func replayScoreboard(half: Int, before match: CareerMatch,
+                                  score: (away: Int, home: Int), after: (away: Int, home: Int)?,
+                                  timeline: InplayScoreboardTimeline?) -> PlayerInplayScoreboard? {
+        guard let record else { return nil }
+        let names = teamNames(match, record: record)
+        let own = presentationTeamID ?? player.schoolID
+        let awayID = match.playerRecords?.away.teamID ?? (match.isHome ? record.opponentID : own)
+        let homeID = match.playerRecords?.home.teamID ?? (match.isHome ? own : record.opponentID)
+        let marks = (0..<(max(match.displayedInnings, half / 2 + 1) * 2)).map { index -> String in
+            guard index <= half, let scores = match.inningScores else { return "—" }
+            let home = !index.isMultiple(of: 2), inning = index / 2
+            let values = home ? scores.home : scores.away
+            guard values.indices.contains(inning) else { return "—" }
+            if index < half { return values[inning].map(String.init) ?? "—" }
+            let prior = values.prefix(inning)
+            guard prior.allSatisfy({ $0 != nil }) else { return "—" }
+            let current = (home ? score.home : score.away) - prior.compactMap { $0 }.reduce(0, +)
+            return current >= 0 ? String(current) : "—"
+        }
+        return PlayerInplayScoreboard(timeline: timeline, before: .init(
+            away: .init(id: awayID, name: names.away, total: score.away),
+            home: .init(id: homeID, name: names.home, total: score.home),
+            half: half, marks: marks), completedScore: after, schools: schools)
+    }
+
+    private func scoreDisplay(for play: MatchDetailedPlay, match: CareerMatch) -> PlayerInplayScoreboard? {
+        let running = activeRunningEvent.flatMap { $0.id == play.eventID ? $0 : nil }
+        let pitch = activePitchEvent.flatMap { $0.id == play.eventID ? $0 : nil }
+        let before = play.review?.before ?? running?.before ?? pitch?.before
+        let after = play.review?.after ?? running?.after ?? pitch?.after
+        let score = (away: before?.away ?? match.awayScore, home: before?.home ?? match.homeScore)
+        let completed = after.map { (away: $0.away, home: $0.home) }
+            ?? (fieldHandoff != nil ? (play.half.isMultiple(of: 2)
+                ? (away: score.away + play.runs, home: score.home) : (away: score.away, home: score.home + play.runs)) : nil)
+        let home = !play.half.isMultiple(of: 2)
+        let runs = completed.map { home ? $0.home - score.home : $0.away - score.away }
+        let timeline = (before != nil || fieldHandoff != nil) && play.review?.ruling?.kind != .foul && play.appeal == nil
+            ? runs.map { InplayScoreboardTimeline(runners: play.runners, stopAt: play.duration,
+                                                 officialRuns: $0, homeOutAt: play.outAt) } : nil
+        return replayScoreboard(half: play.half, before: match, score: score, after: completed, timeline: timeline)
+    }
+
+    private func scoreDisplay(for event: MatchHomeRun, match: CareerMatch) -> PlayerInplayScoreboard? {
+        let before = event.review?.before
+        let recorded = event.scoreBefore
+        let score = (away: before?.away ?? recorded?.away ?? match.awayScore,
+                     home: before?.home ?? recorded?.home ?? match.homeScore)
+        let trustedScore = before != nil || recorded != nil || fieldHandoff != nil
+        let home = !event.half.isMultiple(of: 2)
+        let completed = event.review?.after.map { (away: $0.away, home: $0.home) }
+            ?? (trustedScore ? (away: score.away + (home ? 0 : event.runs),
+                                home: score.home + (home ? event.runs : 0)) : nil)
+        let timeline = completed.map { InplayScoreboardTimeline(runners: event.runners, stopAt: event.duration,
+                                    officialRuns: home ? $0.home - score.home : $0.away - score.away) }
+        return replayScoreboard(half: event.half, before: match, score: score, after: completed, timeline: timeline)
+    }
+
     private func inplayStage(_ play: MatchDetailedPlay, match: CareerMatch) -> some View {
         liveReplayStage(.field(play), match: match, identifier: "inplayFieldStage") { width in
             DetailedFieldReplayBoard(play: play, appearance: renderAppearance, jerseyNumber: player.jerseyNumber,
@@ -1349,7 +1406,8 @@ struct CareerGameView: View {
                 ownTeamFielding: (play.half % 2 == 0) == match.isHome, stadium: stadium,
                 scoreText: "H \((arrivedSnapshot ?? match).homeScore) : \((arrivedSnapshot ?? match).awayScore) A",
                 handoff: fieldHandoff, playbackMode: fieldPlaybackMode, preparesMotion: preparesFieldMotion,
-                preparation: fieldPreparation, canvasWidth: width, layout:commonFieldLayout, fillsAvailableHeight:!typeSize.isAccessibilitySize, showsHitReceipt: false, officialRecordLabel: displaySnapshot.match?.officialLabel(for:play), onProgress: { time in
+                preparation: fieldPreparation, canvasWidth: width, layout:commonFieldLayout, fillsAvailableHeight:!typeSize.isAccessibilitySize, showsHitReceipt: false, officialRecordLabel: displaySnapshot.match?.officialLabel(for:play),
+                replayScoreboard: scoreDisplay(for: play, match: match), onProgress: { time in
                     if let event = activeRunningEvent, event.id == play.eventID, let saved = displaySnapshot.match {
                         arrivedSnapshot = event.displayMatch(at: time, saved: saved)
                     } else if let saved = displaySnapshot.match,play.review != nil {
@@ -1381,7 +1439,8 @@ struct CareerGameView: View {
                 ownTeamFielding: (event.half % 2 == 0) == match.isHome, stadium: stadium,
                 scoreText: "H \((arrivedSnapshot ?? match).homeScore) : \((arrivedSnapshot ?? match).awayScore) A",
                 handoff: fieldHandoff, playbackMode: fieldPlaybackMode, preparesMotion: preparesFieldMotion,
-                preparation: fieldPreparation, playsSound: true, canvasWidth: width, layout:commonFieldLayout, fillsAvailableHeight:!typeSize.isAccessibilitySize, onProgress: {time in
+                preparation: fieldPreparation, playsSound: true, canvasWidth: width, layout:commonFieldLayout, fillsAvailableHeight:!typeSize.isAccessibilitySize,
+                replayScoreboard: scoreDisplay(for: event, match: match), onProgress: {time in
                     if let saved=displaySnapshot.match {arrivedSnapshot=event.reviewDisplayMatch(at:time,saved:saved)}
                 }, onResolved: {
                     #if DEBUG

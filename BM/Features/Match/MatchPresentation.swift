@@ -1604,12 +1604,13 @@ private struct InplayCanvasLayout:ViewModifier {
 /// 경기장과 같은 표시 영역을 판정 표식에도 적용한다.
 private struct InplayGraphicOverlay<Content:View>:View {
     let layout:InplayFieldLayout
+    var interactive = false
     @ViewBuilder let content:()->Content
     var body:some View {
         GeometryReader {geometry in
             let frame=layout.frame(in:geometry.size)
             content().frame(width:frame.width,height:frame.height).position(x:frame.midX,y:frame.midY)
-        }.allowsHitTesting(false)
+        }.allowsHitTesting(interactive)
     }
 }
 
@@ -2004,6 +2005,7 @@ struct DetailedFieldReplayBoard:View {
     var canvasIdentifier = "fieldReplayCanvas"
     var canvasOverlay: AnyView? = nil
     var officialRecordLabel: String? = nil
+    var replayScoreboard: PlayerInplayScoreboard? = nil
     /// A fixed saved frame needs only its actual actor poses. Moving previews keep the full timeline.
     var stillFrameTime: Double? = nil
     var onPreparationCompleted: @MainActor (FieldReplayPreparationReport) -> Void = { _ in }
@@ -2027,6 +2029,7 @@ struct DetailedFieldReplayBoard:View {
     @State private var preparationDelay=0.0
     @State private var start:Double?
     @State private var resolved=false
+    @State private var scoreboardOverride: Bool?
     private var sprites:FieldReplaySprites {FieldReplaySprites(appearance:appearance,jerseyNumber:jerseyNumber,ownPosition:ownPosition,throwingHand:throwingHand,ownTeamFielding:ownTeamFielding)}
     private var usesSpriteKit:Bool {
         #if DEBUG
@@ -2039,7 +2042,7 @@ struct DetailedFieldReplayBoard:View {
         guard let start else {return [.now]}
         let elapsed=playbackHandoff?.elapsed(at:start) ?? 0
         let origin=Date(timeIntervalSinceNow:start-ProcessInfo.processInfo.systemUptime)
-        return replay.phaseMoments.map {origin.addingTimeInterval(max(0,$0-elapsed)+0.001)}
+        return Set(replay.phaseMoments).sorted().map { origin.addingTimeInterval(max(0, $0 - elapsed) + 0.001) }
     }
     var body:some View {
         Group {
@@ -2126,7 +2129,9 @@ struct DetailedFieldReplayBoard:View {
             do {try await Task.sleep(for:.seconds(max(0,replay.playbackSeconds-elapsed)))} catch {return}
             guard !Task.isCancelled else {return}
             resolved=true;onResolved()
-            do {try await Task.sleep(for:.seconds(DeliveryPresentation.receipt(reduced:effectsReduced,match:true)))} catch {return}
+            let receipt = DeliveryPresentation.receipt(reduced: effectsReduced, match: true)
+            let hold = replayScoreboard?.timeline?.window.map { max(0, $0.end - replay.playbackSeconds + 0.35) } ?? 0
+            do {try await Task.sleep(for: .seconds(max(receipt, hold)))} catch {return}
             if !Task.isCancelled {complete()}
         }
     }
@@ -2166,6 +2171,18 @@ struct DetailedFieldReplayBoard:View {
                 .accessibilityValue(finished ? officialRecordLabel ?? FieldReplayPresentation.errorDetail(play,ownTeamFielding:ownTeamFielding ?? !play.ownBatter) ?? "플레이 완료":"진행 \(Int(min(1,time/max(0.001,play.duration))*100))%")
                 .accessibilityIdentifier(canvasIdentifier).id("fieldGraphic")
                 .overlay { canvasOverlay }
+                .overlay {
+                    if let replayScoreboard {
+                        InplayGraphicOverlay(layout: layout, interactive: true) {
+                            GeometryReader { field in
+                                PlayerInplayScoreboardOverlay(scoreboard: replayScoreboard, stadium: stadium, size: field.size,
+                                    origin: start.map { playbackHandoff?.startedAt ?? $0 },
+                                    fixedTime: previewTime ?? (animated ? nil : play.duration),
+                                    resolved: finished, homeRun: false, manual: $scoreboardOverride)
+                            }
+                        }
+                    }
+                }
             if showsPhase && play.review != nil {
                 Text(finished ? officialRecordLabel ?? play.summary:FieldReplayPresentation.phase(play,time:time,finished:false))
                     .font(.system(.subheadline,design:.monospaced,weight:.bold)).foregroundStyle(GameTheme.gold)
@@ -2514,6 +2531,7 @@ struct HomeRunReplayBoard:View {
     var canvasWidth: CGFloat? = nil
     var layout:InplayFieldLayout = .wide
     var fillsAvailableHeight=false
+    var replayScoreboard: PlayerInplayScoreboard? = nil
     var onProgress:@MainActor (Double) -> Void = { _ in }
     var onResolved:@MainActor () -> Void = {}
     var complete:@MainActor () -> Void = {}
@@ -2528,6 +2546,7 @@ struct HomeRunReplayBoard:View {
     @State private var preparationDelay=0.0
     @State private var start:Double?
     @State private var resolved=false
+    @State private var scoreboardOverride: Bool?
     private var sprites:FieldReplaySprites {FieldReplaySprites(appearance:appearance,jerseyNumber:jerseyNumber,ownPosition:ownPosition,throwingHand:throwingHand,ownTeamFielding:ownTeamFielding)}
     private var usesSpriteKit:Bool {
         #if DEBUG
@@ -2540,7 +2559,7 @@ struct HomeRunReplayBoard:View {
         guard let start else {return [.now]}
         let elapsed=playbackHandoff?.elapsed(at:start) ?? 0
         let origin=Date(timeIntervalSinceNow:start-ProcessInfo.processInfo.systemUptime)
-        return replay.phaseMoments.map {origin.addingTimeInterval(max(0,$0-elapsed)+0.001)}
+        return Set(replay.phaseMoments).sorted().map { origin.addingTimeInterval(max(0, $0 - elapsed) + 0.001) }
     }
     var body:some View {
         Group {
@@ -2610,7 +2629,9 @@ struct HomeRunReplayBoard:View {
             do {try await Task.sleep(for:.seconds(max(0,replay.playbackSeconds-elapsed)))} catch {return}
             guard !Task.isCancelled else {return}
             resolved=true;onResolved()
-            do {try await Task.sleep(for:.seconds(DeliveryPresentation.receipt(reduced:effectsReduced,match:true)))} catch {return}
+            let receipt = DeliveryPresentation.receipt(reduced: effectsReduced, match: true)
+            let hold = replayScoreboard?.timeline?.window.map { max(0, $0.end - replay.playbackSeconds + 0.35) } ?? 0
+            do {try await Task.sleep(for: .seconds(max(receipt, hold)))} catch {return}
             if !Task.isCancelled {complete()}
         }
         .onDisappear {if playsSound {GameSound.shared.stop()}}
@@ -2656,6 +2677,18 @@ struct HomeRunReplayBoard:View {
                 .accessibilityValue(finished ? "홈 도착 완료":"진행 \(Int(time/event.duration*100))%")
                 .overlay {if event.review != nil {InplayGraphicOverlay(layout:layout) {MatchHomeRunRulingOverlay(event:event,time:time)}}}
                 .accessibilityIdentifier("homeRunCanvas").id("fieldGraphic")
+                .overlay {
+                    if let replayScoreboard {
+                        InplayGraphicOverlay(layout: layout, interactive: true) {
+                            GeometryReader { field in
+                                PlayerInplayScoreboardOverlay(scoreboard: replayScoreboard, stadium: stadium, size: field.size,
+                                    origin: start.map { playbackHandoff?.startedAt ?? $0 },
+                                    fixedTime: previewTime ?? (animated ? nil : event.duration),
+                                    resolved: finished, homeRun: true, manual: $scoreboardOverride)
+                            }
+                        }
+                    }
+                }
             progress(for: stage)
         }.padding(4).background(GameTheme.board).overlay(Rectangle().strokeBorder(GameTheme.boardLine,lineWidth:2))
     }

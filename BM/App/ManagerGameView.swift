@@ -74,9 +74,6 @@ private enum ManagerFieldSubstitutionMode {
     #endif
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @ScaledMetric(relativeTo: .caption2) private var scoreCellWidth: CGFloat = 26
-    @ScaledMetric(relativeTo: .caption2) private var scoreRowHeight: CGFloat = 22
-    @ScaledMetric(relativeTo: .caption2) private var scoreNameWidth: CGFloat = 94
     @ScaledMetric(relativeTo: .caption2) private var countDotSize: CGFloat = 8
     @ScaledMetric(relativeTo: .body) private var informationInningWidth: CGFloat = 56
     @ScaledMetric(relativeTo: .body) private var recordRowHeight: CGFloat = 58
@@ -286,144 +283,17 @@ private enum ManagerFieldSubstitutionMode {
             .accessibilityValue(value.map(String.init) ?? "—").accessibilityIdentifier(id)
     }
 
-    private var stadiumRowHeight: CGFloat { min(scoreRowHeight, 36) }
-    private var stadiumCellWidth: CGFloat { min(scoreCellWidth, 36) }
-
-    /// Only the board overlay changes size; the stadium and saved player motion stay fixed.
     private func stadiumScoreboard(_ shown: ManagerMatchGame, fieldWidth: CGFloat) -> some View {
         let stadium = StadiumIdentity(homeTeamID: shown.home.teamID)
         let layout = InplayStadiumArt.layout(for: stadium, requested: .portrait)
-        let size = CGSize(width: fieldWidth, height: fieldWidth / layout.aspectRatio)
-        let original = InplayStadiumArt.scoreboard(stadium, in: size)?.frame
-            ?? CGRect(x: fieldWidth * 0.3, y: 12, width: fieldWidth * 0.4, height: 40)
-        let width = min(320, max(1, fieldWidth - 16) * (typeSize.isAccessibilitySize ? 1 : 0.82))
-        let nameWidth = min(110, min(scoreNameWidth, width * 0.38))
-        let height = stadiumRowHeight * 3 + 8
-        let centerX = min(fieldWidth - width / 2 - 4, max(width / 2 + 4, original.midX))
-        let centerY = max(height / 2 + 6, original.midY)
-        return ZStack(alignment: .topLeading) {
-            // Keep the stadium artwork's sample text covered throughout the board transition.
-            Rectangle().fill(ManagerInfoPalette.canvas)
-                .frame(width: original.width, height: original.height)
-                .position(x: original.midX, y: original.midY)
-            if scoreboardExpanded {
-                expandedScoreboard(shown, width: width, nameWidth: nameWidth, height: height)
-                    .position(x: centerX, y: centerY)
-                scoreboardToggle(expanded: true)
-                    .position(x: min(fieldWidth - 22, centerX + width / 2 - 22),
-                              y: max(22, centerY - height / 2 - 22))
-            } else {
-                compactScoreboard(shown, size: original.size)
-                    .position(x: original.midX, y: original.midY)
-                Button { scoreboardOverride = true } label: {
-                    Color.clear.frame(width: max(44, original.width), height: max(44, original.height))
-                        .contentShape(Rectangle())
-                }.buttonStyle(.plain)
-                    .accessibilityLabel("전광판 확대")
-                    .accessibilityValue("원정 " + clubName(shown.away.teamID) + " \(shown.awayScore), 홈 " + clubName(shown.home.teamID) + " \(shown.homeScore)")
-                    .accessibilityIdentifier("managerSpectatorScoreboardToggle")
-                    .position(x: original.midX, y: original.midY)
-            }
-        }.frame(width: size.width, height: size.height)
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: scoreboardExpanded)
-    }
-
-    private func scoreboardToggle(expanded: Bool) -> some View {
-        Button { scoreboardOverride = !scoreboardExpanded } label: {
-            Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                .font(.system(size: 12, weight: .bold)).foregroundStyle(gold)
-                .frame(width: 44, height: 44).background(ManagerInfoPalette.canvas)
-                .overlay(Rectangle().strokeBorder(ManagerInfoPalette.rule, lineWidth: 1))
-                .contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityLabel(expanded ? "전광판 축소" : "전광판 확대")
-            .accessibilityIdentifier("managerSpectatorScoreboardToggle")
-    }
-
-    private func compactScoreboard(_ shown: ManagerMatchGame, size: CGSize) -> some View {
-        VStack(spacing: 0) {
-            compactScoreRow(teamID: shown.away.teamID, score: shown.awayScore, rowHeight: max(1, (size.height - 4) / 2))
-            compactScoreRow(teamID: shown.home.teamID, score: shown.homeScore, rowHeight: max(1, (size.height - 4) / 2))
-        }.font(.system(size: 10, weight: .semibold, design: .monospaced)).monospacedDigit()
-            .padding(.horizontal, 4).padding(.vertical, 2)
-            .frame(width: size.width, height: size.height)
-            .foregroundStyle(ink).background(ManagerInfoPalette.canvas)
-            .overlay(Rectangle().strokeBorder(gold, lineWidth: 1))
-            .accessibilityElement(children: .ignore)
-            .accessibilityIdentifier("managerSpectatorStadiumScoreboard")
-    }
-
-    private func compactScoreRow(teamID: String, score: Int, rowHeight: CGFloat) -> some View {
-        HStack(spacing: 3) {
-            if let club = ClubIdentity.resolve(teamID: teamID) {
-                Image(club.asset).resizable().interpolation(.none).scaledToFit()
-                    .frame(width: min(12, rowHeight), height: min(12, rowHeight)).accessibilityHidden(true)
-            }
-            Text(clubName(teamID)).lineLimit(1).minimumScaleFactor(0.85)
-            Spacer(minLength: 1)
-            Text(String(score)).contentTransition(.numericText()).foregroundStyle(gold)
-        }.font(.system(size: min(10, rowHeight * 0.8), weight: .semibold, design: .monospaced))
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    /// All three rows share one horizontal scroll; club identities and R never move.
-    private func expandedScoreboard(_ shown: ManagerMatchGame, width: CGFloat, nameWidth: CGFloat, height: CGFloat) -> some View {
-        HStack(spacing: 0) {
-            VStack(spacing: 0) {
-                Text("구단 ↔").foregroundStyle(ManagerInfoPalette.muted).frame(height: stadiumRowHeight)
-                scoreboardClub(shown.away.teamID, role: "원정", id: "away")
-                scoreboardClub(shown.home.teamID, role: "홈", id: "home")
-            }.frame(width: nameWidth, alignment: .leading)
-            ScrollViewReader { reader in
-                ScrollView(.horizontal) {
-                    HStack(spacing: 0) {
-                        ForEach(0..<shown.rules.maximumInnings, id: \.self) { inning in
-                            VStack(spacing: 0) {
-                                Text(String(inning + 1)).foregroundStyle(gold).frame(height: stadiumRowHeight)
-                                Text(run(shown, half: inning * 2)).frame(height: stadiumRowHeight)
-                                Text(run(shown, half: inning * 2 + 1)).frame(height: stadiumRowHeight)
-                            }.frame(width: stadiumCellWidth).id(inning)
-                                .background(inning == min(shown.rules.maximumInnings - 1, shown.half / 2)
-                                            ? ManagerInfoPalette.rule.opacity(0.35) : .clear)
-                                .accessibilityElement(children: .ignore)
-                                .accessibilityLabel("\(inning + 1)회, 원정 \(run(shown, half: inning * 2)), 홈 \(run(shown, half: inning * 2 + 1))")
-                                .accessibilityIdentifier("managerGameInning-\(inning + 1)")
-                        }
-                    }
-                }.scrollIndicators(.visible).clipped().accessibilityIdentifier("managerGameInningsScroll")
-                    .onAppear { reader.scrollTo(min(shown.rules.maximumInnings - 1, shown.half / 2), anchor: .center) }
-                    .onChange(of: shown.half) { _, half in
-                        reader.scrollTo(min(shown.rules.maximumInnings - 1, half / 2), anchor: .center)
-                    }
-            }
-            VStack(spacing: 0) {
-                Text("R").frame(height: stadiumRowHeight)
-                Text(String(shown.awayScore)).contentTransition(.numericText()).fontWeight(.bold).frame(height: stadiumRowHeight)
-                Text(String(shown.homeScore)).contentTransition(.numericText()).fontWeight(.bold).frame(height: stadiumRowHeight)
-            }.foregroundStyle(gold).frame(width: stadiumCellWidth)
-                .background(ManagerInfoPalette.canvas)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("원정 \(shown.awayScore), 홈 \(shown.homeScore)")
-                .accessibilityIdentifier("managerGameScore")
-        }.font(.system(.caption2, design: .monospaced)).monospacedDigit()
-            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-            .padding(4).frame(width: width, height: height)
-            .background(ManagerInfoPalette.canvas)
-            .overlay(Rectangle().strokeBorder(gold, lineWidth: 1))
-            .accessibilityElement(children: .contain).accessibilityIdentifier("managerSpectatorStadiumScoreboard")
-
-    }
-
-
-    private func scoreboardClub(_ id: String, role: String, id suffix: String) -> some View {
-        HStack(spacing: 3) {
-            if let club = ClubIdentity.resolve(teamID: id) {
-                Image(club.asset).resizable().interpolation(.none).scaledToFit()
-                    .frame(width: min(20, stadiumRowHeight - 2), height: min(20, stadiumRowHeight - 2)).accessibilityHidden(true)
-            }
-            Text(clubName(id)).fixedSize(horizontal: false, vertical: true)
-        }.frame(height: stadiumRowHeight).frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityElement(children: .ignore).accessibilityLabel(role + " " + clubName(id))
-            .accessibilityIdentifier("managerStadiumClub-" + suffix)
+        let counts = (0..<shown.rules.maximumInnings * 2).map { run(shown, half: $0) }
+        return InplayStadiumScoreboard(
+            stadium: stadium, size: CGSize(width: fieldWidth, height: fieldWidth / layout.aspectRatio),
+            display: .init(
+                away: .init(id: shown.away.teamID, name: clubName(shown.away.teamID), total: shown.awayScore),
+                home: .init(id: shown.home.teamID, name: clubName(shown.home.teamID), total: shown.homeScore),
+                half: shown.half, marks: counts),
+            automatic: scoreboardAutomatic, manual: $scoreboardOverride, identifiers: .manager)
     }
 
     private func spectatorScene(_ official: ManagerMatchGame, shown: ManagerMatchGame, width: CGFloat) -> some View {

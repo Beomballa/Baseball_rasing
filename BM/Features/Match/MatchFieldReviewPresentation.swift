@@ -188,3 +188,309 @@ struct MatchHomeRunRulingOverlay:View {
         }
     }
 }
+
+// Shared display timing. The callers supply the official run count/IDs and the already saved motion.
+struct InplayScoreboardTimeline: Equatable {
+    struct Window: Equatable {
+        let start: Double
+        let lastHomeAt: Double
+        var end: Double { lastHomeAt + 1.5 }
+        func contains(elapsed: Double) -> Bool { elapsed.isFinite && elapsed >= start && elapsed < end }
+    }
+
+    let stopAt: Double
+    let officialRuns: Int
+    let window: Window?
+    let scoringTimes: [Double]
+
+    init(runners: [DetailedRunner], stopAt: Double, scale: Double = 1, officialRuns: Int,
+         creditedIDs: Set<String>? = nil, homeOutAt: Double? = nil) {
+        self.stopAt = stopAt
+        self.officialRuns = max(0, officialRuns)
+        guard stopAt.isFinite, stopAt > 0, scale.isFinite, scale > 0 else {
+            window = nil; scoringTimes = []; return
+        }
+        let approaches = runners.compactMap { runner -> (start: Double, arrival: Double)? in
+            guard runner.destination == 4,
+                  let leg = Array(zip(runner.nodes, runner.nodes.dropFirst())).last(where: {
+                      $0.0.point == DetailedFieldRules.bases[3] && $0.1.point != $0.0.point
+                  }) else { return nil }
+            let start = leg.0.at * scale
+            let arrival = (runner.out ? (runner.retiredAt ?? homeOutAt ?? runner.arrival) : runner.arrival) * scale
+            guard start.isFinite, arrival.isFinite, start >= 0, arrival > start, arrival <= stopAt + 0.000001 else { return nil }
+            return (start, min(stopAt, arrival))
+        }
+        if let start = approaches.map(\.start).min(), let finish = approaches.map(\.arrival).max() {
+            window = Window(start: start, lastHomeAt: finish)
+        } else {
+            window = nil
+        }
+        scoringTimes = Array(runners.filter { runner in
+            runner.destination == 4 && !runner.out && (creditedIDs.map { $0.contains(runner.profile.id ?? "") } ?? true)
+        }.map { $0.arrival * scale }.filter { $0.isFinite && $0 > 0 && $0 <= stopAt }.sorted().prefix(max(0, officialRuns)))
+    }
+
+    func visibleRuns(at elapsed: Double) -> Int {
+        guard elapsed.isFinite, elapsed >= 0, stopAt.isFinite, stopAt > 0 else { return 0 }
+        if elapsed >= stopAt { return officialRuns }
+        return scoringTimes.prefix { $0 <= elapsed }.count
+    }
+
+    var moments: [Double] {
+        scoringTimes + [stopAt] + (window.map { [$0.start, $0.lastHomeAt, $0.end] } ?? [])
+    }
+}
+
+struct InplayScoreboardDisplay: Equatable {
+    struct Team: Equatable {
+        let id: String
+        let name: String
+        let total: Int
+    }
+    let away: Team
+    let home: Team
+    let half: Int
+    /// Alternating away/home marks. Missing historical detail is represented by the caller, never inferred as zero.
+    let marks: [String]
+    var innings: Int { marks.count / 2 }
+}
+
+struct InplayStadiumScoreboard: View {
+    enum Identifiers {
+        case manager, player
+        var board: String { self == .manager ? "managerSpectatorStadiumScoreboard" : "playerInplayStadiumScoreboard" }
+        var toggle: String { self == .manager ? "managerSpectatorScoreboardToggle" : "playerInplayScoreboardToggle" }
+        var scroll: String { self == .manager ? "managerGameInningsScroll" : "playerInplayInningsScroll" }
+        var totals: String { self == .manager ? "managerGameScore" : "playerInplayScoreboardTotals" }
+        var inning: String { self == .manager ? "managerGameInning-" : "playerInplayBoardInning-" }
+        var club: String { self == .manager ? "managerStadiumClub-" : "playerInplayStadiumClub-" }
+    }
+    let stadium: StadiumIdentity
+    let size: CGSize
+    let display: InplayScoreboardDisplay
+    let automatic: Bool
+    @Binding var manual: Bool?
+    let identifiers: Identifiers
+    var fallbackFrame: CGRect? = nil
+    var schools: [School] = []
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ScaledMetric(relativeTo: .caption2) private var rowHeight: CGFloat = 22
+    @ScaledMetric(relativeTo: .caption2) private var cellWidth: CGFloat = 26
+    @ScaledMetric(relativeTo: .caption2) private var teamWidth: CGFloat = 94
+
+    private var expanded: Bool { manual ?? automatic }
+    private var row: CGFloat { min(rowHeight, 36) }
+    private var cell: CGFloat { min(cellWidth, 36) }
+    private var totalLabel: String { "원정 \(display.away.total), 홈 \(display.home.total)" }
+    private var current: Int { max(0, min(display.innings - 1, display.half / 2)) }
+
+    var body: some View {
+        let original = InplayStadiumArt.scoreboard(stadium, in: size)?.frame
+            ?? fallbackFrame ?? CGRect(x: size.width * 0.3, y: 12, width: size.width * 0.4, height: 40)
+        let width = min(320, max(1, size.width - 16) * (typeSize.isAccessibilitySize ? 1 : 0.82))
+        let height = row * 3 + 8
+        let x = min(size.width - width / 2 - 4, max(width / 2 + 4, original.midX))
+        let y = max(height / 2 + 6, original.midY)
+        ZStack(alignment: .topLeading) {
+            Rectangle().fill(ManagerInfoPalette.canvas).frame(width: original.width, height: original.height)
+                .position(x: original.midX, y: original.midY).allowsHitTesting(false).accessibilityHidden(true)
+            if expanded {
+                inningBoard(width: width, height: height)
+                    .position(x: x, y: y)
+                Button { manual = false } label: {
+                    Image(systemName: "chevron.up").font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(ManagerInfoPalette.gold)
+                        .frame(width: 44, height: 44).background(ManagerInfoPalette.canvas)
+                        .overlay(Rectangle().strokeBorder(ManagerInfoPalette.rule, lineWidth: 1))
+                        .contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                    .accessibilityLabel("전광판 축소").accessibilityIdentifier(identifiers.toggle)
+                    .position(x: min(size.width - 22, x + width / 2 - 22), y: max(22, y - height / 2 - 22))
+            } else {
+                VStack(spacing: 0) {
+                    compactRow(display.away, height: max(1, (original.height - 4) / 2))
+                    compactRow(display.home, height: max(1, (original.height - 4) / 2))
+                }.padding(.horizontal, 4).padding(.vertical, 2)
+                    .frame(width: original.width, height: original.height)
+                    .foregroundStyle(ManagerInfoPalette.ink).background(ManagerInfoPalette.canvas)
+                    .overlay(Rectangle().strokeBorder(ManagerInfoPalette.gold, lineWidth: 1))
+                    .accessibilityElement(children: .ignore).accessibilityLabel(totalLabel)
+                    .accessibilityIdentifier(identifiers.board)
+                    .allowsHitTesting(false)
+                    .position(x: original.midX, y: original.midY)
+                Button { manual = true } label: {
+                    Color.clear.frame(width: max(44, original.width), height: max(44, original.height))
+                        .contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityLabel("전광판 확대")
+                    .accessibilityValue("원정 \(display.away.name) \(display.away.total), 홈 \(display.home.name) \(display.home.total)")
+                    .accessibilityIdentifier(identifiers.toggle)
+                    .position(x: original.midX, y: original.midY)
+            }
+        }.frame(width: size.width, height: size.height)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: expanded)
+    }
+
+    private func compactRow(_ team: InplayScoreboardDisplay.Team, height: CGFloat) -> some View {
+        HStack(spacing: 3) {
+            crest(team, size: min(12, height))
+            Text(team.name).lineLimit(1).minimumScaleFactor(0.85)
+            Spacer(minLength: 1)
+            Text(team.total.formatted()).contentTransition(.numericText()).foregroundStyle(ManagerInfoPalette.gold)
+        }.font(.system(size: min(10, height * 0.8), weight: .semibold, design: .monospaced)).monospacedDigit()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func inningBoard(width: CGFloat, height: CGFloat) -> some View {
+        HStack(spacing: 0) {
+            VStack(spacing: 0) {
+                Text("구단 ↔").foregroundStyle(ManagerInfoPalette.muted).frame(height: row)
+                clubRow(display.away, home: false)
+                clubRow(display.home, home: true)
+            }.frame(width: min(110, min(teamWidth, width * 0.38)), alignment: .leading)
+            ScrollViewReader { reader in
+                ScrollView(.horizontal) {
+                    HStack(spacing: 0) {
+                        ForEach(0..<display.innings, id: \.self) { inning in
+                            VStack(spacing: 0) {
+                                Text(String(inning + 1)).foregroundStyle(ManagerInfoPalette.gold).frame(height: row)
+                                Text(display.marks[inning * 2]).frame(height: row)
+                                Text(display.marks[inning * 2 + 1]).frame(height: row)
+                            }.frame(width: cell).id(inning)
+                                .background(inning == current ? ManagerInfoPalette.rule.opacity(0.35) : .clear)
+                                .accessibilityElement(children: .ignore)
+                                .accessibilityLabel("\(inning + 1)회, 원정 \(display.marks[inning * 2]), 홈 \(display.marks[inning * 2 + 1])")
+                                .accessibilityIdentifier(identifiers.inning + String(inning + 1))
+                        }
+                    }
+                }.scrollIndicators(.visible).clipped().accessibilityIdentifier(identifiers.scroll)
+                    .onAppear { reader.scrollTo(current, anchor: .center) }
+                    .onChange(of: current) { _, value in reader.scrollTo(value, anchor: .center) }
+            }
+            VStack(spacing: 0) {
+                Text("R").frame(height: row)
+                Text(display.away.total.formatted()).contentTransition(.numericText()).fontWeight(.bold).frame(height: row)
+                Text(display.home.total.formatted()).contentTransition(.numericText()).fontWeight(.bold).frame(height: row)
+            }.foregroundStyle(ManagerInfoPalette.gold).frame(width: cell)
+                .background(ManagerInfoPalette.canvas).accessibilityElement(children: .ignore)
+                .accessibilityLabel(totalLabel).accessibilityIdentifier(identifiers.totals)
+        }.font(.system(.caption2, design: .monospaced)).monospacedDigit().foregroundStyle(ManagerInfoPalette.ink)
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+            .padding(4).frame(width: width, height: height).background(ManagerInfoPalette.canvas)
+            .overlay(Rectangle().strokeBorder(ManagerInfoPalette.gold, lineWidth: 1))
+            .accessibilityElement(children: .contain).accessibilityIdentifier(identifiers.board)
+    }
+
+    private func clubRow(_ team: InplayScoreboardDisplay.Team, home: Bool) -> some View {
+        HStack(spacing: 3) {
+            crest(team, size: min(20, row - 2))
+            Text(team.name).fixedSize(horizontal: false, vertical: true)
+        }.frame(height: row).frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel((home ? "홈 " : "원정 ") + team.name)
+            .accessibilityIdentifier(identifiers.club + (home ? "home" : "away"))
+    }
+
+    @ViewBuilder private func crest(_ team: InplayScoreboardDisplay.Team, size: CGFloat) -> some View {
+        if identifiers == .player {
+            MatchTeamCrest(teamID: team.id, name: team.name, schools: schools)
+                .frame(width: size, height: size).accessibilityHidden(true)
+        } else if let club = ClubIdentity.resolve(teamID: team.id) {
+            Image(club.asset).resizable().interpolation(.none).scaledToFit()
+                .frame(width: size, height: size).accessibilityHidden(true)
+        }
+    }
+}
+
+/// Scoreboard projection for an individual career play, separate from the pitch HUD and persisted innings.
+struct PlayerInplayScoreboard {
+    let timeline: InplayScoreboardTimeline?
+    let before: InplayScoreboardDisplay
+    let completedScore: (away: Int, home: Int)?
+    var schools: [School] = []
+
+    func projection(at elapsed: Double, resolved: Bool) -> InplayScoreboardDisplay {
+        let runs: Int
+        if let timeline {
+            runs = timeline.visibleRuns(at: elapsed)
+        } else if resolved, let completedScore {
+            runs = max(0, before.half.isMultiple(of: 2) ? completedScore.away - before.away.total : completedScore.home - before.home.total)
+        } else {
+            runs = 0
+        }
+        var marks = before.marks
+        let home = !before.half.isMultiple(of: 2)
+        if marks.indices.contains(before.half), let start = Int(marks[before.half]) {
+            marks[before.half] = String(start + runs)
+        }
+        return InplayScoreboardDisplay(
+            away: .init(id: before.away.id, name: before.away.name, total: before.away.total + (home ? 0 : runs)),
+            home: .init(id: before.home.id, name: before.home.name, total: before.home.total + (home ? runs : 0)),
+            half: before.half, marks: marks)
+    }
+
+    @MainActor func board(stadium: StadiumIdentity, size: CGSize, elapsed: Double, resolved: Bool, homeRun: Bool, manual: Binding<Bool?>) -> some View {
+        let automatic = timeline?.window?.contains(elapsed: elapsed) ?? false
+        let shown = projection(at: elapsed, resolved: resolved)
+        return InplayStadiumScoreboard(stadium: stadium, size: size, display: shown,
+                                     automatic: automatic, manual: manual, identifiers: .player,
+                                     fallbackFrame: InplayStadiumArt.legacyScoreFrame(in: size, homeRun: homeRun),
+                                     schools: schools)
+            .overlay(alignment: .topLeading) {
+                #if DEBUG
+                if Bundle.main.bundleIdentifier == "dev.bm.career.performanceqa",
+                   ProcessInfo.processInfo.arguments.contains("-qa-inplay-scoreboard-timing") {
+                    Color.clear.frame(width: 1, height: 1)
+                        .accessibilityElement(children: .ignore).accessibilityIdentifier("playerInplayScoreboardClock")
+                        .accessibilityValue([
+                            String(elapsed), timeline?.window.map { String($0.start) } ?? "",
+                            timeline?.window.map { String($0.lastHomeAt) } ?? "",
+                            timeline?.window.map { String($0.end) } ?? "",
+                            String(automatic), String(manual.wrappedValue ?? automatic),
+                            String(shown.away.total), String(shown.home.total),
+                            shown.marks.indices.contains(shown.half) ? shown.marks[shown.half] : "—"
+                        ].joined(separator: "/")).allowsHitTesting(false)
+                }
+                #endif
+            }
+    }
+}
+
+/// Refresh only the stadium overlay at recorded transitions, including the collapse after
+/// SpriteKit has finished its last frame. The clock is the same monotonic time as the scene.
+struct PlayerInplayScoreboardOverlay: View {
+    let scoreboard: PlayerInplayScoreboard
+    let stadium: StadiumIdentity
+    let size: CGSize
+    let origin: Double?
+    let fixedTime: Double?
+    let resolved: Bool
+    let homeRun: Bool
+    @Binding var manual: Bool?
+    @State private var elapsed: Double = 0
+
+    private struct Clock: Equatable {
+        let origin: Double?
+        let moments: [Double]
+    }
+
+    var body: some View {
+        let clock = Clock(origin: fixedTime == nil ? origin : nil,
+                          moments: Array(Set(scoreboard.timeline?.moments ?? [])).sorted())
+        scoreboard.board(stadium: stadium, size: size, elapsed: fixedTime ?? elapsed,
+                         resolved: resolved, homeRun: homeRun, manual: $manual)
+            .task(id: clock) {
+                guard let origin = clock.origin else {
+                    elapsed = 0
+                    return
+                }
+                elapsed = max(0, ProcessInfo.processInfo.systemUptime - origin)
+                for moment in clock.moments where moment > elapsed {
+                    let delay = max(0, origin + moment - ProcessInfo.processInfo.systemUptime)
+                    do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+                    guard !Task.isCancelled else { return }
+                    elapsed = max(moment, ProcessInfo.processInfo.systemUptime - origin)
+                }
+            }
+    }
+}

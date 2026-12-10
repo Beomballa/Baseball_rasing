@@ -171,43 +171,18 @@ enum ManagerSpectatorPlayback {
         return HomeRunPresentation.stage(visual, time: time, finished: elapsed >= scene.stopAt)
     }
 
-    struct ScoreboardAlertWindow: Equatable {
-        let start: Double
-        let lastHomeAt: Double
-        var end: Double { lastHomeAt + 1.5 }
+    typealias ScoreboardAlertWindow = InplayScoreboardTimeline.Window
 
-        func contains(elapsed: Double) -> Bool {
-            elapsed.isFinite && elapsed >= start && elapsed < end
-        }
-    }
-
-    /// Follow the visible final leg, including a home-plate out, without announcing
-    /// the saved result before it is shown. A walk has no timed runner path to project.
+    /// The manager supplies its recorded display clock, not a new simulation.
     static func scoreboardAlert(in game: ManagerMatchGame, event: ManagerMatchEvent) -> ScoreboardAlertWindow? {
         guard let scene = event.presentation else { return nil }
-        let runners: [DetailedRunner]
-        let scale: Double
         if let play = scene.play {
-            runners = play.runners; scale = 1
-        } else if event.outcome == .homeRun {
-            let visual = homeRunVisual(in: game, event: event)
-            runners = visual.runners; scale = scene.stopAt / visual.duration
-        } else { return nil }
-        var approaches: [(start: Double, homeAt: Double)] = []
-        for runner in runners where runner.destination == 4 {
-            let legs = Array(zip(runner.nodes, runner.nodes.dropFirst()))
-            guard let finalLeg = legs.last(where: {
-                $0.0.point == DetailedFieldRules.bases[3] && $0.1.point != $0.0.point
-            }) else { continue }
-            let start = finalLeg.0.at * scale
-            let homeAt = (runner.out ? (runner.retiredAt ?? runner.arrival) : runner.arrival) * scale
-            // Walk-off scenes end at the winning touch; later runners never reach home on screen.
-            guard start.isFinite, homeAt.isFinite, start >= 0, homeAt > start,
-                  homeAt <= scene.stopAt + 0.000001 else { continue }
-            approaches.append((start, min(scene.stopAt, homeAt)))
+            return InplayScoreboardTimeline(runners: play.runners, stopAt: scene.stopAt, officialRuns: event.scored.count).window
         }
-        guard let start = approaches.map(\.start).min(), let lastHomeAt = approaches.map(\.homeAt).max() else { return nil }
-        return ScoreboardAlertWindow(start: start, lastHomeAt: lastHomeAt)
+        guard event.outcome == .homeRun else { return nil }
+        let visual = homeRunVisual(in: game, event: event)
+        return InplayScoreboardTimeline(runners: visual.runners, stopAt: scene.stopAt,
+                                        scale: scene.stopAt / visual.duration, officialRuns: event.scored.count).window
     }
 
     /// Only officially credited scorers can update the displayed score at a home touch.
