@@ -4,6 +4,7 @@ import SwiftUI
     let world: ManagerWorld
     let perform: (ManagerTransferCommand) throws -> Void
     @State private var page = "선수 탐색"
+    @State private var league = "domestic-first"
     @State private var team = ""
     @State private var position = "전체"
     @State private var editor: Editor?
@@ -23,6 +24,7 @@ import SwiftUI
     private let gold = ManagerInfoPalette.gold
     private var own: String { world.controlledClubID }
     private var open: Bool { ManagerTransferRules.isOpen(world) && world.play?.activeMatch == nil && world.finances != nil }
+    private var japanSelected: Bool { league == ManagerJapanMarket.leagueID }
     private var balance: ManagerTransferBalance? { try? ManagerTransferRules.balance(in: world, team: own) }
     private func name(_ team: String) -> String { ClubIdentity.resolve(teamID: team)?.name ?? team }
     private func won(_ amount: Int) -> String { amount.formatted(.number.locale(Locale(identifier: "ko_KR"))) + "원" }
@@ -63,15 +65,25 @@ import SwiftUI
 
     private var scouting: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("국내 1군 · 상대 구단").managementFont(.sectionTitle).foregroundStyle(gold)
+            Text("리그 · 상대 구단").managementFont(.sectionTitle).foregroundStyle(gold)
+            Picker("리그", selection: Binding(get: { league }, set: { value in
+                league = value; team = ""
+            })) {
+                Text("국내 1군").tag("domestic-first")
+                Text("일본 1군").tag(ManagerJapanMarket.leagueID)
+            }.pickerStyle(.menu).accessibilityIdentifier("managerTransferLeague")
+            let teams = japanSelected ? ManagerJapanMarket.teamIDs : world.rules.teamIDs.filter { $0 != own }
             Picker("구단", selection: $team) {
                 Text("모든 타 구단").tag("")
-                ForEach(world.rules.teamIDs.filter { $0 != own }, id: \.self) { Text(name($0)).tag($0) }
+                ForEach(teams, id: \.self) { Text(name($0)).tag($0) }
             }.pickerStyle(.menu).accessibilityIdentifier("managerTransferTeam")
             Picker("포지션", selection: $position) {
                 ForEach(["전체","투수","야수"], id: \.self) { Text($0).tag($0) }
             }.pickerStyle(.menu).accessibilityIdentifier("managerTransferPosition")
-            let players = world.marketPlayers(world.players).filter {
+            let source = japanSelected ? teams.filter { team.isEmpty || $0 == team }.flatMap {
+                ManagerJapanMarket.roster($0, in: world)
+            } : world.marketPlayers(world.players)
+            let players = source.filter {
                 $0.teamID != own && (team.isEmpty || $0.teamID == team) &&
                     (position == "전체" || (position == "투수" ? $0.role == .pitcher : $0.role == .batter))
             }
@@ -84,13 +96,19 @@ import SwiftUI
                     } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             ManagerInfoPlayerIdentity(player: p, gameDate: world.gameDate)
-                            detail(name(p.teamID))
+                            detail(ManagerJapanMarket.isJapanese(p.teamID) ? "일본 1군 · " + name(p.teamID) : name(p.teamID))
                             amount("협상 기준 이적료",initial.fee)
                         }.padding(10).background(panel).contentShape(Rectangle())
                     }.buttonStyle(.plain).accessibilityIdentifier("managerTransferCandidate-" + p.id.uuidString)
                 }
             }
-            detail("다년 계약·타 리그·감독직은 이번 국내 시장 범위에 포함되지 않습니다.")
+            if japanSelected {
+                detail("일본 1군에서만 영입 · 양쪽 창구 개방 시 제안 · 해당 시즌 말까지 계약")
+                if !ManagerJapanMarket.isOpen(in: world, on: world.gameDate) {
+                    detail("일본 창구가 닫혀 있습니다. 선수와 계약 조건은 열람할 수 있습니다.")
+                        .accessibilityIdentifier("managerTransferJapanWindow")
+                }
+            }
         }
     }
 
@@ -117,9 +135,10 @@ import SwiftUI
             if offers.isEmpty { detail("심사 중이거나 확정할 제안이 없습니다.") }
             ForEach(offers) { entry in
                 if case let .offer(terms) = entry.command.action,
-                   let p = world.marketPlayers(world.players).first(where: { $0.id == terms.playerID }) {
+                   let p = world.playerOfferedBy(terms.playerID, team: terms.sellerID) {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(p.name + " · " + name(terms.buyerID)).managementFont(.label)
+                        if ManagerJapanMarket.isJapanese(terms.sellerID) { internationalRoute(terms) }
                         detail(entry.command.date == world.gameDate ? "다음 날짜 심사 대기" : "조건 재검토 가능")
                         amount("이적료",terms.fee)
                         if let year = terms.guaranteeThroughYear { detail("\(year)년 말까지 · 고정 주급 \(terms.weekly.formatted())원") }
@@ -138,13 +157,34 @@ import SwiftUI
                     let playerName = world.players.first { $0.id == terms.playerID }?.name ?? "선수"
                     VStack(alignment: .leading, spacing: 4) {
                         Text(playerName + (terms.buyerID == own ? " 영입" : " 판매")).managementFont(.label)
-                        detail(entry.command.date + " · " + name(terms.sellerID) + " → " + name(terms.buyerID))
+                        if ManagerJapanMarket.isJapanese(terms.sellerID) {
+                            detail(entry.command.date); internationalRoute(terms)
+                        } else {
+                            detail(entry.command.date + " · " + name(terms.sellerID) + " → " + name(terms.buyerID))
+                        }
                         amount("확정 이적료",terms.fee)
                         if let year = terms.guaranteeThroughYear { detail("\(year)년 말까지 · 고정 주급 \(terms.weekly.formatted())원") }
                     }.padding(10).background(panel).accessibilityIdentifier("managerTransferCompleted")
                 }
             }
         }
+    }
+
+    private func internationalRoute(_ terms: ManagerTransferTerms) -> some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 7))
+        return layout {
+            ForEach([terms.sellerID, terms.buyerID], id: \.self) { id in
+                HStack(spacing: 4) {
+                    if let club = ClubIdentity.resolve(teamID: id) {
+                        Image(club.asset).resizable().interpolation(.none).scaledToFit()
+                            .frame(width: 22, height: 22).accessibilityHidden(true)
+                    }
+                    detail((id == terms.sellerID ? "일본 1군 · " : "국내 1군 · ") + name(id))
+                }
+            }
+        }.accessibilityElement(children: .combine).accessibilityIdentifier("managerTransferInternationalRoute")
     }
 
     private var reserves: some View {
@@ -223,7 +263,8 @@ import SwiftUI
     private let mint = Color(hex: 0xa5dfc5)
     private let expense = Color(hex: 0xffc1a3)
     private var forReview: Bool { reviewing || !editing }
-    private var canChoosePeriod: Bool { if case .buy = editor.mode { true } else { false } }
+    private var japan: Bool { ManagerJapanMarket.isJapanese(editor.terms.sellerID) }
+    private var canChoosePeriod: Bool { if case .buy = editor.mode { !japan } else { false } }
     private var futureQuoteOnly: Bool {
         canChoosePeriod && length != .current && (world.seasonYear != 2027 || length != .twoSeasons
             || ManagerTransferRules.futureLimit(in: world, team: world.controlledClubID) == nil)
@@ -233,13 +274,13 @@ import SwiftUI
         return nil
     }
     private var missingCurrentBudget: Bool {
-        canChoosePeriod && world.finances?.account(for: world.controlledClubID) == nil
+        (canChoosePeriod || japan) && world.finances?.account(for: world.controlledClubID) == nil
     }
     private var endOfContract: String {
         "\(canChoosePeriod ? length.endYear(from: world.seasonYear) : editor.terms.guaranteeThroughYear ?? world.seasonYear)년 12월 31일"
     }
     private var marketAllowsAction: Bool {
-        ManagerTransferRules.isOpen(world) && world.play?.activeMatch == nil
+        ManagerTransferRules.allows(editor.terms, in: world) && world.play?.activeMatch == nil
     }
 
     private var offerBudgetIssue: String? {
@@ -385,7 +426,7 @@ import SwiftUI
                     .frame(width: 28, height: 28).accessibilityHidden(true)
             }
             VStack(alignment: .leading, spacing: 2) {
-                caption(label)
+                caption(japan ? label + " · " + (ManagerJapanMarket.isJapanese(id) ? "일본 1군" : "국내 1군") : label)
                 Text(club?.name ?? id).managementFont(.label).fixedSize(horizontal: false, vertical: true)
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
@@ -623,7 +664,7 @@ import SwiftUI
                            value: signedWon(outgoing ? freed : -newWages),
                            color: outgoing ? mint : expense, id: "managerTransferWageTile")
             }
-            if canChoosePeriod || terms.guaranteeThroughYear != nil { annualBreakdown(terms, balance: balance) }
+            if canChoosePeriod || japan || terms.guaranteeThroughYear != nil { annualBreakdown(terms, balance: balance) }
             VStack(alignment: .leading, spacing: 8) {
                 heading("계약 명세")
                 detailLine("새 계약 주급", won(terms.weekly))
@@ -643,7 +684,7 @@ import SwiftUI
     }
 
     private func annualBreakdown(_ terms: ManagerTransferTerms, balance: ManagerTransferBalance?) -> some View {
-        let reviewedLength = canChoosePeriod ? length : .twoSeasons
+        let reviewedLength: ManagerTransferQuoteLength = japan ? .current : canChoosePeriod ? length : .twoSeasons
         let years = (try? ManagerTransferRules.annualQuote(for: terms, length: reviewedLength, in: world,
                                                           currentBudget: balance, ignoring: reviewedOfferID)) ?? []
         return VStack(alignment: .leading, spacing: 8) {

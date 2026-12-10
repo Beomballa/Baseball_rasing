@@ -116,8 +116,8 @@ enum ManagerClubAIError: LocalizedError {
     static func initialRotations(in world: ManagerWorld) throws -> [String: [UUID]] {
         let teams = world.rules.teamIDs
         guard teams == ManagerCareerStore.teamIDs, teams.contains(world.controlledClubID),
-              world.players.count == 260, Set(world.players.map(\.id)).count == world.players.count,
-              Set(world.players.map(\.teamID)) == Set(teams) else { throw ManagerClubAIError.invalidRoster }
+              world.domesticStartingPlayers.count == 260, Set(world.players.map(\.id)).count == world.players.count,
+              Set(world.domesticStartingPlayers.map(\.teamID)) == Set(teams) else { throw ManagerClubAIError.invalidRoster }
         var rotations: [String: [UUID]] = [:]
         for teamID in teams where teamID != world.controlledClubID {
             let roster = world.roster(teamID)

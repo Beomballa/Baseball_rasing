@@ -15,7 +15,7 @@ import Foundation
         // Adopt only with a successful explicit start; reading or finishing a legacy game never migrates its snapshots.
         var starting = current
         if starting.battingSides == nil {
-            starting.battingSides = ManagerBattingSides.make(seed: current.seed, players: current.players,
+            starting.battingSides = ManagerBattingSides.make(seed: current.seed, players: current.domesticStartingPlayers,
                 adoptedRevision: current.revision + 1, startCommandID: command.id)
             starting.version = 4
         }
@@ -260,7 +260,7 @@ import Foundation
             starter = candidate
         }
         let team = ManagerMatchTeam(teamID: teamID, players: roster, lineup: lineup, starterID: starter,
-            battingSides: world.battingSides?.subset(for: roster),
+            battingSides: world.battingSides?.subset(for: roster, in: world),
             registrationVersion: world.hasRegistrationChanges(through: world.revision) ? 1 : nil)
         try team.validate()
         return team

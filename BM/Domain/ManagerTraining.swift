@@ -663,9 +663,12 @@ struct ManagerTrainingState: Codable, Equatable {
                      || (version == 2 && [3, 4].contains(world.version) && clubAI != nil))
                     && adoptedRevision > 0 && adoptedRevision <= world.revision)
         try require(adoption >= GameDate(world.startDate) && adoption <= current)
-        try require(initialPlayers.count == 260 && initialPlayers.map(\.id) == world.players.map(\.id))
+        let registeredAtAdoption = world.players.filter { player in
+            !ManagerJapanMarket.isJapanese(player.teamID) || world.importIsRegistered(player.id, through: adoptedRevision)
+        }
+        try require(initialPlayers.map(\.id) == registeredAtAdoption.map(\.id))
         try require(Set(initialPlayers.map(\.id)).count == initialPlayers.count)
-        try require(zip(initialPlayers, world.players).allSatisfy { pair in
+        try require(zip(initialPlayers, registeredAtAdoption).allSatisfy { pair in
             pair.0.hasSameIdentity(as: pair.1) && pair.0.teamID == pair.1.teamID
         })
         try require(initialPlayers.allSatisfy {
@@ -742,6 +745,7 @@ struct ManagerTrainingState: Codable, Equatable {
             })
             try require(ai.rotations == expected)
         }
+        players = try ManagerTrainingRules.addSettledImports(to: players, in: world, through: world.revision)
         try require(players == world.players)
     }
 }
@@ -906,6 +910,20 @@ enum ManagerTrainingError: LocalizedError {
         return workload
     }
 
+    static func addSettledImports(to players: [ManagerWorldPlayer], in world: ManagerWorld,
+                                  through revision: Int) throws -> [ManagerWorldPlayer] {
+        guard world.japanMarket != nil else { return players }
+        let known = Set(players.map(\.id))
+        let incoming = try world.japaneseImports.filter {
+            !known.contains($0.id) && world.importIsRegistered($0.id, through: revision)
+        }.map { saved in
+            guard let original = ManagerJapanMarket.seedPlayer(seed: world.seed, team: saved.teamID,
+                number: saved.number), original.hasSameIdentity(as: saved) else { throw ManagerTrainingError.invalidState }
+            return original
+        }
+        return players + incoming
+    }
+
     static func day(date: String, players: [ManagerWorldPlayer], world: ManagerWorld,
                      plan: ManagerTrainingPlan, clubAIVersion: Int? = nil,
                      coachCards: [ManagerCoachCard] = [], coachLevels: [String: Int] = [:]) throws -> (players: [ManagerWorldPlayer], results: [ManagerTrainingPlayerResult]) {
@@ -913,7 +931,7 @@ enum ManagerTrainingError: LocalizedError {
         guard Set(players.map(\.id)).count == players.count else { throw ManagerTrainingError.invalidState }
         let dayRevision = world.market == nil ? world.revision
             : world.play?.receipts.first { $0.closedDates.contains(date) }.map { $0.resultRevision - 1 } ?? world.revision
-        let baseRoster = players
+        let baseRoster = try addSettledImports(to: players, in: world, through: dayRevision)
         let players = world.marketPlayers(baseRoster, through: dayRevision)
         let roster = players.filter { $0.teamID == world.controlledClubID }
         let ownedIDs = Set(roster.map(\.id))

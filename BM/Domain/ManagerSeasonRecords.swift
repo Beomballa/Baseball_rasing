@@ -124,8 +124,8 @@ enum ManagerSeasonLeaderRules {
               world.generationVersion == 1, world.rules.version == 1,
               world.revision >= 0, current >= start, current.year == world.seasonYear,
               teams.count == 10, Set(teams).count == 10, world.clubs.count == 10,
-              Set(world.clubs.map(\.id)) == Set(teams), world.players.count == 260,
-              Set(world.players.map(\.id)).count == 260, world.fixtures.count == 150,
+              Set(world.clubs.map(\.id)) == Set(teams), world.domesticStartingPlayers.count == 260,
+              Set(world.players.map(\.id)).count == world.players.count, world.fixtures.count == 150,
               Set(world.fixtures.map(\.id)).count == 150 else { throw ManagerWorldError.invalidFile }
         try world.battingSides?.validate(in: world)
         for team in teams {

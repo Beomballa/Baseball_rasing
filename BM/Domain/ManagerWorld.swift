@@ -16,19 +16,32 @@ struct ManagerBattingSides: Codable, Equatable {
 
     @MainActor static func make(seed: UInt64, players: [ManagerWorldPlayer], adoptedRevision: Int,
                                 startCommandID: UUID) -> Self {
-        let values = Dictionary(uniqueKeysWithValues: players.map { player in
-            var value = ManagerWorldGeneration.key("manager-batting-side-v1/\(seed)/\(player.id.uuidString)")
-            value = (value ^ (value >> 30)) &* 0xbf58476d1ce4e5b9
-            value = (value ^ (value >> 27)) &* 0x94d049bb133111eb
-            value ^= value >> 31
-            return (player.id.uuidString, value.isMultiple(of: 2) ? ManagerBattingSide.left : .right)
+        let values = Dictionary(uniqueKeysWithValues: players.map {
+            ($0.id.uuidString, generatedSide(seed: seed, id: $0.id))
         })
         return Self(adoptedRevision: adoptedRevision, startCommandID: startCommandID, values: values)
+    }
+
+    @MainActor private static func generatedSide(seed: UInt64, id: UUID) -> ManagerBattingSide {
+        var value = ManagerWorldGeneration.key("manager-batting-side-v1/\(seed)/\(id.uuidString)")
+        value = (value ^ (value >> 30)) &* 0xbf58476d1ce4e5b9
+        value = (value ^ (value >> 27)) &* 0x94d049bb133111eb
+        value ^= value >> 31
+        return value.isMultiple(of: 2) ? .left : .right
     }
 
     func subset(for players: [ManagerWorldPlayer]) -> [String: ManagerBattingSide] {
         let ids = Set(players.map { $0.id.uuidString })
         return values.filter { ids.contains($0.key) }
+    }
+
+    @MainActor func subset(for players: [ManagerWorldPlayer], in world: ManagerWorld) -> [String: ManagerBattingSide] {
+        var result = subset(for: players)
+        let imports = Set(world.japaneseImports.map(\.id))
+        for player in players where imports.contains(player.id) {
+            result[player.id.uuidString] = Self.generatedSide(seed: world.seed, id: player.id)
+        }
+        return result
     }
 
     @MainActor func validate(in world: ManagerWorld) throws {
@@ -37,8 +50,8 @@ struct ManagerBattingSides: Codable, Equatable {
             return
         }
         guard version == 1, world.version == 4, adoptedRevision > 0, adoptedRevision <= world.revision,
-              values.count == 260, Set(values.keys) == Set(world.players.map { $0.id.uuidString }),
-              values == Self.make(seed: world.seed, players: world.players,
+              values.count == 260, Set(values.keys) == Set(world.domesticStartingPlayers.map { $0.id.uuidString }),
+              values == Self.make(seed: world.seed, players: world.domesticStartingPlayers,
                 adoptedRevision: adoptedRevision, startCommandID: startCommandID).values,
               let play = world.play,
               let receipt = play.receipts.first(where: { $0.id == startCommandID }),
@@ -138,6 +151,7 @@ struct ManagerWorld: Codable, Equatable, Identifiable {
     var coachStaff: ManagerCoachStaff? = nil
     var finances: ManagerClubFinances? = nil
     var market: ManagerTransferMarket? = nil
+    var japanMarket: ManagerJapanMarket? = nil
     var seasonRollover: ManagerSeasonRollover? = nil
 
     var seasonStartDate: String { seasonYear == 2026 ? startDate : "\(seasonYear)-04-01" }
@@ -180,7 +194,23 @@ struct ManagerWorld: Codable, Equatable, Identifiable {
         try require(rules.teamIDs == ManagerCareerStore.teamIDs && rules.gamesPerTeam == 30 && rules.gapDays == 6)
         try require(rules.pitchersPerTeam == 12 && rules.battersPerTeam == 14)
         try require(Set(clubs.map(\.id)) == Set(rules.teamIDs) && clubs.count == 10)
-        try require(players.count == 260 && Set(players.map(\.id)).count == players.count)
+        let domestic = domesticStartingPlayers, imports = japaneseImports
+        try require(domestic.count == 260 && players == domestic + imports && Set(players.map(\.id)).count == players.count)
+        try require(imports.isEmpty || japanMarket != nil)
+        let registeredImports = Set((seasonRollover?.openingRegistration ?? []).map(\.playerID))
+            .subtracting(domestic.map(\.id))
+        let newImports = (market?.deals ?? []).compactMap { receipt -> UUID? in
+            guard let deal = receipt.deal, ManagerJapanMarket.isJapanese(deal.sellerID) else { return nil }
+            return deal.playerID
+        }
+        try require(Set(newImports).count == newImports.count && registeredImports.isDisjoint(with: newImports))
+        try require(Set(imports.map(\.id)) == registeredImports.union(newImports))
+        try require(Array(imports.suffix(newImports.count)).map(\.id) == newImports)
+        for player in imports {
+            let original = ManagerJapanMarket.seedPlayer(seed: seed, team: player.teamID, number: player.number)
+            try require(original.map { $0.hasSameIdentity(as: player) } == true)
+            if training == nil && !registeredImports.contains(player.id) { try require(player == original) }
+        }
         for player in players {
             let birthday = try GameDate(player.birthDate)
             try require(!player.name.isEmpty && player.name.count <= 12 && birthday < start)
@@ -219,6 +249,7 @@ struct ManagerWorld: Codable, Equatable, Identifiable {
         }
         try require((seasonYear == 2026) == (seasonRollover == nil))
         try seasonRollover?.validate(in: self)
+        try japanMarket?.validate(in: self)
         try ManagerTransferRules.validate(in: self)
         try battingSides?.validate(in: self)
         try preparation?.validate(in: self)
@@ -337,6 +368,7 @@ struct ManagerSeasonRollover: Codable, Equatable {
     let openingRegistration: [ManagerTransferRegistration]
     let closedPayrollMonths: [String]
     let openingBattingSides: ManagerBattingSides?
+    var openingJapanMarket: ManagerJapanMarket? = nil
     let openingCoachSpending: Int
     let previousTicketRevisions: [Int]
     var carriedContracts: [ManagerCarriedPlayerContract]? = nil
@@ -383,7 +415,8 @@ struct ManagerSeasonRollover: Codable, Equatable {
                       world.rules.teamIDs.contains(entry.teamID) && (1...26).contains(entry.number)
               }),
               let finance = world.finances, finance.accounts == budgets.map(\.account),
-              finance.adoptedRevision == resultRevision, finance.startsOn == openingDate else {
+              finance.adoptedRevision == resultRevision, finance.startsOn == openingDate,
+              openingJapanMarket.map({ $0 == world.japanMarket }) ?? true else {
             throw ManagerWorldError.invalidFile
         }
         let roster = world.marketPlayers(world.players, through: resultRevision)
@@ -464,10 +497,24 @@ struct ManagerSeasonRollover: Codable, Equatable {
         var registrations = Dictionary(uniqueKeysWithValues: (old.seasonRollover?.openingRegistration ?? []).map { ($0.playerID, $0) })
         registrations.merge(old.market?.rosterChanges() ?? [:]) { _, latest in latest }
         let archive = try (previousBytes as NSData).compressed(using: .lzfse) as Data
+        let carryJapan: ManagerJapanMarket?
+        if old.japanMarket != nil {
+            let cash = try Dictionary(uniqueKeysWithValues: ManagerJapanMarket.teamIDs.map { team in
+                let balance = try ManagerTransferRules.balance(in: old, team: team)
+                // Preserve game-currency cash and cover only the shortfall in the new operating floor.
+                let payroll = ManagerJapanMarket.roster(team, in: old).reduce(0) {
+                    $0 + ManagerJapanMarket.salary(for: $1)
+                }
+                return (team, max(balance.available, payroll + ManagerJapanMarket.payrollLimit / 5))
+            })
+            carryJapan = ManagerJapanMarket.make(year: year, cash: cash)
+        } else {
+            carryJapan = nil
+        }
         let rollover = Self(command: command, closedYear: old.seasonYear, openingDate: opening,
             previousSave: archive, compressedDigest: digest(archive), previousDigest: digest(previousBytes), budgets: budgets,
             openingRegistration: registrations.values.sorted { $0.playerID.uuidString < $1.playerID.uuidString },
-            closedPayrollMonths: months, openingBattingSides: old.battingSides,
+            closedPayrollMonths: months, openingBattingSides: old.battingSides, openingJapanMarket: carryJapan,
             openingCoachSpending: (old.seasonRollover?.openingCoachSpending ?? 0) + ManagerCoachUpgradeRules.spent(in: old),
             previousTicketRevisions: earlier, carriedContracts: year == 2028 ? contracts : nil,
             preseasonPaidThrough: year == 2028 ? "2028-03-31" : nil)
@@ -484,6 +531,6 @@ struct ManagerSeasonRollover: Codable, Equatable {
             revision: revision, gameDate: opening, clubs: old.clubs, players: old.players, fixtures: fixtures,
             preparation: preparation, battingSides: old.battingSides, coachStaff: old.coachStaff,
             finances: ManagerClubFinances(startsOn: opening, adoptedRevision: revision, accounts: budgets.map(\.account)),
-            seasonRollover: rollover)
+            japanMarket: carryJapan, seasonRollover: rollover)
     }
 }

@@ -134,10 +134,8 @@ import Foundation
               current.revision == expectedRevision, world.revision == expectedRevision + 1,
               current.id == world.id, current.seed == world.seed, current.rules == world.rules,
               current.generationVersion == world.generationVersion,
-              Set(current.players.map(\.id)) == Set(world.players.map(\.id)),
-              current.players.allSatisfy({ original in
-                  world.players.first(where: { $0.id == original.id }).map { original.hasSameIdentity(as: $0) } == true
-              }),
+              current.players.count <= world.players.count,
+              zip(current.players, world.players).allSatisfy({ $0.hasSameIdentity(as: $1) && $0.teamID == $1.teamID }),
               current.fixtures == world.fixtures, current.seasonYear == world.seasonYear,
               current.seasonRollover == world.seasonRollover, world.gameDate >= current.gameDate else { throw ManagerWorldError.conflict }
         guard ManagerBattingSideTransition.permits(from: current, to: world, singleCommand: true),
@@ -147,6 +145,10 @@ import Foundation
         if world.market != current.market {
             guard let new = world.market?.receipts.last, new.resultRevision == world.revision,
                   try ManagerTransferRules.apply(new.command, to: current) == world else { throw ManagerWorldError.conflict }
+        } else {
+            guard current.japanMarket == world.japanMarket, current.players.count == world.players.count else {
+                throw ManagerWorldError.conflict
+            }
         }
         let dateReceipt = world.play?.receipts.last.flatMap { receipt -> ManagerPlayReceipt? in
             guard receipt.resultRevision == world.revision, case .date = receipt.command else { return nil }

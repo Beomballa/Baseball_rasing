@@ -86,9 +86,9 @@ struct ManagerMatchTeam: Codable, Equatable {
         }) else { throw ManagerWorldError.invalidFile }
     }
 
-    func validateBattingSideSnapshot(in world: ManagerWorld, startedRevision: Int) throws {
+    @MainActor func validateBattingSideSnapshot(in world: ManagerWorld, startedRevision: Int) throws {
         let expected = world.battingSides.flatMap { sides in
-            startedRevision >= sides.adoptedRevision ? sides.subset(for: players) : nil
+            startedRevision >= sides.adoptedRevision ? sides.subset(for: players, in: world) : nil
         }
         guard battingSides == expected else { throw ManagerWorldError.invalidFile }
     }
