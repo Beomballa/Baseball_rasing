@@ -68,7 +68,7 @@ final class ManagerBackupFlowTests: XCTestCase {
     }
 
     @MainActor private func openManagers(_ app: XCUIApplication) {
-        tap(app.buttons["entryManagerMode"], in: app)
+        tap(app.buttons["entryManagerMode"].staticTexts["감독 모드"], in: app)
         XCTAssertTrue(app.staticTexts["managerRosterHeading"].waitForExistence(timeout: 10))
     }
     @MainActor private func managerIDs(_ app: XCUIApplication) -> [String] {
@@ -76,7 +76,7 @@ final class ManagerBackupFlowTests: XCTestCase {
     }
     @MainActor private func assertUnselected(_ app: XCUIApplication, ids: [String]) {
         XCTAssertEqual(managerIDs(app), ids.map { "managerCareer-" + $0 }.sorted())
-        XCTAssertFalse(app.buttons["managerContinue"].isEnabled)
+        XCTAssertFalse(app.buttons["managerContinue"].exists)
         for id in ids { XCTAssertFalse(app.buttons["managerCareer-" + id].isSelected) }
     }
     @MainActor private func openBackup(_ app: XCUIApplication) {
@@ -184,7 +184,7 @@ final class ManagerBackupFlowTests: XCTestCase {
         assertUnselected(app, ids: [firstID, secondID])
         app.terminate(); app.launch(); openManagers(app); assertUnselected(app, ids: [firstID, secondID])
         openBackup(app); XCTAssertEqual(careers("managerBackupCurrent", in: app), before); closeBackup(app)
-        tap(app.buttons["managerBackToModes"], in: app, content: true)
+        tap(app.buttons["managerBackToModes"], in: app)
         tap(app.buttons["entryPlayerMode"], in: app)
         XCTAssertEqual(players.allElementsBoundByIndex.map(\.identifier).sorted(), playerIDs)
         XCTAssertEqual(players.allElementsBoundByIndex.map(\.label).sorted(), playerLabels)
@@ -264,12 +264,14 @@ final class ManagerBackupFlowTests: XCTestCase {
         tap(reviewButton, in: app)
         let confirmation = app.buttons["managerBackupConfirmRestore"], cancel = app.buttons["managerBackupCancelConfirmation"]
         XCTAssertTrue(cancel.waitForExistence(timeout: 10))
-        assertTouchBounds(confirmation, app: app)
-        if !cancel.isHittable {
-            navigationEvidence(app, target: cancel, scroll: nil)
-            reveal(cancel, in: app)
+        for action in [confirmation, cancel] {
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: action)
+            if XCTWaiter.wait(for: [ready], timeout: 2) != .completed {
+                navigationEvidence(app, target: action, scroll: nil)
+                reveal(action, in: app)
+            }
+            assertTouchBounds(action, app: app)
         }
-        assertTouchBounds(cancel, app: app)
         shot(app, "manager-backup-largest-whole-restore-confirmation")
         tap(cancel, in: app); waitGone(confirmation)
         XCTAssertEqual(values(app.staticTexts["managerBackupPreview"]), preview)

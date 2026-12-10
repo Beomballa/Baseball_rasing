@@ -90,14 +90,14 @@ final class ManagerRecoveryFlowTests: XCTestCase {
     }
 
     @MainActor private func openManagers(_ app: XCUIApplication) {
-        tap(app.buttons["entryManagerMode"], in: app)
+        tap(app.buttons["entryManagerMode"].staticTexts["감독 모드"], in: app)
         XCTAssertTrue(app.staticTexts["managerRosterHeading"].waitForExistence(timeout: 10))
     }
 
     @MainActor private func assertUnselected(_ app: XCUIApplication, ids: [String]) {
         let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'managerCareer-'"))
         XCTAssertEqual(rows.allElementsBoundByIndex.map(\.identifier).sorted(), ids.map { "managerCareer-" + $0 }.sorted())
-        XCTAssertFalse(app.buttons["managerContinue"].isEnabled)
+        XCTAssertFalse(app.buttons["managerContinue"].exists)
         for id in ids { XCTAssertFalse(app.buttons["managerCareer-" + id].isSelected) }
     }
 
@@ -200,7 +200,7 @@ final class ManagerRecoveryFlowTests: XCTestCase {
     }
 
     @MainActor private func assertPlayers(_ app: XCUIApplication, equalTo expected: [String: String]) {
-        tap(app.buttons["managerBackToModes"], in: app, content: true)
+        tap(app.buttons["managerBackToModes"], in: app)
         XCTAssertEqual(playerIdentities(app), expected)
     }
 

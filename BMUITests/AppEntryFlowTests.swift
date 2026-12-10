@@ -29,9 +29,9 @@ final class AppEntryFlowTests: XCTestCase {
     }
     @MainActor func testLockerModesBothActualPlayersBackAndDiskRelaunch() {
         let app = launch(); defer { app.terminate() }
-        tap(app.buttons["entryManagerMode"], in: app)
+        tap(app.buttons["entryManagerMode"].staticTexts["감독 모드"], in: app)
         XCTAssertTrue(app.staticTexts["managerRosterHeading"].waitForExistence(timeout: 8))
-        XCTAssertFalse(app.buttons["managerContinue"].isEnabled)
+        XCTAssertFalse(app.buttons["managerContinue"].exists)
         shot(app, "entry-manager-empty-roster")
         tap(app.buttons["managerBackToModes"], in: app)
         shot(app, "entry-mode-locker")
@@ -382,7 +382,7 @@ final class AppEntryFlowTests: XCTestCase {
 
     @MainActor func testManagerWideNameplatesKeepActualIDsWithoutPlayerDetails() {
         let app = launch(extraArguments: ["-entry-manager-scenario", "list"]); defer { app.terminate() }
-        tap(app.buttons["entryManagerMode"], in: app)
+        tap(app.buttons["entryManagerMode"].staticTexts["감독 모드"], in: app)
         let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'managerCareer-'"))
         XCTAssertEqual(rows.count, 2)
         let first = rows.element(boundBy: 0), second = rows.element(boundBy: 1)
@@ -390,8 +390,12 @@ final class AppEntryFlowTests: XCTestCase {
         XCTAssertTrue(first.label.contains("서울 스타즈")); XCTAssertTrue(second.label.contains("수원 기어즈"))
         XCTAssertFalse(first.label.contains("오버롤"))
         XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'entryDetails-'")).count, 0)
-        XCTAssertFalse(app.buttons["managerContinue"].isEnabled)
-        tap(second, in: app); shot(app, "manager-wide-selected")
+        XCTAssertFalse(app.buttons["managerContinue"].exists)
+        tap(first, in: app)
+        XCTAssertTrue(first.isSelected); XCTAssertFalse(second.isSelected)
+        tap(second, in: app)
+        XCTAssertTrue(second.isSelected); XCTAssertFalse(first.isSelected)
+        shot(app, "manager-wide-selected")
         tap(app.buttons["managerContinue"], in: app)
         XCTAssertEqual(app.staticTexts["managerOpenedClub"].label, "수원 기어즈")
         tap(app.buttons["managerReturnToRoster"], in: app)

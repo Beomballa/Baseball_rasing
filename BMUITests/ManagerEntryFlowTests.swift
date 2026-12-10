@@ -13,7 +13,22 @@ final class ManagerEntryFlowTests: XCTestCase {
 
     @MainActor private func tap(_ element: XCUIElement, in app: XCUIApplication) {
         XCTAssertTrue(element.waitForExistence(timeout: 10))
-        for _ in 0..<10 where !element.isHittable { app.swipeUp() }
+        let roster = app.scrollViews["managerRosterScroll"]
+        if roster.exists, roster.descendants(matching: .any).matching(identifier: element.identifier).firstMatch.exists {
+            for _ in 0..<15 {
+                let viewport = roster.frame.intersection(app.frame), frame = element.frame
+                if element.isHittable && viewport.contains(frame) { break }
+                let step = min(viewport.height * 0.27, 126)
+                let movement = max(-step, min(step, viewport.midY - frame.midY))
+                let start = roster.coordinate(withNormalizedOffset: CGVector(dx: 0.48, dy: 0.5))
+                start.press(forDuration: 0.06, thenDragTo: start.withOffset(CGVector(dx: 0, dy: movement)),
+                            withVelocity: .slow, thenHoldForDuration: 0.05)
+            }
+            XCTAssertTrue(roster.frame.intersection(app.frame).contains(element.frame))
+            XCTAssertGreaterThanOrEqual(element.frame.height, 44)
+        } else {
+            for _ in 0..<10 where !element.isHittable { app.swipeUp() }
+        }
         XCTAssertTrue(element.isHittable); element.tap()
     }
 
@@ -65,9 +80,13 @@ final class ManagerEntryFlowTests: XCTestCase {
         let playerIDs = playerQuery.allElementsBoundByIndex.map(\.identifier)
         let playerLabels = playerQuery.allElementsBoundByIndex.map(\.label)
         tap(app.buttons["entryBackToModes"], in: app)
-        tap(app.buttons["entryManagerMode"], in: app)
+        tap(app.buttons["entryManagerMode"].staticTexts["감독 모드"], in: app)
         XCTAssertTrue(app.staticTexts["managerEmptyRoster"].waitForExistence(timeout: 8))
-        XCTAssertFalse(app.buttons["managerContinue"].isEnabled)
+        XCTAssertFalse(app.buttons["managerContinue"].exists)
+        XCTAssertTrue(app.buttons["managerBackupOpen"].isHittable)
+        XCTAssertEqual(app.buttons["managerBackupOpen"].label, "백업에서 복원")
+        XCTAssertTrue(app.staticTexts["managerCapacity"].label.contains("0개"))
+        shot(app, "manager-v18-zero-slots")
         tap(app.buttons["managerCreate"], in: app)
         prepare("취소감독", club: "pro-stars", in: app)
         tap(app.buttons["취소"], in: app)
@@ -82,6 +101,12 @@ final class ManagerEntryFlowTests: XCTestCase {
             XCTAssertTrue(target.waitForExistence(timeout: 10)); XCTAssertTrue(target.isSelected)
             XCTAssertFalse(target.label.contains("오버롤")); XCTAssertTrue(target.label.contains("2026-04-01"))
             let id = target.identifier; identities.append(id)
+            XCTAssertEqual(rows(app).count, identities.count)
+            XCTAssertEqual(app.buttons["managerCreate"].exists, identities.count == 1)
+            XCTAssertTrue(app.buttons["managerBackupOpen"].exists)
+            XCTAssertTrue(app.staticTexts["managerCapacity"].label.contains("\(identities.count)개"))
+            XCTAssertEqual(app.buttons["managerContinue"].label, "한지훈 계속하기")
+            if identities.count == 1 { shot(app, "manager-v18-one-slot-selected") }
             tap(app.buttons["managerContinue"], in: app)
             XCTAssertTrue(app.staticTexts["managerOpenedName"].waitForExistence(timeout: 8))
             XCTAssertEqual(app.staticTexts["managerOpenedName"].label, "한지훈 감독")
@@ -94,13 +119,15 @@ final class ManagerEntryFlowTests: XCTestCase {
             XCTAssertEqual(row(teamName, in: app).identifier, id)
         }
         XCTAssertEqual(Set(identities).count, 2)
-        XCTAssertFalse(app.buttons["managerCreate"].isEnabled)
+        XCTAssertFalse(app.buttons["managerCreate"].exists)
         XCTAssertTrue(app.buttons["managerContinue"].isEnabled)
         shot(app, "manager-two-actual-careers")
         app.terminate(); app.launch()
-        tap(app.buttons["entryManagerMode"], in: app)
-        XCTAssertFalse(app.buttons["managerContinue"].isEnabled)
+        tap(app.buttons["entryManagerMode"].staticTexts["감독 모드"], in: app)
+        XCTAssertFalse(app.buttons["managerContinue"].exists)
         XCTAssertEqual(rows(app).allElementsBoundByIndex.map(\.identifier), identities)
+        XCTAssertTrue(app.buttons["managerBackupOpen"].exists)
+        XCTAssertFalse(app.buttons["managerCreate"].exists)
         tap(app.buttons["managerBackToModes"], in: app)
         tap(app.buttons["entryPlayerMode"], in: app)
         XCTAssertEqual(playerQuery.allElementsBoundByIndex.map(\.identifier), playerIDs)
@@ -109,7 +136,7 @@ final class ManagerEntryFlowTests: XCTestCase {
 
     @MainActor func testManagerWriteFailureKeepsDraftThenRetryAndReopenUseOneIdentity() {
         let app = launch("write-failure"); defer { app.terminate() }
-        tap(app.buttons["entryManagerMode"], in: app)
+        tap(app.buttons["entryManagerMode"].staticTexts["감독 모드"], in: app)
         tap(app.buttons["managerCreate"], in: app)
         prepare("재시도감독", club: "pro-crowns", in: app)
         tap(app.buttons["감독 생성 확정"], in: app)
@@ -125,22 +152,25 @@ final class ManagerEntryFlowTests: XCTestCase {
         let id = target.identifier
         XCTAssertEqual(rows(app).count, 1)
         app.terminate(); app.launch()
-        tap(app.buttons["entryManagerMode"], in: app)
+        tap(app.buttons["entryManagerMode"].staticTexts["감독 모드"], in: app)
         XCTAssertEqual(rows(app).count, 1); XCTAssertEqual(row("전주 크라운즈", in: app).identifier, id)
-        XCTAssertFalse(app.buttons["managerContinue"].isEnabled)
+        XCTAssertFalse(app.buttons["managerContinue"].exists)
     }
 
     @MainActor func testManagerUnreadableRosterLocksCreationAndLargeTextRealCreationRemainsReachable() {
         let bad = launch("failure"); defer { bad.terminate() }
-        tap(bad.buttons["entryManagerMode"], in: bad)
+        tap(bad.buttons["entryManagerMode"].staticTexts["감독 모드"], in: bad)
         XCTAssertTrue(bad.staticTexts["managerRosterFailure"].waitForExistence(timeout: 8))
         XCTAssertFalse(bad.buttons["managerCreate"].exists)
-        XCTAssertFalse(bad.buttons["managerContinue"].isEnabled)
+        XCTAssertFalse(bad.buttons["managerContinue"].exists)
         tap(bad.buttons["managerRetryRoster"], in: bad)
         XCTAssertTrue(bad.staticTexts["managerRosterFailure"].exists)
         shot(bad, "manager-unreadable-roster"); bad.terminate()
         let large = launch(large: true); defer { large.terminate() }
-        tap(large.buttons["entryManagerMode"], in: large)
+        tap(large.buttons["entryManagerMode"].staticTexts["감독 모드"], in: large)
+        XCTAssertFalse(large.buttons["managerContinue"].exists)
+        XCTAssertTrue(large.buttons["managerBackupOpen"].exists)
+        shot(large, "manager-v18-largest-empty")
         tap(large.buttons["managerCreate"], in: large)
         prepare("큰글자감독", club: "pro-harbors", in: large)
         tap(large.buttons["감독 생성 확정"], in: large)

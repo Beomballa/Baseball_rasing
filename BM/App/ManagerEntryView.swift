@@ -36,57 +36,28 @@ struct ManagerEntryView: View {
 
     var body: some View {
         GeometryReader { geometry in
-            ScrollView {
-                VStack(spacing: 0) {
-                    EntryBrand(width: geometry.size.width)
-                    Text("진행할 감독 선택").font(ManagementPixelFont.readable(.screenTitle))
-                        .frame(maxWidth: .infinity).padding(.vertical, 12).background(Color(hex: 0x0d2c33))
-                        .accessibilityAddTraits(.isHeader).accessibilityIdentifier("managerRosterHeading")
-                        .accessibilityFocused($focused, equals: "roster")
-                    if let failure {
-                        VStack(spacing: 16) {
-                            Text("감독 명단을 확인할 수 없습니다").managementFont(.sectionTitle)
-                                .accessibilityIdentifier("managerRosterFailure")
-                            Text(failure).managementFont(.body)
-                            Button("다시 확인", action: reload).buttonStyle(ManagementButtonStyle())
-                                .accessibilityIdentifier("managerRetryRoster")
-                        }.padding(20).background(EntryPalette.panel).padding(12)
-                    } else if rows.isEmpty {
-                        Text("진행 중인 감독이 없습니다").managementFont(.sectionTitle)
-                            .multilineTextAlignment(.center).padding(24).background(EntryPalette.panel).padding(12)
-                            .accessibilityIdentifier("managerEmptyRoster")
-                    } else {
-                        VStack(spacing: ManagementTheme.Space.compact) {
-                            ForEach(rows) { career in card(career, width: geometry.size.width) }
-                        }.padding(.horizontal, geometry.size.width < 350 ? 12 : 16).padding(.vertical, 16)
-                    }
-                    if failure == nil {
-                        Button("새 감독 만들기") {
-                            guard let store else { return }
-                            creation = Creation(store: store)
+            VStack(spacing: 0) {
+                entryHeader(width: geometry.size.width)
+                ScrollView {
+                    roster
+                        .frame(maxWidth: 520)
+                        .padding(.horizontal, 16)
+                        .padding(.top, min(78, geometry.size.width * 0.20))
+                        .padding(.bottom, 14)
+                        .frame(maxWidth: .infinity)
+                        .background(alignment: .top) {
+                            Image("EntryLocker").resizable().interpolation(.none).scaledToFit()
+                                .frame(width: min(geometry.size.width, 552),
+                                       height: min(geometry.size.width, 552) * 1494 / 1052)
+                                .offset(y: -min(96, geometry.size.width * 0.24))
+                                .accessibilityHidden(true).allowsHitTesting(false)
                         }
-                            .buttonStyle(ManagementButtonStyle(variant: .secondary))
-                            .disabled(store == nil || rows.count >= ManagerCareerStore.capacity)
-                            .accessibilityIdentifier("managerCreate").padding(10)
-                        Text(rows.count >= ManagerCareerStore.capacity ? "감독 커리어 2개가 모두 있습니다. 기존 감독을 선택해 계속하세요." : "감독 커리어는 최대 2개까지 보관합니다.")
-                            .managementFont(.helper).multilineTextAlignment(.center).padding(.horizontal, 12)
-                            .accessibilityIdentifier("managerCapacity")
-                    }
-                    Button("감독 저장·백업", action: openBackup)
-                        .buttonStyle(ManagementButtonStyle(variant: .secondary))
-                        .accessibilityIdentifier("managerBackupOpen").padding(10)
-                    Spacer(minLength: 20)
-                    HStack(spacing: 8) {
-                        Button("모드 선택", action: onExit)
-                            .buttonStyle(ManagementButtonStyle(variant: .secondary)).accessibilityIdentifier("managerBackToModes")
-                        Button(selected.map { $0.name + " 계속하기" } ?? "계속하기", action: continueCareer)
-                            .buttonStyle(ManagementButtonStyle()).disabled(selected == nil || failure != nil)
-                            .accessibilityIdentifier("managerContinue")
-                    }.padding(10).background(Color(hex: 0x091f2b))
+                        .clipped()
                 }
-                .frame(maxWidth: .infinity, minHeight: geometry.size.height, alignment: .top)
-                .background(alignment: .top) { EntryBackdrop() }
-            }.background(EntryPalette.canvas)
+                .accessibilityIdentifier("managerRosterScroll")
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .background(EntryPalette.canvas)
         }
         .foregroundStyle(EntryPalette.ink).tint(EntryPalette.gold).preferredColorScheme(.dark)
         .task { reload(); focused = "roster" }
@@ -104,39 +75,236 @@ struct ManagerEntryView: View {
         }
     }
 
-    private func card(_ career: ManagerCareer, width: CGFloat) -> some View {
+    private func entryHeader(width: CGFloat) -> some View {
+        let back = Button(action: onExit) {
+            Label("모드 선택", systemImage: "chevron.left")
+                .font(ManagementPixelFont.readable(.label))
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(minWidth: ManagementTheme.Control.hit, minHeight: ManagementTheme.Control.hit, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).foregroundStyle(EntryPalette.muted)
+        .accessibilityIdentifier("managerBackToModes")
+        let logoWidth = min(174, width * 0.43)
+        let logo = Image("EntryTitle").resizable().interpolation(.none).scaledToFit()
+            .frame(width: logoWidth, height: logoWidth * 2 / 3)
+            .frame(height: 44).clipped()
+            .accessibilityHidden(true)
+        return Group {
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 0) {
+                    back
+                    logo.frame(maxWidth: .infinity)
+                }
+            } else {
+                ZStack {
+                    logo
+                    back.frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 6)
+        .background(Color(hex: 0x0a262f))
+        .overlay(alignment: .bottom) { Rectangle().fill(EntryPalette.border).frame(height: 1).accessibilityHidden(true) }
+    }
+
+    private var roster: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            rosterHeading
+            if let failure {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("감독 명단을 확인할 수 없습니다").managementFont(.sectionTitle)
+                        .accessibilityIdentifier("managerRosterFailure")
+                    Text(failure).managementFont(.body)
+                    Button("다시 확인", action: reload).buttonStyle(ManagementButtonStyle())
+                        .accessibilityIdentifier("managerRetryRoster")
+                }.frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12).background(Color(hex: 0x0d2530))
+            } else if rows.isEmpty {
+                emptySlot
+            } else {
+                ForEach(Array(rows.enumerated()), id: \.element.id) { index, career in
+                    card(career, slot: index + 1)
+                }
+                if rows.count < ManagerCareerStore.capacity { vacantSlot }
+            }
+            Button(action: openBackup) {
+                HStack(spacing: 8) {
+                    Image(systemName: "arrow.counterclockwise").accessibilityHidden(true)
+                    Text("백업에서 복원").font(ManagementPixelFont.readable(.label))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    Image(systemName: "chevron.right").accessibilityHidden(true)
+                }
+                .foregroundStyle(EntryPalette.muted)
+                .padding(.horizontal, 4)
+                .frame(minHeight: ManagementTheme.Control.hit).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("managerBackupOpen")
+            if failure == nil, let selected {
+                Button(selected.name + " 계속하기", action: continueCareer)
+                    .buttonStyle(ManagementButtonStyle())
+                    .accessibilityIdentifier("managerContinue")
+            }
+        }
+        .padding(12).background(Color(hex: 0x102e38))
+        .overlay { Rectangle().strokeBorder(EntryPalette.border, lineWidth: 1).allowsHitTesting(false).accessibilityHidden(true) }
+        .overlay(alignment: .top) { Rectangle().fill(EntryPalette.gold).frame(height: 2).allowsHitTesting(false).accessibilityHidden(true) }
+    }
+
+    private var rosterHeading: some View {
+        let title = Text("진행할 감독 선택").font(ManagementPixelFont.readable(.sectionTitle))
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityAddTraits(.isHeader).accessibilityIdentifier("managerRosterHeading")
+            .accessibilityFocused($focused, equals: "roster")
+        let capacity = Text("슬롯 \(rows.count)/\(ManagerCareerStore.capacity)").font(ManagementPixelFont.readable(.label))
+            .foregroundStyle(EntryPalette.gold)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 8).padding(.vertical, 5).background(Color(hex: 0x0a262f))
+            .overlay { Rectangle().strokeBorder(EntryPalette.border, lineWidth: 1).allowsHitTesting(false).accessibilityHidden(true) }
+            .accessibilityLabel("감독 슬롯 \(rows.count)개 사용, 최대 \(ManagerCareerStore.capacity)개")
+            .accessibilityIdentifier("managerCapacity")
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                title.fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: 0)
+                if failure == nil { capacity.fixedSize(horizontal: true, vertical: false) }
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                title
+                if failure == nil { capacity }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private var emptySlot: some View {
+        VStack(spacing: 8) {
+            Image(systemName: "person.crop.rectangle").font(.system(size: 30))
+                .foregroundStyle(EntryPalette.gold).accessibilityHidden(true)
+            Text("아직 등록된 감독이 없어요").font(ManagementPixelFont.readable(.body))
+                .accessibilityIdentifier("managerEmptyRoster")
+            Text("새 감독으로 첫 시즌을 시작하세요.").managementFont(.helper)
+                .foregroundStyle(EntryPalette.muted)
+            Button("새 감독 만들기", action: startCreation)
+                .buttonStyle(ManagementButtonStyle())
+                .disabled(store == nil)
+                .accessibilityIdentifier("managerCreate")
+        }
+        .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity).padding(12).background(Color(hex: 0x0d2530))
+        .overlay { Rectangle().strokeBorder(EntryPalette.border, lineWidth: 1).allowsHitTesting(false).accessibilityHidden(true) }
+    }
+
+    private var vacantSlot: some View {
+        Button(action: startCreation) {
+            HStack(spacing: 8) {
+                Image(systemName: "plus").font(.body.weight(.bold))
+                    .foregroundStyle(EntryPalette.gold)
+                    .frame(width: 30, height: 30).background(EntryPalette.canvas)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("슬롯 \(rows.count + 1) · 비어 있음").managementFont(.helper)
+                        .foregroundStyle(EntryPalette.muted)
+                    Text("새 감독 만들기").font(ManagementPixelFont.readable(.body))
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "chevron.right").foregroundStyle(EntryPalette.gold).accessibilityHidden(true)
+            }
+            .padding(8).frame(minHeight: ManagementTheme.Control.hit).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .background(Color(hex: 0x0d2932))
+        .overlay { Rectangle().strokeBorder(EntryPalette.border, style: StrokeStyle(lineWidth: 1, dash: [4, 3])).allowsHitTesting(false).accessibilityHidden(true) }
+        .accessibilityLabel("새 감독 만들기")
+        .accessibilityHint("비어 있는 감독 슬롯 \(rows.count + 1)")
+        .accessibilityIdentifier("managerCreate")
+    }
+
+    private func startCreation() {
+        guard failure == nil, let store, rows.count < ManagerCareerStore.capacity else { return }
+        creation = Creation(store: store)
+    }
+
+    private func card(_ career: ManagerCareer, slot: Int) -> some View {
         let chosen = career.id == selectedID
         let teamID = activeTeams[career.id] ?? career.teamID
         let club = ClubIdentity.resolve(teamID: teamID)
+        let date = worldDateErrors.contains(career.id) ? "운영일 조회 실패" : "진행일 \(career.gameDate)"
         return Button { selectedID = career.id } label: {
-            HStack(alignment: .top, spacing: 12) {
-                if let club {
-                    Image(club.asset).resizable().interpolation(.none).scaledToFit()
-                        .frame(width: typeSize.isAccessibilitySize ? 44 : 52, height: typeSize.isAccessibilitySize ? 44 : 52)
-                        .accessibilityHidden(true)
-                }
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(alignment: .top, spacing: 4) {
-                        Text(career.name).font(ManagementPixelFont.readable(.screenTitle)).frame(maxWidth: .infinity, alignment: .leading)
-                        Image(systemName: chosen ? "checkmark.square.fill" : "square")
-                            .foregroundStyle(EntryPalette.gold).accessibilityHidden(true)
+            Group {
+                if typeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 8) {
+                            crest(club)
+                            slotLabel(slot)
+                            Spacer(minLength: 0)
+                            selectionMark(chosen)
+                        }
+                        careerNameplate(career.name, clubName: club?.name ?? teamID)
+                        if worldDateErrors.contains(career.id) {
+                            Text(date).managementFont(.helper).foregroundStyle(EntryPalette.muted)
+                        } else {
+                            Text("진행일").managementFont(.helper).foregroundStyle(EntryPalette.muted)
+                            Text(career.gameDate).managementFont(.helper).foregroundStyle(EntryPalette.muted)
+                                .monospacedDigit().fixedSize(horizontal: false, vertical: true)
+                        }
                     }
-                    Text("감독").font(ManagementPixelFont.readable(.label)).foregroundStyle(EntryPalette.gold)
-                    Text(club?.name ?? teamID).font(ManagementPixelFont.readable(.body))
-                    Text(worldDateErrors.contains(career.id) ? "운영일 조회 실패" : "진행일 · " + career.gameDate).font(ManagementPixelFont.readable(.label))
-                        .foregroundStyle(EntryPalette.muted)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    HStack(alignment: .top, spacing: 8) {
+                        crest(club)
+                        VStack(alignment: .leading, spacing: 3) {
+                            slotLabel(slot)
+                            careerNameplate(career.name, clubName: club?.name ?? teamID)
+                            Text(date).managementFont(.helper).foregroundStyle(EntryPalette.muted)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        selectionMark(chosen)
+                    }
                 }
-                .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }.padding(16).contentShape(Rectangle())
+            }
+            .padding(10).frame(minHeight: ManagementTheme.Control.hit, alignment: .leading).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .background(chosen ? EntryPalette.selected : EntryPalette.panel)
-        .overlay(Rectangle().strokeBorder(chosen ? EntryPalette.gold : EntryPalette.border, lineWidth: chosen ? 2 : 1))
-        .accessibilityLabel("\(career.name), 감독, \(club?.name ?? teamID), " + (worldDateErrors.contains(career.id) ? "운영일 조회 실패" : "진행일 \(career.gameDate)"))
+        .background(chosen ? Color(hex: 0x193b39) : Color(hex: 0x0d2530))
+        .overlay { Rectangle().strokeBorder(chosen ? EntryPalette.gold : EntryPalette.border, lineWidth: 1).allowsHitTesting(false).accessibilityHidden(true) }
+        .overlay(alignment: .leading) {
+            if chosen { Rectangle().fill(EntryPalette.gold).frame(width: 3).allowsHitTesting(false).accessibilityHidden(true) }
+        }
+        .accessibilityLabel("\(career.name), 감독, \(club?.name ?? teamID), \(date)")
         .accessibilityAddTraits(chosen ? [.isSelected] : [])
         .accessibilityIdentifier("managerCareer-" + career.id.uuidString)
         .accessibilityFocused($focused, equals: career.id.uuidString)
+    }
+
+    @ViewBuilder private func crest(_ club: ClubIdentity?) -> some View {
+        if let club {
+            let size: CGFloat = typeSize.isAccessibilitySize ? 38 : 52
+            Image(club.asset).resizable().interpolation(.none).scaledToFit()
+                .padding(4).frame(width: size, height: size)
+                .background(EntryPalette.canvas)
+                .accessibilityHidden(true)
+        }
+    }
+
+    private func slotLabel(_ number: Int) -> some View {
+        Text("슬롯 \(number)").managementFont(.helper).foregroundStyle(EntryPalette.muted)
+    }
+
+    @ViewBuilder private func selectionMark(_ chosen: Bool) -> some View {
+        if chosen { Image(systemName: "checkmark").foregroundStyle(EntryPalette.gold).accessibilityHidden(true) }
+    }
+
+    private func careerNameplate(_ name: String, clubName: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(name).font(ManagementPixelFont.readable(.sectionTitle)).foregroundStyle(EntryPalette.ink)
+            Text(clubName).managementFont(.body).foregroundStyle(EntryPalette.ink)
+        }
+        .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
     }
 
     private func reload() {
