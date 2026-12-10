@@ -90,6 +90,23 @@ struct ManagerMatchProjection: Equatable {
         game = next
     }
 
+    static func applyFieldSubstitution(_ game: inout ManagerMatchGame, command: ManagerChangeBatterCommand,
+                                       teamID: String, target: ManagerFieldSubstitutionTarget) throws {
+        try game.validate()
+        guard command.target == target, command.expectedEventCount == game.events.count,
+              let slot = game.fieldSubstitutionSlot(target, teamID: teamID),
+              slot.orderIndex == command.expectedOrderIndex, slot.player.id == command.outgoingBatterID else {
+            throw ManagerMatchError.invalidRecord
+        }
+        var next = game
+        try next.recordBattingChange(ManagerBattingChange(eventCount: game.events.count, commandID: command.id,
+            teamID: teamID, orderIndex: slot.orderIndex, outgoingID: slot.player.id,
+            incomingID: command.incomingBatterID, position: slot.position, target: target,
+            half: game.half, responsiblePitcherID: slot.responsiblePitcherID))
+        try next.validate()
+        game = next
+    }
+
     private static func appendPitcherChange(_ game: inout ManagerMatchGame, to incomingID: UUID,
                                             source: ManagerPitcherChangeSource) throws {
         try game.recordPitcherChange(ManagerPitcherChange(eventCount: game.events.count, half: game.half,
@@ -222,7 +239,8 @@ struct ManagerMatchProjection: Equatable {
         }
         func runner(_ id: UUID) throws -> FieldRunnerProfile {
             guard let player = game.battingTeam.player(id) else { throw ManagerMatchError.invalidRecord }
-            return FieldRunnerProfile(speed: player.abilities.speed, responsiblePitcher: pitcher.id.uuidString, id: id.uuidString)
+            let origin = game.supportsFieldSubstitutions && id != batter.id ? (game.runnerOriginPitcher(id) ?? pitcher.id) : pitcher.id
+            return FieldRunnerProfile(speed: player.abilities.speed, responsiblePitcher: origin.uuidString, id: id.uuidString)
         }
         let before = try game.bases.map { try $0.map { try runner($0) } }
         let speed = draw(&rng), angle = draw(&rng), direction = draw(&rng)

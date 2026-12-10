@@ -207,7 +207,7 @@ import XCTest
         let next = try store.startMatch(ready(store, career), for: career), game = try XCTUnwrap(next.play?.activeMatch?.game)
         XCTAssertEqual(next.version, 4); XCTAssertEqual(next.battingSides, old.battingSides)
         XCTAssertEqual(next.gameDate, moved.gameDate); XCTAssertNotNil(next.training)
-        XCTAssertEqual(game.rules.version, 5); XCTAssertEqual(game.rules.battingChangeVersion, 1)
+        XCTAssertEqual(game.rules.version, 6); XCTAssertEqual(game.rules.battingChangeVersion, 1)
         XCTAssertNotNil(game.battingChanges); XCTAssertNotNil(game.tactics)
         XCTAssertEqual(Array(try XCTUnwrap(next.play?.matches).prefix(5)), matches)
         XCTAssertEqual(next.training?.receipts, old.training?.receipts)
@@ -246,4 +246,42 @@ import XCTest
         XCTAssertEqual(Array(try XCTUnwrap(undoneWorld.play?.matches).prefix(5)), completed)
         XCTAssertEqual(undoneWorld.battingSides, saved.battingSides)
     }
+
+    func testFieldSubstitutionAtomicFailureOneReceiptAndColdReopen() throws {
+        let (folder, profile, career) = try fixture(); defer { try? FileManager.default.removeItem(at: folder) }
+        var failWrite = false
+        let store = ManagerWorldStore(profileURL: profile, write: { data, url in
+            if failWrite { throw CocoaError(.fileWriteOutOfSpace) }
+            try data.write(to: url, options: .atomic)
+        })
+        var world = try store.startMatch(ready(store, career), for: career)
+        var picked: ManagerFieldSubstitutionTarget?
+        for _ in 0..<35 {
+            let game = try XCTUnwrap(world.play?.activeMatch?.game)
+            picked = FieldPosition.allCases.map { ManagerFieldSubstitutionTarget.defense($0) }.first {
+                !game.availableFieldSubstitutes($0, teamID: career.teamID).isEmpty
+            }
+            if picked != nil { break }
+            world = try pa(world, store: store, career: career)
+        }
+        let target = try XCTUnwrap(picked), before = try XCTUnwrap(world.play?.activeMatch?.game)
+        let slot = try XCTUnwrap(before.fieldSubstitutionSlot(target, teamID: career.teamID))
+        let player = try XCTUnwrap(before.availableFieldSubstitutes(target, teamID: career.teamID).first)
+        let command = ManagerChangeBatterCommand(id: UUID(), expectedRevision: world.revision, expectedGameDate: world.gameDate,
+            fixtureID: before.fixture.id, expectedEventCount: before.events.count, expectedOrderIndex: slot.orderIndex,
+            outgoingBatterID: slot.player.id, incomingBatterID: player.id, target: target)
+        let location = store.url(for: career.id), raw = try Data(contentsOf: location)
+        failWrite = true; XCTAssertThrowsError(try store.changeBatter(command, for: career))
+        XCTAssertEqual(try Data(contentsOf: location), raw)
+        failWrite = false; let saved = try store.changeBatter(command, for: career)
+        let reopened = try XCTUnwrap(ManagerWorldStore(profileURL: profile).load(for: career))
+        XCTAssertEqual(reopened, saved); XCTAssertEqual(saved.revision, world.revision + 1)
+        XCTAssertEqual(saved.play?.activeMatch?.game.events, before.events)
+        XCTAssertEqual(saved.play?.activeMatch?.game.rngState, before.rngState)
+        XCTAssertEqual(saved.play?.receipts.filter { $0.id == command.id }.count, 1)
+        XCTAssertEqual(try store.changeBatter(command, for: career), saved)
+        var conflict = command; conflict.target = .runner(base: 1)
+        XCTAssertThrowsError(try store.changeBatter(conflict, for: career))
+    }
+
 }

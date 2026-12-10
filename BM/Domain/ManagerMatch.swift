@@ -14,7 +14,7 @@ struct ManagerMatchRules: Codable, Equatable {
         let pitching = version == 3 && pitchingVersion == 1 && (battingFatigueVersion == nil || battingFatigueVersion == 1)
         let tactics = version == 4 && tacticsVersion == 1 && pitchingVersion == 1
             && (battingFatigueVersion == nil || battingFatigueVersion == 1)
-        let battingChanges = version == 5 && battingChangeVersion == 1 && tacticsVersion == 1 && pitchingVersion == 1
+        let battingChanges = [5, 6].contains(version) && battingChangeVersion == 1 && tacticsVersion == 1 && pitchingVersion == 1
             && (battingFatigueVersion == nil || battingFatigueVersion == 1)
         guard [9, 10, 12].contains(maximumInnings),
               ((((legacy || pitching) && tacticsVersion == nil) || tactics) && battingChangeVersion == nil) || battingChanges else {
@@ -186,7 +186,8 @@ struct ManagerMatchScene: Codable, Equatable {
         for runner in play.runners {
             let expectedID = runner.from == 0 ? event.batterID : game.bases[runner.from - 1]
             guard let expectedID, runner.profile.id == expectedID.uuidString,
-                  runner.profile.responsiblePitcher == event.pitcherID.uuidString,
+                  runner.profile.responsiblePitcher == (runner.from != 0 && game.supportsFieldSubstitutions
+                      ? (game.runnerOriginPitcher(expectedID) ?? event.pitcherID) : event.pitcherID).uuidString,
                   runner.profile.speed == game.battingTeam.player(expectedID)?.abilities.speed else {
                 throw ManagerMatchError.invalidRecord
             }
@@ -304,7 +305,7 @@ struct ManagerMatchGame: Codable, Equatable {
         if rules.tacticsVersion == 1 {
             guard let tactics, tactics.version == 1,
                   tactics.managedTeamID == pitching?.managedTeamID,
-                  tactics.openingPlan == nil || (rules.version == 5 && tactics.managedTeamID != nil),
+                  tactics.openingPlan == nil || ([5, 6].contains(rules.version) && tactics.managedTeamID != nil),
                   tactics.openingPlan?.hasValidFieldingPlacements ?? true,
                   tactics.openingSetupID == nil || tactics.openingPlan != nil else { throw ManagerMatchError.invalidRecord }
         } else if tactics != nil { throw ManagerMatchError.invalidRecord }

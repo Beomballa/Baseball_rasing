@@ -34,6 +34,8 @@ import XCTest
         career = ManagerCareer(id: id, name: career.name, teamID: fixture.homeID, leagueID: career.leagueID,
             startDate: career.startDate, gameDate: career.gameDate)
         var world = try ManagerWorldGeneration.make(for: career)
+        // This pre-coach recovery fixture isolates sleep/rest from optional coach effects.
+        world.coachStaff = nil
         // Make recovery observable; pitcher fatigue stays zero so an 81-pitch
         // strikeout fixture never requires an omitted automatic bullpen decision.
         for index in world.players.indices where world.players[index].role == .batter { world.players[index].fatigue = 30 }

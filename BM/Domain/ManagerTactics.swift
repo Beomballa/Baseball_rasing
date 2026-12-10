@@ -391,7 +391,7 @@ extension ManagerMatchGame {
     }
 
     mutating func recordTacticsChange(_ change: ManagerTacticsChange) throws {
-        guard [4, 5].contains(rules.version), rules.tacticsVersion == 1, !complete,
+        guard [4, 5, 6].contains(rules.version), rules.tacticsVersion == 1, !complete,
               var state = tactics, state.version == 1, let owner = state.managedTeamID, team(owner) != nil,
               change.eventCount == events.count,
               state.changes.last.map({ $0.eventCount <= change.eventCount }) ?? true,

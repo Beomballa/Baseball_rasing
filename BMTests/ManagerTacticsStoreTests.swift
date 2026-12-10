@@ -283,7 +283,7 @@ import XCTest
             expectedGameDate: done.gameDate, kind: .nextGameDate), for: career)
         let (_, start) = try ready(store, career), next = try store.startMatch(start, for: career)
         XCTAssertEqual(next.gameDate, moved.gameDate)
-        XCTAssertEqual(next.play?.activeMatch?.game.rules.version, 5)
+        XCTAssertEqual(next.play?.activeMatch?.game.rules.version, 6)
         XCTAssertNotNil(next.play?.activeMatch?.game.tactics)
         XCTAssertEqual(Array(try XCTUnwrap(next.play?.matches).prefix(5)), matches)
     }

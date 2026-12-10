@@ -24,7 +24,7 @@ import Foundation
         let away = try playTeam(fixture.awayID, in: starting, play: play, confirmation: confirmation, decisions: &decisions)
         let setup = current.preparation?.effectiveTactics(fixture.id)
         let game = try ManagerMatchEngine.make(fixture: fixture, home: home, away: away,
-            rules: ManagerMatchRules(version: 5, maximumInnings: 9,
+            rules: ManagerMatchRules(version: 6, maximumInnings: 9,
                                      battingFatigueVersion: current.training == nil ? nil : 1,
                                      pitchingVersion: 1, tacticsVersion: 1, battingChangeVersion: 1),
             seed: ManagerSeasonPlay.seed(world: current, fixture: fixture), managedTeamID: current.controlledClubID,
@@ -203,12 +203,15 @@ import Foundation
             throw ManagerPlayError.invalidTransition
         }
         var game = play.matches[index].game
-        guard game.canChangeBatter(teamID: current.controlledClubID),
-              game.nextOrder == command.expectedOrderIndex,
-              game.battingTeam.lineup.battingOrder[game.nextOrder] == command.outgoingBatterID else {
-            throw ManagerPlayError.invalidTransition
+        if let target = command.target {
+            guard game.availableFieldSubstitutes(target, teamID: current.controlledClubID)
+                .contains(where: { $0.id == command.incomingBatterID }) else { throw ManagerPlayError.invalidTransition }
+            try ManagerMatchEngine.applyFieldSubstitution(&game, command: command, teamID: current.controlledClubID, target: target)
+        } else {
+            guard game.canChangeBatter(teamID: current.controlledClubID), game.nextOrder == command.expectedOrderIndex,
+                  game.nextBatterID == command.outgoingBatterID else { throw ManagerPlayError.invalidTransition }
+            try ManagerMatchEngine.applyBatterChange(&game, commandID: command.id, incomingID: command.incomingBatterID)
         }
-        try ManagerMatchEngine.applyBatterChange(&game, commandID: command.id, incomingID: command.incomingBatterID)
         let revision = current.revision + 1
         play.matches[index].game = game
         play.receipts.append(ManagerPlayReceipt(command: payload, resultRevision: revision,

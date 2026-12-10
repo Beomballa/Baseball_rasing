@@ -326,7 +326,7 @@ struct ManagerSeasonPlay: Codable, Equatable {
                 try require(receipt.closedDates.isEmpty && receipt.closedFixtureIDs.isEmpty)
                 try require(changes.changes.filter {
                     $0.commandID == value.id && $0.eventCount == count && $0.orderIndex == value.expectedOrderIndex
-                        && $0.outgoingID == value.outgoingBatterID && $0.incomingID == value.incomingBatterID
+                        && $0.outgoingID == value.outgoingBatterID && $0.incomingID == value.incomingBatterID && $0.target == value.target
                 }.count == 1)
                 substitutionCounts[value.fixtureID, default: 0] += 1
             case .date(let value):
@@ -371,7 +371,8 @@ struct ManagerSeasonPlay: Codable, Equatable {
             for (change, command) in zip(changes, commands) {
                 try require(change.commandID == command.id && change.eventCount == command.expectedEventCount
                     && change.orderIndex == command.expectedOrderIndex && change.outgoingID == command.outgoingBatterID
-                    && change.incomingID == command.incomingBatterID && change.teamID == world.controlledClubID)
+                    && change.incomingID == command.incomingBatterID && change.teamID == world.controlledClubID
+                    && change.target == command.target)
             }
         }
         for match in matches where !match.game.fixture.includes(world.controlledClubID) {

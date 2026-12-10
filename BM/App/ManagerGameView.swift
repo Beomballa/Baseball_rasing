@@ -1,5 +1,14 @@
 import SwiftUI
 import QuartzCore
+import UIKit
+
+private enum ManagerFieldSubstitutionMode {
+    case runner, defense
+    var title: String { self == .runner ? "대주자" : "수비 교체" }
+    var targets: [ManagerFieldSubstitutionTarget] {
+        self == .runner ? (1...3).map { .runner(base: $0) } : FieldPosition.allCases.map { .defense($0) }
+    }
+}
 
 /// Saved plate appearances drive the existing field renderer; viewing never runs a new judgement.
 @MainActor struct ManagerGameView: View {
@@ -19,6 +28,9 @@ import QuartzCore
     @State private var selectedBatterID: UUID?
     @State private var batterChangeTab = false
     @State private var batterChangeFailure: String?
+    @State private var fieldSubstitutionMode: ManagerFieldSubstitutionMode?
+    @State private var fieldSubstitutionTarget: ManagerFieldSubstitutionTarget?
+    @State private var fieldSubstitutionNotice: ManagerBattingChange?
     @State private var pendingTactics: ManagerSetTacticsCommand?
     @State private var tacticsDraft = ManagerTacticsPlan.balanced
     @State private var attackDraft: ManagerAttackOrder = .player
@@ -111,6 +123,7 @@ import QuartzCore
     private var sceneFinished: Bool { selectedEvent == nil || elapsed >= sequenceDuration }
     private var shownGame: ManagerMatchGame? {
         guard let game else { return nil }
+        if let live = ManagerSpectatorPlayback.currentFieldProjection(game, atLatestBoundary: atCurrentPosition) { return live }
         if projectionRevision == world.revision, projectionWorldID == world.id, let cachedProjection, cachedProjection.eventNumber == displayedEvent {
             return cachedProjection.displayed(finished: sceneFinished, elapsed: sceneElapsed)
         }
@@ -127,6 +140,9 @@ import QuartzCore
                 header(width: viewport.size.width)
                 if let game, let shownGame {
                     countBar(shownGame)
+                    if let notice = fieldSubstitutionNotice, atCurrentPosition, notice.eventCount == game.events.count {
+                        fieldSubstitutionBanner(notice, in: game)
+                    }
                     GeometryReader { area in
                         let layout = InplayStadiumArt.layout(for: StadiumIdentity(homeTeamID: game.home.teamID), requested: .portrait)
                         let fieldWidth = typeSize.isAccessibilitySize ? viewport.size.width
@@ -480,9 +496,16 @@ import QuartzCore
     private func pitchingButton(_ game: ManagerMatchGame) -> some View {
         dockButton(pendingChange == nil && pendingBatter == nil ? (typeSize.isAccessibilitySize ? "교체" : "선수 교체") : "교체 재시도") {
             guard !tacticsOpen, pendingTactics == nil else { return }
-            pause(); selectedPitcherID = pendingChange?.incomingPitcherID; selectedBatterID = pendingBatter?.incomingBatterID; batterChangeTab = pendingBatter != nil; pitchingOpen = true
+            pause()
+            selectedPitcherID = pendingChange?.incomingPitcherID; selectedBatterID = pendingBatter?.incomingBatterID
+            fieldSubstitutionTarget = pendingBatter?.target
+            if let target = fieldSubstitutionTarget {
+                switch target { case .runner: fieldSubstitutionMode = .runner; case .defense: fieldSubstitutionMode = .defense }
+            } else { fieldSubstitutionMode = nil }
+            batterChangeTab = pendingBatter != nil && fieldSubstitutionMode == nil
+            pitchingOpen = true
         }.disabled(saving || pending != nil || pendingHalf != nil || pendingTactics != nil)
-            .accessibilityLabel(pendingChange == nil && pendingBatter == nil ? "선수 교체 · 투수·불펜 또는 대타" : "교체 재시도").accessibilityIdentifier("managerPitchingOpen")
+            .accessibilityLabel(pendingChange == nil && pendingBatter == nil ? "선수 교체 · 투수, 대타, 대주자, 수비" : "교체 재시도").accessibilityIdentifier("managerPitchingOpen")
     }
 
     private var informationButton: some View {
@@ -1035,6 +1058,15 @@ import QuartzCore
                                 .accessibilityIdentifier("managerGameReload")
                             innings(shownGame)
                             pitchingSummary(shownGame)
+                            if let changes = shownGame.battingChanges?.changes.filter({ $0.target != nil }), !changes.isEmpty {
+                                gameDetails("대주자·수비 교체 내역 \(changes.count)건", identifier: "managerFieldSubstitutionHistory") {
+                                    ForEach(changes, id: \.commandID) { change in
+                                        Text(fieldSubstitutionMessage(change, in: shownGame))
+                                            .managementFont(.helper).fixedSize(horizontal: false, vertical: true)
+                                            .accessibilityIdentifier("managerFieldSubstitutionHistory-" + change.commandID.uuidString)
+                                    }
+                                }.managementFont(.label).padding(12).background(panel)
+                            }
                             gameDetails("주자·플레이 내역", identifier: "managerGamePlayDetailsToggle") {
                                 runners(shownGame)
                                 recentEvents(shownGame)
@@ -1204,7 +1236,7 @@ import QuartzCore
             Color.black.opacity(0.58).ignoresSafeArea().accessibilityHidden(true)
             VStack(spacing: 0) {
                 headerLayout {
-                    Text(batterChangeTab ? "다음 타자 교체" : "불펜·투수 교체")
+                    Text(fieldSubstitutionMode?.title ?? (batterChangeTab ? "다음 타자 교체" : "불펜·투수 교체"))
                         .managementFont(typeSize.isAccessibilitySize ? .label : .sectionTitle).foregroundStyle(gold)
                         .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1213,13 +1245,22 @@ import QuartzCore
                         .accessibilityFocused($pitchingTitleFocused)
                     Text("관전 정지").managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
                 }.padding(12).frame(width: width, alignment: .leading).background(panel)
-                HStack(spacing: 8) {
-                    substitutionTab("투수", selected: !batterChangeTab) { batterChangeTab = false }
-                        .accessibilityIdentifier("managerSubstitutionPitcherTab")
-                    substitutionTab("대타", selected: batterChangeTab) { batterChangeTab = true }
-                        .accessibilityIdentifier("managerSubstitutionBatterTab")
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: typeSize.isAccessibilitySize ? 2 : 4), spacing: 6) {
+                    substitutionTab("투수", selected: fieldSubstitutionMode == nil && !batterChangeTab) {
+                        fieldSubstitutionMode = nil; fieldSubstitutionTarget = nil; selectedBatterID = nil; batterChangeTab = false
+                    }.accessibilityIdentifier("managerSubstitutionPitcherTab")
+                    substitutionTab("대타", selected: fieldSubstitutionMode == nil && batterChangeTab) {
+                        fieldSubstitutionMode = nil; fieldSubstitutionTarget = nil; selectedBatterID = nil; batterChangeTab = true
+                    }.accessibilityIdentifier("managerSubstitutionBatterTab")
+                    substitutionTab("대주자", selected: fieldSubstitutionMode == .runner) { selectFieldMode(.runner) }
+                        .accessibilityIdentifier("managerSubstitutionRunnerTab")
+                    substitutionTab("수비 교체", selected: fieldSubstitutionMode == .defense) { selectFieldMode(.defense) }
+                        .accessibilityIdentifier("managerSubstitutionDefenseTab")
                 }.padding(.horizontal, 12).padding(.vertical, 6).background(panel)
-                if batterChangeTab {
+                if let fieldSubstitutionMode {
+                    fieldSubstitutionBody(fieldSubstitutionMode, width: width)
+                    fieldSubstitutionFooter(fieldSubstitutionMode, width: width)
+                } else if batterChangeTab {
                     pinchHitterBody(width: width)
                     pinchHitterFooter(width: width)
                 } else {
@@ -1353,7 +1394,7 @@ import QuartzCore
                         }
                     }
                     gameDetails("대타 규칙·교체 내역", identifier: "managerBatterChangeDetailsToggle") {
-                        Text("같은 타순과 수비 위치를 승계합니다. DH에는 야수를 투입할 수 있습니다. 내려간 선수는 다시 출전할 수 없으며 대주자·별도 수비 교체는 지원하지 않습니다.")
+                        Text("같은 타순과 수비 위치를 승계합니다. DH에는 야수를 투입할 수 있습니다. 내려간 선수는 다시 출전할 수 없습니다.")
                             .managementFont(.helper).fixedSize(horizontal: false, vertical: true)
                         ForEach(Array((game.battingChanges?.changes ?? []).enumerated()), id: \.offset) { _, change in
                             Text("\(change.orderIndex + 1)번 · " + playerName(change.outgoingID, game: game) + " → " + playerName(change.incomingID, game: game))
@@ -1363,6 +1404,259 @@ import QuartzCore
                 }
             }.padding(12).frame(width: width, alignment: .leading)
         }.frame(width: width).accessibilityIdentifier("managerBatterChangeScroll")
+    }
+
+    private func selectFieldMode(_ mode: ManagerFieldSubstitutionMode) {
+        fieldSubstitutionMode = mode; batterChangeTab = false; fieldSubstitutionTarget = nil
+        selectedBatterID = nil; batterChangeFailure = nil
+    }
+
+    private func fieldSubstitutionWindowText(_ mode: ManagerFieldSubstitutionMode, game: ManagerMatchGame) -> String {
+        if game.complete { return "경기가 끝났습니다. 저장된 교체 내역을 확인해 주세요." }
+        if !game.supportsFieldSubstitutions { return "이 경기는 이전 규칙을 유지합니다. 새 경기부터 이 교체를 사용할 수 있습니다." }
+        if !game.isFieldSubstitutionWindow(mode.targets[0], teamID: world.controlledClubID) {
+            return mode == .runner ? "우리 공격의 다음 타석 시작 전에 대주자를 넣을 수 있습니다."
+                : "우리 수비 반이닝의 첫 타석 시작 전에 수비를 교체할 수 있습니다."
+        }
+        if mode == .runner && game.bases.allSatisfy({ $0 == nil }) { return "현재 루에 주자가 없습니다." }
+        return mode == .runner ? "주자가 있는 루를 누르세요. 출루 기록과 책임 투수는 그대로입니다."
+            : "수비 위치를 누르세요. 새 선수가 해당 자리와 타순을 이어받습니다."
+    }
+
+    private func chooseFieldTarget(_ target: ManagerFieldSubstitutionTarget) {
+        guard !saving, pendingBatter == nil else { return }
+        fieldSubstitutionTarget = target; selectedBatterID = nil
+    }
+
+    private func fieldSubstitutionBody(_ mode: ManagerFieldSubstitutionMode, width: CGFloat) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                if let game {
+                    Text(mode.title + " · " + halfLabel(game.half)).managementFont(.label).foregroundStyle(gold)
+                        .accessibilityIdentifier("managerFieldSubstitutionState")
+                        .accessibilityValue(ManagerInfoDisplay.qaValue([
+                            "stadium": game.home.teamID, "half": String(game.half), "bases": game.bases.map { $0?.uuidString ?? "" }.joined(separator: ","),
+                            "selected": selectedBatterID?.uuidString ?? "", "target": fieldSubstitutionTarget?.id ?? "",
+                            "pendingCommandID": pendingBatter?.id.uuidString ?? "", "revision": String(world.revision),
+                            "window": String(game.isFieldSubstitutionWindow(mode.targets[0], teamID: world.controlledClubID))
+                        ]))
+                    if let batterChangeFailure {
+                        Text(batterChangeFailure).managementFont(.helper).foregroundStyle(Color(hex: 0xffcbab))
+                            .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("managerFieldSubstitutionFailure")
+                    }
+                    if !atCurrentPosition {
+                        Text("최신 플레이가 끝난 뒤에만 선수 교체를 저장할 수 있습니다.")
+                            .managementFont(.body).fixedSize(horizontal: false, vertical: true)
+                        Button("현재 플레이 마치고 교체") { showLatest(game) }
+                            .buttonStyle(ManagementButtonStyle(variant: .secondary))
+                            .accessibilityIdentifier("managerFieldSubstitutionFinishScene").disabled(saving || pendingBatter != nil)
+                    } else {
+                        Text(fieldSubstitutionWindowText(mode, game: game)).managementFont(.helper).fixedSize(horizontal: false, vertical: true)
+                        if !game.complete && game.supportsFieldSubstitutions {
+                            fieldSubstitutionMap(mode, game: game, width: width - 24)
+                            if typeSize.isAccessibilitySize {
+                                gameDetails("위치 목록으로 고르기", identifier: "managerFieldSubstitutionTargetList") {
+                                    ForEach(mode.targets) { target in
+                                        if let slot = game.fieldSubstitutionSlot(target, teamID: world.controlledClubID),
+                                           !game.availableFieldSubstitutes(target, teamID: world.controlledClubID).isEmpty {
+                                            Button(target.label + " · " + slot.player.name) { chooseFieldTarget(target) }
+                                                .buttonStyle(ManagementButtonStyle(variant: .secondary))
+                                                .disabled(saving || pendingBatter != nil)
+                                                .accessibilityIdentifier("managerFieldTargetList-" + target.id)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if let target = fieldSubstitutionTarget,
+                           let slot = game.fieldSubstitutionSlot(target, teamID: world.controlledClubID) {
+                            HStack(spacing: 10) {
+                                ManagerRosterPortrait(player: slot.player, size: 45).accessibilityHidden(true)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text("\(target.label) · \(slot.player.name)").managementFont(.label)
+                                    Text("\(slot.orderIndex + 1)번 타순 · " + fieldPositionLabel(slot.position) + " 승계")
+                                        .managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
+                                }.fixedSize(horizontal: false, vertical: true)
+                                Spacer(minLength: 0)
+                            }.padding(9).background(panel).accessibilityElement(children: .combine)
+                                .accessibilityIdentifier("managerFieldSubstitutionOutgoing")
+                            let candidates = game.availableFieldSubstitutes(target, teamID: world.controlledClubID)
+                            Text("교체 후보 \(candidates.count)명").managementFont(.label).foregroundStyle(gold)
+                            if candidates.isEmpty {
+                                Text(slot.position == "DH" ? "투입할 수 있는 미사용 야수가 없습니다."
+                                     : "같은 주포지션의 미사용 야수가 없습니다.").managementFont(.helper)
+                            }
+                            ForEach(candidates) { player in
+                                fieldSubstitutionCandidate(player, target: target, recommended: candidates.first?.id == player.id)
+                            }
+                        } else if game.isFieldSubstitutionWindow(mode.targets[0], teamID: world.controlledClubID) {
+                            Text("교체할 위치를 먼저 고르세요.").managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
+                        }
+                    }
+                }
+            }.padding(12).frame(width: width, alignment: .leading)
+        }.frame(width: width).accessibilityIdentifier("managerFieldSubstitutionScroll")
+    }
+
+    private func fieldSubstitutionMap(_ mode: ManagerFieldSubstitutionMode, game: ManagerMatchGame, width: CGFloat) -> some View {
+        let stadium = StadiumIdentity(homeTeamID: game.home.teamID)
+        let layout = InplayStadiumArt.layout(for: stadium, requested: .portrait)
+        let full = CGSize(width: max(1, width), height: max(1, width) / layout.aspectRatio)
+        // Crop the same art without stretching it. All pins are projected in the uncropped coordinates first.
+        let cropTop = full.height * 0.17, cropHeight = full.height * 0.75
+        return ZStack(alignment: .topLeading) {
+            Canvas { context, size in
+                var art = context
+                art.clip(to: Path(CGRect(origin: .zero, size: size)))
+                art.translateBy(x: 0, y: -cropTop)
+                let board = InplayStadiumArt.draw(in: art, size: full, stadium: stadium)
+                InplayStadiumArt.drawScore("\(game.awayScore) : \(game.homeScore)", in: art, size: full, board: board, homeRun: false)
+            }.frame(width: full.width, height: cropHeight).accessibilityHidden(true)
+            ForEach(mode.targets) { target in
+                let location: FieldPoint = switch target {
+                case .runner(let base): DetailedFieldRules.bases[base]
+                case .defense(let position): fieldSubstitutionPosition(position, game: game)
+                }
+                let point = InplayFieldProjection.point(location, size: full)
+                let slot = game.fieldSubstitutionSlot(target, teamID: world.controlledClubID)
+                let selected = fieldSubstitutionTarget == target
+                let canSelect = slot != nil && !game.availableFieldSubstitutes(target, teamID: world.controlledClubID).isEmpty
+                let emptyRunner: Bool = switch target {
+                case .runner(let base): game.bases[base - 1] == nil
+                case .defense: false
+                }
+                let marker: String = switch target {
+                case .runner: target.label
+                case .defense(let position): position.rawValue
+                }
+                Button { chooseFieldTarget(target) } label: {
+                    VStack(spacing: 1) {
+                        Text(marker).font(.system(size: 11, weight: .heavy, design: .monospaced))
+                        if let slot { Text("#\(slot.player.number)").font(.system(size: 9, weight: .bold, design: .monospaced)) }
+                    }.frame(width: 44, height: 44)
+                        .foregroundStyle(selected ? Color(hex: 0x202721) : ink)
+                        .background(selected ? gold : Color(hex: 0x142d35).opacity(canSelect ? 0.96 : 0.78), in: RoundedRectangle(cornerRadius: 7))
+                        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(selected ? gold : ManagerInfoPalette.muted.opacity(canSelect ? 0.9 : 0.55),
+                                                                                 lineWidth: selected ? 2 : 1))
+                        .contentShape(Rectangle())
+                }.buttonStyle(.plain).disabled(!canSelect || saving || pendingBatter != nil)
+                    .accessibilityLabel(target.label + (slot.map { ", \($0.player.name)" + (canSelect ? "" : ", 후보 없음") } ?? (emptyRunner ? ", 주자 없음" : ", 교체 불가")))
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    .accessibilityIdentifier("managerFieldTarget-" + target.id)
+                    .position(x: min(full.width - 23, max(23, point.x)), y: min(cropHeight - 23, max(23, point.y - cropTop)))
+                    .zIndex(selected ? 2 : 1)
+            }
+        }.frame(width: full.width, height: cropHeight).clipped()
+            .overlay(Rectangle().strokeBorder(ManagerInfoPalette.rule, lineWidth: 1).allowsHitTesting(false))
+            .accessibilityElement(children: .contain).accessibilityIdentifier("managerFieldSubstitutionStadium")
+    }
+
+    private func fieldSubstitutionPosition(_ position: FieldPosition, game: ManagerMatchGame) -> FieldPoint {
+        guard let index = DetailedFieldRules.names.firstIndex(of: position.rawValue) else { return DetailedFieldRules.bases[0] }
+        return (game.activeTactics?.fieldingPositions ?? DetailedFieldRules.positions)[index]
+    }
+
+    private func fieldSubstitutionCandidate(_ player: ManagerWorldPlayer, target: ManagerFieldSubstitutionTarget,
+                                             recommended: Bool) -> some View {
+        let selected = selectedBatterID == player.id
+        let metric: String = switch target {
+        case .runner: "주루 \(ManagerInfoDisplay.number(player.abilities.speed))"
+        case .defense: "수비 \(ManagerInfoDisplay.number(player.abilities.defense)) · 송구 \(ManagerInfoDisplay.number(player.abilities.arm))"
+        }
+        return Button { selectedBatterID = player.id } label: {
+            HStack(alignment: .center, spacing: 9) {
+                ManagerRosterPortrait(player: player, size: 45).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("#\(player.number) \(player.name)" + (recommended ? " · 추천" : ""))
+                        .managementFont(.label).foregroundStyle(recommended ? gold : ink)
+                    Text(metric + " · 경기 시작 피로 \(player.fatigue)").managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
+                }.fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                if selected { Image(systemName: "checkmark.circle.fill").foregroundStyle(gold).accessibilityHidden(true) }
+            }.padding(9).frame(maxWidth: .infinity, minHeight: 48, alignment: .leading).background(panel)
+                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(selected ? gold : recommended ? gold.opacity(0.56) : ManagerInfoPalette.rule,
+                                                                          lineWidth: selected ? 2 : 1))
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).disabled(saving || pendingBatter != nil)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .accessibilityIdentifier("managerFieldSubstitutionOption-" + player.id.uuidString)
+    }
+
+    private var canConfirmFieldSubstitution: Bool {
+        guard !saving, pendingChange == nil, pendingTactics == nil, atCurrentPosition, let game,
+              let target = fieldSubstitutionTarget, let selectedBatterID else { return false }
+        return game.availableFieldSubstitutes(target, teamID: world.controlledClubID).contains { $0.id == selectedBatterID }
+    }
+
+    private func fieldSubstitutionFooter(_ mode: ManagerFieldSubstitutionMode, width: CGFloat) -> some View {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 6)) : AnyLayout(HStackLayout(spacing: 8))
+        return VStack(alignment: .leading, spacing: 6) {
+            if let target = fieldSubstitutionTarget, let game, let selectedBatterID {
+                Text("\(target.label) · " + playerName(selectedBatterID, game: game) + " 투입 예정")
+                    .managementFont(.helper).fixedSize(horizontal: false, vertical: true)
+            }
+            layout {
+                fieldSubstitutionAction(pendingBatter == nil ? "교체 취소" : "인플레이로 돌아가기", primary: false, action: cancelPitching)
+                    .disabled(saving).accessibilityIdentifier("managerFieldSubstitutionCancel")
+                fieldSubstitutionAction(pendingBatter == nil ? mode.title + " 확정" : "저장 재시도", primary: true, action: confirmFieldSubstitution)
+                    .disabled(!canConfirmFieldSubstitution).accessibilityIdentifier("managerFieldSubstitutionConfirm")
+            }
+        }.padding(12).frame(width: width).fixedSize(horizontal: false, vertical: true).layoutPriority(1).background(panel)
+    }
+
+    private func fieldSubstitutionAction(_ title: String, primary: Bool, action: @escaping () -> Void) -> some View {
+        let active = primary ? canConfirmFieldSubstitution : !saving
+        return Button(action: action) {
+            Label(title, systemImage: primary ? "checkmark" : "xmark").managementFont(.label)
+                .fixedSize(horizontal: false, vertical: true).padding(8)
+                .frame(maxWidth: .infinity, minHeight: 48)
+                .foregroundStyle(primary && active ? Color(hex: 0x202721) : active ? ink : ManagerInfoPalette.muted)
+                .background(primary && active ? gold : Color(hex: 0x243947), in: RoundedRectangle(cornerRadius: 7))
+                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(primary && active ? gold : Color(hex: 0x7591a0), lineWidth: 1))
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
+
+    private func confirmFieldSubstitution() {
+        guard canConfirmFieldSubstitution, let game, let target = fieldSubstitutionTarget,
+              let slot = game.fieldSubstitutionSlot(target, teamID: world.controlledClubID), let selectedBatterID else { return }
+        let command = pendingBatter ?? ManagerChangeBatterCommand(id: UUID(), expectedRevision: world.revision,
+            expectedGameDate: world.gameDate, fixtureID: fixtureID, expectedEventCount: game.events.count,
+            expectedOrderIndex: slot.orderIndex, outgoingBatterID: slot.player.id, incomingBatterID: selectedBatterID, target: target)
+        pendingBatter = command; saving = true
+        defer { saving = false }
+        do {
+            let saved = try commandStore.changeBatter(command, for: career)
+            world = saved; pendingBatter = nil; self.selectedBatterID = nil; batterChangeFailure = nil
+            pitchingOpen = false; onChange(saved)
+            if let match = saved.play?.match(fixtureID: fixtureID)?.game,
+               let notice = match.battingChanges?.changes.last, notice.commandID == command.id {
+                fieldSubstitutionNotice = notice
+                UIAccessibility.post(notification: .announcement, argument: fieldSubstitutionMessage(notice, in: match))
+            }
+        } catch {
+            batterChangeFailure = "교체를 저장하지 못했습니다. 선택을 유지했습니다. 같은 교체를 다시 시도해 주세요.\n" + error.localizedDescription
+        }
+    }
+
+    private func fieldPositionLabel(_ position: String) -> String {
+        position == "DH" ? "지명타자" : FieldPosition(rawValue: position)?.label ?? position
+    }
+
+    private func fieldSubstitutionMessage(_ change: ManagerBattingChange, in game: ManagerMatchGame) -> String {
+        guard let target = change.target else { return "" }
+        return "\(halfLabel(change.half ?? game.half)) · \(target.title) · \(target.label)\n"
+            + playerName(change.outgoingID, game: game) + " 대신 " + playerName(change.incomingID, game: game)
+            + " · \(change.orderIndex + 1)번 \(fieldPositionLabel(change.position)) 승계"
+    }
+
+    private func fieldSubstitutionBanner(_ change: ManagerBattingChange, in game: ManagerMatchGame) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text("장내 안내 · 교체 완료").managementFont(.label).foregroundStyle(gold)
+            Text(fieldSubstitutionMessage(change, in: game)).managementFont(.helper).fixedSize(horizontal: false, vertical: true)
+        }.padding(.vertical, 7).padding(.horizontal, 12).frame(maxWidth: .infinity, alignment: .leading).background(panel)
+            .overlay(alignment: .leading) { Rectangle().fill(gold).frame(width: 3).accessibilityHidden(true) }
+            .accessibilityElement(children: .combine).accessibilityIdentifier("managerFieldSubstitutionNotice")
     }
 
     private func batterComparison(_ player: ManagerWorldPlayer) -> some View {
@@ -1483,7 +1777,7 @@ import QuartzCore
     private func cancelPitching() {
         pitchingOpen = false
         if pendingChange == nil { selectedPitcherID = nil; changeFailure = nil }
-        if pendingBatter == nil { selectedBatterID = nil; batterChangeFailure = nil }
+        if pendingBatter == nil { selectedBatterID = nil; fieldSubstitutionTarget = nil; batterChangeFailure = nil }
     }
 
     private func confirmPitcher() {
@@ -1681,6 +1975,7 @@ import QuartzCore
         terminalStill = false
         if replaying || !sceneFinished { displayedEvent = max(0, (displayedEvent ?? game.events.count) - 1) }
         else { displayedEvent = game.events.last?.number }
+        fieldSubstitutionNotice = nil
         replaying = true; elapsed = 0; segmentHalf = nil; scoreboardOverride = nil
         resetCues()
     }
@@ -1854,7 +2149,8 @@ import QuartzCore
         do {
             guard let saved = try commandStore.load(for: career) else { throw ManagerWorldError.missingWorld }
             world = saved; pending = nil; pendingHalf = nil; pendingChange = nil; pendingTactics = nil; tacticsFailure = nil; pendingBatter = nil; selectedBatterID = nil; batterChangeFailure = nil; selectedPitcherID = nil; scoreboardOverride = nil
-            pitchingOpen = false; failure = nil; changeFailure = nil; replaying = false; segmentHalf = nil
+            pitchingOpen = false; fieldSubstitutionNotice = nil; fieldSubstitutionTarget = nil; fieldSubstitutionMode = nil
+            failure = nil; changeFailure = nil; replaying = false; segmentHalf = nil
             if let savedGame = saved.play?.match(fixtureID: fixtureID)?.game,
                let event = savedGame.events.last, event.presentation != nil {
                 displayedEvent = event.number
@@ -1966,6 +2262,18 @@ import QuartzCore
         values["lastBattingChangeIncoming"] = game.battingChanges?.changes.last?.incomingID.uuidString ?? ""
         values["lastBattingChangeOutgoing"] = game.battingChanges?.changes.last?.outgoingID.uuidString ?? ""
         values["lastEventBatterID"] = game.events.last?.batterID.uuidString ?? ""
+        if game.supportsFieldSubstitutions {
+            let change = game.battingChanges?.changes.last
+            values["fieldChangeTarget"] = change?.target?.id ?? ""
+            values["fieldChangeSlot"] = change.flatMap { $0.target == nil ? nil : String($0.orderIndex + 1) } ?? ""
+            values["fieldChangeOriginPitcher"] = change?.responsiblePitcherID?.uuidString ?? ""
+            values["fieldChangeLastBasesBefore"] = game.events.last?.basesBefore.map { $0?.uuidString ?? "" }.joined(separator: ",") ?? ""
+            values["fieldChangeActualDefender"] = change.flatMap { record in
+                guard case .defense(let position)? = record.target, let event = game.events.last,
+                      record.eventCount <= event.number else { return nil }
+                return game.effectiveTeam(teamID: record.teamID, atEventCount: event.number)?.lineup.defense[position.rawValue]?.uuidString
+            } ?? ""
+        }
         values["tacticsPolicy"] = game.rules.tacticsVersion.map(String.init) ?? ""
         values["tacticsChangeCount"] = String(game.tactics?.changes.count ?? 0)
         values["lastTacticsCommandID"] = game.tactics?.changes.last?.commandID.uuidString ?? ""

@@ -14,7 +14,7 @@ import XCTest
         proof.name = "isolated-host-arguments"; proof.lifetime = .keepAlways; add(proof)
     }
 
-    private func game(policy: Bool = true, position: String = "DH", managed: Bool = true) throws -> ManagerMatchGame {
+    private func game(policy: Bool = true, position: String = "DH", managed: Bool = true, fieldPolicy: Bool = false) throws -> ManagerMatchGame {
         let career = ManagerCareer(id: UUID(uuidString: "A3570000-0000-4000-8000-000000000005")!, name: "한지훈",
             teamID: "pro-stars", leagueID: "domestic-first", startDate: "2026-04-01", gameDate: "2026-04-01")
         let world = try ManagerWorldGeneration.make(for: career), fixture = try XCTUnwrap(world.fixtures.first)
@@ -36,11 +36,14 @@ import XCTest
                 if position == "DH" { outgoing = dh }
                 else { outgoing = try XCTUnwrap(lineup.defense[position]) }
                 lineup.battingOrder.removeAll { $0 == outgoing }; lineup.battingOrder.insert(outgoing, at: 0)
+                if fieldPolicy && position == "C" {
+                    lineup.battingOrder.removeAll { $0 == dh }; lineup.battingOrder.insert(dh, at: 1)
+                }
             }
             return ManagerMatchTeam(teamID: id, players: roster, lineup: lineup, starterID: lineup.rotation[0])
         }
         return try ManagerMatchEngine.make(fixture: fixture, home: team(fixture.homeID), away: team(fixture.awayID),
-            rules: ManagerMatchRules(version: policy ? 5 : 4, maximumInnings: 9, battingFatigueVersion: 1,
+            rules: ManagerMatchRules(version: fieldPolicy ? 6 : policy ? 5 : 4, maximumInnings: 9, battingFatigueVersion: 1,
                 pitchingVersion: 1, tacticsVersion: 1, battingChangeVersion: policy ? 1 : nil),
             seed: ManagerSeasonPlay.seed(world: world, fixture: fixture), managedTeamID: managed ? fixture.awayID : nil)
     }
@@ -184,4 +187,106 @@ import XCTest
         }
         XCTAssertEqual(current.home, legacy.home); XCTAssertEqual(current.away, legacy.away)
     }
+
+    private func fieldCommand(_ game: ManagerMatchGame, _ target: ManagerFieldSubstitutionTarget,
+                              incoming: UUID) throws -> ManagerChangeBatterCommand {
+        let slot = try XCTUnwrap(game.fieldSubstitutionSlot(target, teamID: game.away.teamID))
+        return .init(id: UUID(), expectedRevision: 0, expectedGameDate: game.fixture.date, fixtureID: game.fixture.id,
+                     expectedEventCount: game.events.count, expectedOrderIndex: slot.orderIndex,
+                     outgoingBatterID: slot.player.id, incomingBatterID: incoming, target: target)
+    }
+
+    private func recordCheckedWalk(_ game: inout ManagerMatchGame) throws {
+        let batter = try XCTUnwrap(game.nextBatterID), pitcher = game.currentPitcherID(for: game.defendingTeam)
+        let bases = ManagerMatchGame.walk(game.bases, batter: batter), pitches = Array(repeating: ManagerMatchPitch.ball, count: 4)
+        var event = ManagerMatchEvent(number: game.events.count, half: game.half, batterID: batter, pitcherID: pitcher,
+            pitches: pitches, outcome: .walk, outsBefore: game.outs, outsAdded: 0, basesBefore: game.bases,
+            basesAfter: bases.bases, scored: bases.scored, retired: [], rbi: bases.scored.count, fielderID: nil,
+            rngBefore: game.rngState, rngAfter: ManagerMatchEvent.expectedRNGAfter(before: game.rngState, pitches: pitches, outcome: .walk))
+        event.tactics = game.activeTactics
+        try game.record(event)
+    }
+
+    func testPinchRunnerRetainsReachAndPitcherAndUsesNewRunnerInActualPlay() throws {
+        // This checked four-walk vector isolates run responsibility from simulation randomness.
+        var sample = try game(fieldPolicy: true)
+        for _ in 0..<3 { try recordCheckedWalk(&sample) }
+        let target = ManagerFieldSubstitutionTarget.runner(base: 3), base = 3
+        let incoming = try XCTUnwrap(sample.availableFieldSubstitutes(target, teamID: sample.away.teamID).first)
+        var actualNextPA = sample
+        try ManagerMatchEngine.applyFieldSubstitution(&actualNextPA, command: fieldCommand(sample, target, incoming: incoming.id),
+                                                       teamID: sample.away.teamID, target: target)
+        try ManagerMatchEngine.advancePlateAppearance(&actualNextPA, capturePresentation: true)
+        XCTAssertEqual(actualNextPA.events.last?.basesBefore[base - 1], incoming.id)
+        let before = sample, slot = try XCTUnwrap(sample.fieldSubstitutionSlot(target, teamID: sample.away.teamID))
+        let command = try fieldCommand(sample, target, incoming: incoming.id)
+        let origin = try XCTUnwrap(sample.events.last { $0.half == sample.half && $0.batterID == slot.player.id && $0.basesAfter.contains(slot.player.id) })
+        try ManagerMatchEngine.applyFieldSubstitution(&sample, command: command, teamID: sample.away.teamID, target: target)
+        XCTAssertEqual(sample.bases[base - 1], incoming.id); XCTAssertEqual(sample.nextBatterID, before.nextBatterID)
+        XCTAssertEqual(sample.events, before.events); XCTAssertEqual(sample.rngState, before.rngState)
+        XCTAssertEqual(sample.battingChanges?.changes.last?.responsiblePitcherID, origin.pitcherID)
+        XCTAssertEqual(sample.runnerOriginPitcher(incoming.id), origin.pitcherID)
+        XCTAssertEqual(sample.battingTeam.lineup.battingOrder[slot.orderIndex], incoming.id)
+        XCTAssertFalse(sample.availableFieldSubstitutes(target, teamID: sample.away.teamID).contains { $0.id == slot.player.id })
+        XCTAssertEqual(ManagerSpectatorPlayback.displayedGame(sample, eventNumber: before.events.last?.number, finished: true).bases, before.bases)
+        try recordCheckedWalk(&sample)
+        XCTAssertEqual(sample.events.last?.basesBefore[base - 1], incoming.id)
+        XCTAssertTrue(try XCTUnwrap(sample.events.last).scored.contains(incoming.id))
+        XCTAssertTrue(try XCTUnwrap(sample.appearedBatterIDs(teamID: sample.away.teamID)).contains(incoming.id))
+        XCTAssertEqual(Array(sample.events.dropLast()), before.events)
+        let reopened = try JSONDecoder().decode(ManagerMatchGame.self, from: JSONEncoder().encode(sample))
+        XCTAssertEqual(reopened, sample); try reopened.validate()
+    }
+
+    func testDefenseAndV5RejectWrongPositionReentryAndMidHalf() throws {
+        var sample = try game(position: "C", fieldPolicy: true)
+        let target = ManagerFieldSubstitutionTarget.defense(.catcher)
+        XCTAssertFalse(sample.isFieldSubstitutionWindow(target, teamID: sample.away.teamID))
+        try ManagerMatchEngine.advanceHalfInning(&sample)
+        let before = sample, team = sample.away.teamID
+        let slot = try XCTUnwrap(sample.fieldSubstitutionSlot(target, teamID: team))
+        let candidates = sample.availableFieldSubstitutes(target, teamID: team)
+        let incoming = try XCTUnwrap(candidates.first)
+        let wrong = try XCTUnwrap(sample.away.players.first { $0.role == .batter && $0.position != "C" && !sample.defendingTeam.lineup.battingOrder.contains($0.id) })
+        XCTAssertThrowsError(try ManagerMatchEngine.applyFieldSubstitution(&sample, command: fieldCommand(sample, target, incoming: wrong.id), teamID: team, target: target))
+        XCTAssertEqual(sample, before)
+        try ManagerMatchEngine.applyFieldSubstitution(&sample, command: fieldCommand(sample, target, incoming: incoming.id), teamID: team, target: target)
+        XCTAssertEqual(sample.defendingTeam.lineup.defense["C"], incoming.id)
+        XCTAssertEqual(sample.defendingTeam.lineup.battingOrder[slot.orderIndex], incoming.id)
+        XCTAssertEqual(sample.events, before.events); XCTAssertEqual(sample.rngState, before.rngState)
+        XCTAssertEqual(sample.currentPitcherID(for: sample.defendingTeam), before.currentPitcherID(for: before.defendingTeam))
+        XCTAssertFalse(sample.availableFieldSubstitutes(target, teamID: team).contains { $0.id == slot.player.id })
+        try ManagerMatchEngine.advancePlateAppearance(&sample, capturePresentation: true)
+        XCTAssertFalse(sample.isFieldSubstitutionWindow(target, teamID: team))
+        XCTAssertEqual(sample.effectiveTeam(teamID: team, atEventCount: try XCTUnwrap(sample.events.last).number)?.lineup.defense["C"], incoming.id)
+        try sample.validate()
+        var legacy = try game(position: "C")
+        try ManagerMatchEngine.advanceHalfInning(&legacy)
+        XCTAssertFalse(legacy.isFieldSubstitutionWindow(target, teamID: legacy.away.teamID))
+        XCTAssertTrue(legacy.availableFieldSubstitutes(target, teamID: legacy.away.teamID).isEmpty)
+        try legacy.validate()
+    }
+
+
+    func testCurrentProjectionKeepsPendingRunnerAfterAnotherSameBoundaryChange() throws {
+        var original = try game(position: "C", fieldPolicy: true)
+        try recordCheckedWalk(&original)
+        let team = original.away.teamID, base = 1
+        let target = ManagerFieldSubstitutionTarget.runner(base: base)
+        let substitute = try XCTUnwrap(original.availableFieldSubstitutes(target, teamID: team).first)
+        var current = original
+        try ManagerMatchEngine.applyFieldSubstitution(&current, command: fieldCommand(original, target, incoming: substitute.id),
+                                                      teamID: team, target: target)
+        let nextBatter = try XCTUnwrap(current.availablePinchHitters(teamID: team).first)
+        try ManagerMatchEngine.applyBatterChange(&current, commandID: UUID(), incomingID: nextBatter.id)
+        XCTAssertNil(current.battingChanges?.changes.last?.target)
+        XCTAssertNil(ManagerSpectatorPlayback.currentFieldProjection(current, atLatestBoundary: false))
+        XCTAssertEqual(ManagerSpectatorPlayback.currentFieldProjection(current, atLatestBoundary: true), current)
+        XCTAssertEqual(current.bases[base - 1], substitute.id)
+        let past = ManagerSpectatorPlayback.displayedGame(current, eventNumber: original.events.last?.number, finished: true)
+        XCTAssertEqual(past.bases, original.bases)
+        XCTAssertEqual(past.battingChanges?.changes.count, 0)
+        try current.validate()
+    }
+
 }

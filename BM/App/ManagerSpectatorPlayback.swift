@@ -250,6 +250,14 @@ enum ManagerSpectatorPlayback {
             defenderSpeeds: speeds, ownDefender: ownFielding ? 0 : nil, scoreBefore: .init(home: home, away: away))
     }
 
+    /// Use the official lineup and bases only at the latest completed display boundary. A different
+    /// order saved after the field replacement at the same event count must not hide that replacement.
+    static func currentFieldProjection(_ game: ManagerMatchGame, atLatestBoundary: Bool) -> ManagerMatchGame? {
+        guard atLatestBoundary, game.battingChanges?.changes.reversed()
+            .prefix(while: { $0.eventCount == game.events.count }).contains(where: { $0.target != nil }) == true else { return nil }
+        return game
+    }
+
     static func displayedGame(_ game: ManagerMatchGame, eventNumber: Int?, finished: Bool, elapsed: Double = 0) -> ManagerMatchGame {
         guard let eventNumber, game.events.indices.contains(eventNumber) else { return game }
         let count = min(game.events.count, eventNumber + (finished ? 1 : 0))
@@ -259,7 +267,14 @@ enum ManagerSpectatorPlayback {
             battingChanges.changes = battingChanges.changes.filter { $0.eventCount <= eventNumber }
             shown.battingChanges = battingChanges
         }
-        if count == game.events.count { return shown }
+        if count == game.events.count {
+            if let last = game.events.last, last.half == game.half,
+               (game.battingChanges?.changes.contains { change in
+                   guard change.eventCount == count, let target = change.target, case .runner = target else { return false }
+                   return true
+               } ?? false) { shown.bases = last.basesAfter }
+            return shown
+        }
         shown.events = Array(game.events.prefix(count))
         shown.homeScore = shown.events.filter { !$0.half.isMultiple(of: 2) }.reduce(0) { $0 + $1.scored.count }
         shown.awayScore = shown.events.filter { $0.half.isMultiple(of: 2) }.reduce(0) { $0 + $1.scored.count }
