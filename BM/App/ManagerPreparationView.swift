@@ -91,11 +91,11 @@ import SwiftUI
         world.nextFixture.map { world.play?.match(fixtureID: $0.id) != nil } ?? false
     }
     private var nextStarter: ManagerWorldPlayer? {
-        if let savedID = world.play?.nextStarters[career.teamID] {
+        if let savedID = world.play?.nextStarters[world.controlledClubID] {
             return roster.first { $0.id == savedID }
         }
         guard draft.rotation.compactMap({ $0 }).count == 5, Set(draft.rotation.compactMap { $0 }).count == 5 else { return nil }
-        guard let id = world.nextRotationStarter(in: draft.lineup, teamID: career.teamID) else { return nil }
+        guard let id = world.nextRotationStarter(in: draft.lineup, teamID: world.controlledClubID) else { return nil }
         return roster.first { $0.id == id }
     }
     private var defaultsMatch: Bool { world.preparation?.defaults?.lineup == draft.lineup }

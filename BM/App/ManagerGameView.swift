@@ -413,7 +413,7 @@ import QuartzCore
     private func spectatorScene(_ official: ManagerMatchGame, shown: ManagerMatchGame, width: CGFloat) -> some View {
         VStack(spacing: 0) {
             ManagerInplaySceneView(game: official, event: selectedEvent, elapsed: min(sceneElapsed, sceneDuration),
-                                   width: width, managedTeamID: career.teamID,
+                                   width: width, managedTeamID: world.controlledClubID,
                                    stadiumOverlay: AnyView(stadiumScoreboard(shown, fieldWidth: width)), pitch: pitchFrame,
                                    onPitchPreparationCompleted: { preparedPitchEvent = $0 },
                                    stillFrameTime: terminalStill && !replaying ? min(sceneElapsed, sceneDuration) : nil)
@@ -448,7 +448,7 @@ import QuartzCore
                     Text(event.outcome.label + (event.scored.isEmpty ? "" : " · \(event.scored.count)득점"))
                         .foregroundStyle(gold).accessibilityIdentifier("managerSpectatorOutcome")
                 } else {
-                    Text(replaying ? "이전 플레이" : playing ? "관전 중" : official.canChangePitcher(teamID: career.teamID) && sceneFinished
+                    Text(replaying ? "이전 플레이" : playing ? "관전 중" : official.canChangePitcher(teamID: world.controlledClubID) && sceneFinished
                          ? "우리 수비 시작 전 · 불펜 확인" : "일시정지")
                 }
                 Spacer(minLength: 0)
@@ -540,12 +540,12 @@ import QuartzCore
 
     private func tacticsButton(_ game: ManagerMatchGame) -> some View {
         dockButton(pendingTactics == nil ? "전술" : typeSize.isAccessibilitySize ? "재시도" : "전술 재시도",
-                   primary: game.currentTactics(for: career.teamID) != .balanced
+                   primary: game.currentTactics(for: world.controlledClubID) != .balanced
                         || game.queuedAttack != nil || game.queuedFielderOrder != nil) {
             guard !pitchingOpen, !saving, pendingChange == nil, pendingBatter == nil, pending == nil, pendingHalf == nil,
                   !replaying, let live = self.game, !live.complete, live.rules.tacticsVersion == 1 else { return }
             pause()
-            tacticsDraft = game.currentTactics(for: career.teamID)
+            tacticsDraft = game.currentTactics(for: world.controlledClubID)
             if let pendingTactics {
                 tacticsDraft.batting = pendingTactics.batting; tacticsDraft.pitching = pendingTactics.pitching
                 if let defense = pendingTactics.defense { tacticsDraft.defense = defense }
@@ -561,8 +561,8 @@ import QuartzCore
         }.disabled(saving || pending != nil || pendingHalf != nil || pendingChange != nil || pendingBatter != nil || replaying
                    || game.complete || game.rules.tacticsVersion != 1)
             .accessibilityLabel(pendingTactics == nil ? "전술 설정" : "전술 저장 재시도")
-            .accessibilityValue([game.currentTactics(for: career.teamID).batting.label,
-                                 game.currentTactics(for: career.teamID).pitching.label,
+            .accessibilityValue([game.currentTactics(for: world.controlledClubID).batting.label,
+                                 game.currentTactics(for: world.controlledClubID).pitching.label,
                                  savedPersonalOrder(game)].compactMap { $0 }.joined(separator: ", "))
             .accessibilityHint(game.rules.tacticsVersion == 1 ? "다음 타석에 적용할 성향을 정합니다." : "다음 새 경기부터 사용할 수 있습니다.")
             .accessibilityIdentifier("managerTacticsOpen")
@@ -570,8 +570,8 @@ import QuartzCore
 
     private func tacticsAlert(_ game: ManagerMatchGame, in size: CGSize) -> some View {
         let personal = game.tactics?.openingPlan != nil
-        let fielding = personal && game.defendingTeam.teamID == career.teamID
-        let batting = personal && game.battingTeam.teamID == career.teamID
+        let fielding = personal && game.defendingTeam.teamID == world.controlledClubID
+        let batting = personal && game.battingTeam.teamID == world.controlledClubID
         let drawerHeight = max(1, floor(size.height * (typeSize.isAccessibilitySize ? 0.72 : 0.51)))
         let actions = typeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(spacing: 6)) : AnyLayout(HStackLayout(spacing: 8))
@@ -669,7 +669,7 @@ import QuartzCore
                                     width: width, height: height)
             Color.clear
                 .background(alignment: .bottom) {
-                    ManagerInplaySceneView(game: game, event: nil, elapsed: 0, width: width, managedTeamID: career.teamID,
+                    ManagerInplaySceneView(game: game, event: nil, elapsed: 0, width: width, managedTeamID: world.controlledClubID,
                         showsPitchReceipt: false, previewFieldingPositions: showsPlacement ? previewFieldingPositions : nil)
                         .frame(width: width, height: height)
                         .accessibilityHidden(true).allowsHitTesting(false)
@@ -898,7 +898,7 @@ import QuartzCore
     }
 
     private func teamTactics(_ game: ManagerMatchGame) -> some View {
-        let plan = game.currentTactics(for: career.teamID)
+        let plan = game.currentTactics(for: world.controlledClubID)
         return VStack(alignment: .leading, spacing: 8) {
             Button { teamTacticsExpanded.toggle() } label: {
                 HStack(spacing: 8) {
@@ -959,8 +959,8 @@ import QuartzCore
 
     private var canConfirmTactics: Bool {
         guard !saving, pendingBatter == nil, !replaying, let game, !game.complete, game.rules.tacticsVersion == 1,
-              game.tactics?.managedTeamID == career.teamID else { return false }
-        return pendingTactics != nil || game.changesTactics(tacticsCommand(for: game, id: fixtureID).instruction, for: career.teamID)
+              game.tactics?.managedTeamID == world.controlledClubID else { return false }
+        return pendingTactics != nil || game.changesTactics(tacticsCommand(for: game, id: fixtureID).instruction, for: world.controlledClubID)
     }
 
     private func confirmTactics() {
@@ -977,7 +977,7 @@ import QuartzCore
     }
 
     private func tacticsCommand(for game: ManagerMatchGame, id: UUID = UUID()) -> ManagerSetTacticsCommand {
-        let current = game.currentTactics(for: career.teamID)
+        let current = game.currentTactics(for: world.controlledClubID)
         let defense = current.alignment == tacticsDraft.alignment ? nil : tacticsDraft.alignment
         let currentAttack = game.queuedAttack ?? .player
         let attack = attackDraft == currentAttack ? nil : attackDraft
@@ -999,7 +999,7 @@ import QuartzCore
     }
 
     private func tacticsMetadata() -> String {
-        let plan = game?.currentTactics(for: career.teamID) ?? .balanced
+        let plan = game?.currentTactics(for: world.controlledClubID) ?? .balanced
         let values = ["batting": plan.batting.rawValue, "pitching": plan.pitching.rawValue,
                       "draftBatting": tacticsDraft.batting.rawValue, "draftPitching": tacticsDraft.pitching.rawValue,
                       "pendingCommandID": pendingTactics?.id.uuidString ?? "", "revision": String(world.revision),
@@ -1126,7 +1126,7 @@ import QuartzCore
     }
 
     private func controlledTeam(_ game: ManagerMatchGame) -> ManagerMatchTeam {
-        game.home.teamID == career.teamID ? game.home : game.away
+        game.home.teamID == world.controlledClubID ? game.home : game.away
     }
 
     private func burden(_ player: ManagerWorldPlayer, in game: ManagerMatchGame) -> Double {
@@ -1145,7 +1145,7 @@ import QuartzCore
                                 Image(club.asset).resizable().interpolation(.none).scaledToFit()
                                     .frame(width: 28, height: 28).accessibilityHidden(true)
                             }
-                            Text(clubName(team.teamID) + (team.teamID == career.teamID ? " · 우리 구단" : " · 상대 구단"))
+                            Text(clubName(team.teamID) + (team.teamID == world.controlledClubID ? " · 우리 구단" : " · 상대 구단"))
                                 .managementFont(.label).fixedSize(horizontal: false, vertical: true)
                         }
                         Text((pitcher.id == team.starterID ? "선발 · " : "구원 · ") + playerName(pitcher.id, game: game))
@@ -1154,7 +1154,7 @@ import QuartzCore
                         Text(pitchingDetail(pitcher, in: game)).managementFont(.body)
                             .fixedSize(horizontal: false, vertical: true)
                     }.accessibilityElement(children: .combine)
-                        .accessibilityIdentifier(team.teamID == career.teamID ? "managerPitchingCurrent" : "managerPitchingOpponent")
+                        .accessibilityIdentifier(team.teamID == world.controlledClubID ? "managerPitchingCurrent" : "managerPitchingOpponent")
                         .accessibilityValue(qaValue(pitcher.id.uuidString))
                 }
             }
@@ -1183,9 +1183,9 @@ import QuartzCore
     private func pitchingAvailability(_ game: ManagerMatchGame) -> String {
         if game.pitching == nil { return "이 경기는 이전 경기 규칙을 유지합니다. 투수 교체는 새로 시작하는 경기부터 지원합니다." }
         if game.complete { return "저장된 투수 기용 기록입니다. 경기 종료 뒤에는 교체할 수 없습니다." }
-        if game.canChangePitcher(teamID: career.teamID) { return "우리 수비 시작 전입니다. 미사용 불펜을 선택하고 확인하면 교체합니다." }
-        if game.defendingTeam.teamID != career.teamID { return "우리 수비 반이닝 시작 전에 교체할 수 있습니다. 지금은 불펜을 조회할 수 있습니다." }
-        if game.availableRelievers(teamID: career.teamID).isEmpty { return "미사용 불펜이 없습니다. 내려간 투수는 다시 등판할 수 없습니다." }
+        if game.canChangePitcher(teamID: world.controlledClubID) { return "우리 수비 시작 전입니다. 미사용 불펜을 선택하고 확인하면 교체합니다." }
+        if game.defendingTeam.teamID != world.controlledClubID { return "우리 수비 반이닝 시작 전에 교체할 수 있습니다. 지금은 불펜을 조회할 수 있습니다." }
+        if game.availableRelievers(teamID: world.controlledClubID).isEmpty { return "미사용 불펜이 없습니다. 내려간 투수는 다시 등판할 수 없습니다." }
         if game.pitching?.changes.contains(where: { $0.half == game.half }) == true {
             return "이번 반이닝의 교체를 확정했습니다. 같은 반이닝에 다시 교체할 수 없습니다."
         }
@@ -1320,15 +1320,15 @@ import QuartzCore
                         Text("경기가 끝났습니다. 저장한 출전 기록을 확인해 주세요.").managementFont(.body)
                     } else if game.rules.battingChangeVersion != 1 {
                         Text("이전 규칙의 경기를 유지합니다. 대타는 다음 새 경기부터 지원합니다.").managementFont(.body)
-                    } else if game.battingTeam.teamID != career.teamID {
+                    } else if game.battingTeam.teamID != world.controlledClubID {
                         Text("우리 공격의 다음 타석 시작 전에 대타를 선택할 수 있습니다.").managementFont(.body)
                     } else if let id = game.nextBatterID, let current = game.battingTeam.player(id) {
-                        Text("다음 타자 · \(game.nextOrder + 1)번 · \(game.pinchHitPosition(teamID: career.teamID) ?? "")")
+                        Text("다음 타자 · \(game.nextOrder + 1)번 · \(game.pinchHitPosition(teamID: world.controlledClubID) ?? "")")
                             .managementFont(.label).foregroundStyle(gold)
                         ManagerInfoPlayerIdentity(player: current, gameDate: world.gameDate)
                             .accessibilityIdentifier("managerBatterChangeOutgoing")
                         batterComparison(current)
-                        let candidates = game.availablePinchHitters(teamID: career.teamID)
+                        let candidates = game.availablePinchHitters(teamID: world.controlledClubID)
                         Text("교체 후보 \(candidates.count)명").managementFont(.label).foregroundStyle(gold)
                         if candidates.isEmpty {
                             Text("투입할 수 있는 미사용 야수가 없습니다.").managementFont(.helper)
@@ -1392,8 +1392,8 @@ import QuartzCore
 
     private var canConfirmBatterChange: Bool {
         guard !saving, pendingChange == nil, pendingTactics == nil, atCurrentPosition, let game,
-              game.canChangeBatter(teamID: career.teamID), let selectedBatterID else { return false }
-        return game.availablePinchHitters(teamID: career.teamID).contains { $0.id == selectedBatterID }
+              game.canChangeBatter(teamID: world.controlledClubID), let selectedBatterID else { return false }
+        return game.availablePinchHitters(teamID: world.controlledClubID).contains { $0.id == selectedBatterID }
     }
 
     private func confirmBatterChange() {
@@ -1476,8 +1476,8 @@ import QuartzCore
     }
 
     private var canConfirmPitcher: Bool {
-        guard !saving, pendingBatter == nil, atCurrentPosition, let game, let selectedPitcherID, game.canChangePitcher(teamID: career.teamID) else { return false }
-        return game.availableRelievers(teamID: career.teamID).contains { $0.id == selectedPitcherID }
+        guard !saving, pendingBatter == nil, atCurrentPosition, let game, let selectedPitcherID, game.canChangePitcher(teamID: world.controlledClubID) else { return false }
+        return game.availableRelievers(teamID: world.controlledClubID).contains { $0.id == selectedPitcherID }
     }
 
     private func cancelPitching() {
@@ -1940,7 +1940,7 @@ import QuartzCore
     }
 
     private func metadata(_ game: ManagerMatchGame) -> String {
-        let controlled = game.home.teamID == career.teamID ? game.home : game.away
+        let controlled = game.home.teamID == world.controlledClubID ? game.home : game.away
         var values: [String: String] = ["worldID": world.id.uuidString, "fixtureID": game.fixture.id.uuidString, "gameDate": world.gameDate,
             "revision": String(world.revision), "half": String(game.half), "outs": String(game.outs),
             "homeScore": String(game.homeScore), "awayScore": String(game.awayScore), "events": String(game.events.count),
@@ -1957,9 +1957,9 @@ import QuartzCore
             "pitchingChangeCount": String(game.pitching?.changes.count ?? 0),
             "manualChangeCount": String(game.pitching?.changes.filter { $0.source == .manual }.count ?? 0),
             "aiChangeCount": String(game.pitching?.changes.filter { $0.source == .ai }.count ?? 0),
-            "canChangePitcher": String(game.canChangePitcher(teamID: career.teamID)),
+            "canChangePitcher": String(game.canChangePitcher(teamID: world.controlledClubID)),
             "controlledRotation": controlled.lineup.rotation.map(\.uuidString).joined(separator: ",")]
-        values["controlledTeamID"] = career.teamID
+        values["controlledTeamID"] = world.controlledClubID
         values["battingChangePolicy"] = game.rules.battingChangeVersion.map(String.init) ?? ""
         values["battingChangeCount"] = String(game.battingChanges?.changes.count ?? 0)
         values["lastBattingChangeCommandID"] = game.battingChanges?.changes.last?.commandID.uuidString ?? ""
@@ -1969,12 +1969,12 @@ import QuartzCore
         values["tacticsPolicy"] = game.rules.tacticsVersion.map(String.init) ?? ""
         values["tacticsChangeCount"] = String(game.tactics?.changes.count ?? 0)
         values["lastTacticsCommandID"] = game.tactics?.changes.last?.commandID.uuidString ?? ""
-        values["nextBattingTactic"] = game.currentTactics(for: career.teamID).batting.rawValue
-        values["nextPitchingTactic"] = game.currentTactics(for: career.teamID).pitching.rawValue
+        values["nextBattingTactic"] = game.currentTactics(for: world.controlledClubID).batting.rawValue
+        values["nextPitchingTactic"] = game.currentTactics(for: world.controlledClubID).pitching.rawValue
         values["lastActualBattingTactic"] = game.events.last?.tactics?.batting.rawValue ?? ""
         values["lastActualPitchingTactic"] = game.events.last?.tactics?.pitching.rawValue ?? ""
-        values["nextDefensiveAlignment"] = game.currentTactics(for: career.teamID).alignment.rawValue
-        values["recommendedAttack"] = game.currentTactics(for: career.teamID).recommendation.rawValue
+        values["nextDefensiveAlignment"] = game.currentTactics(for: world.controlledClubID).alignment.rawValue
+        values["recommendedAttack"] = game.currentTactics(for: world.controlledClubID).recommendation.rawValue
         values["queuedAttack"] = game.queuedAttack?.rawValue ?? ""
         values["lastActualDefense"] = game.events.last?.tactics?.defense?.rawValue ?? ""
         values["lastActualAttack"] = game.events.last?.tactics?.attack?.rawValue ?? ""
@@ -1999,11 +1999,11 @@ import QuartzCore
         let own = controlledTeam(game)
         let current = game.currentPitcherID(for: own)
         var values: [String: String] = [
-            "worldID": world.id.uuidString, "fixtureID": fixtureID.uuidString, "teamID": career.teamID,
+            "worldID": world.id.uuidString, "fixtureID": fixtureID.uuidString, "teamID": world.controlledClubID,
             "revision": String(world.revision), "gameDate": world.gameDate,
             "currentPitcherID": current.uuidString, "starterID": own.starterID.uuidString,
-            "canChange": String(game.canChangePitcher(teamID: career.teamID)),
-            "available": game.availableRelievers(teamID: career.teamID).map { $0.id.uuidString }.joined(separator: ","),
+            "canChange": String(game.canChangePitcher(teamID: world.controlledClubID)),
+            "available": game.availableRelievers(teamID: world.controlledClubID).map { $0.id.uuidString }.joined(separator: ","),
             "bullpen": own.players.filter { $0.role == .pitcher && !own.lineup.rotation.contains($0.id) }.map { $0.id.uuidString }.joined(separator: ","),
             "rotation": own.lineup.rotation.map { $0.uuidString }.joined(separator: ","),
             "changes": String(game.pitching?.changes.count ?? 0), "events": String(game.events.count),

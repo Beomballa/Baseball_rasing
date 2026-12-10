@@ -106,6 +106,8 @@ import Foundation
         if current.seasonRollover?.command == command {
             return current
         }
+        guard !ManagerJobRules.commandIDs(in: current).contains(command.id),
+              current.jobs?.receipts.contains(where: { $0.id == command.id }) != true else { throw ManagerWorldError.conflict }
         guard let validatedRead, validatedRead.world == current else { throw ManagerWorldError.invalidFile }
         let next = try ManagerSeasonRollover.open(command, from: current, previousBytes: validatedRead.data)
         try next.validate(for: career)
@@ -133,6 +135,7 @@ import Foundation
         guard expectedRevision >= 0, expectedRevision < Int.max,
               current.revision == expectedRevision, world.revision == expectedRevision + 1,
               current.id == world.id, current.seed == world.seed, current.rules == world.rules,
+              current.controlledClubID == world.controlledClubID, current.appointments == world.appointments,
               current.generationVersion == world.generationVersion,
               current.players.count <= world.players.count,
               zip(current.players, world.players).allSatisfy({ $0.hasSameIdentity(as: $1) && $0.teamID == $1.teamID }),
@@ -141,6 +144,10 @@ import Foundation
         guard ManagerBattingSideTransition.permits(from: current, to: world, singleCommand: true),
               ManagerCoachStaff.permitsTransition(from: current, to: world) else {
             throw ManagerWorldError.conflict
+        }
+        if world.jobs != current.jobs {
+            guard let receipt = world.jobs?.receipts.last,
+                  try ManagerJobRules.apply(receipt.command, to: current) == world else { throw ManagerWorldError.conflict }
         }
         if world.market != current.market {
             guard let new = world.market?.receipts.last, new.resultRevision == world.revision,

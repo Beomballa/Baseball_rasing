@@ -42,7 +42,7 @@ struct ManagerSeasonNavigation {
     private let ink = Color(hex: 0xf4edda)
     private let canvas = Color(hex: 0x102e42)
     private let rule = Color(hex: 0x466476)
-    private var teamID: String { navigation.teamID ?? career.teamID }
+    private var teamID: String { navigation.teamID ?? world.controlledClubID }
     private struct ClubRoute: Identifiable { let id: String }
 
     init(career: ManagerCareer, initialWorld: ManagerWorld, navigation: Binding<ManagerSeasonNavigation>,
@@ -276,7 +276,7 @@ struct ManagerSeasonNavigation {
 
     private var teamFilter: some View {
         VStack(alignment: .leading, spacing: 8) {
-            ClubFileHeader(name: clubName(teamID), subtitle: teamID == career.teamID ? "내 구단 · 선택한 구단" : "선택한 구단")
+            ClubFileHeader(name: clubName(teamID), subtitle: teamID == world.controlledClubID ? "내 구단 · 선택한 구단" : "선택한 구단")
                 .accessibilityElement(children: .combine).accessibilityIdentifier("managerSeasonSelectedClub")
                 .accessibilityValue(qaValue(json(clubValues(teamID))))
             Button { choosingTeam = true } label: {
@@ -346,7 +346,7 @@ HStack(alignment: .top, spacing: 0) {
                         numberStrip(["경기", "승", "무", "패", "승률", "득점", "실점", "득실차"], header: true)
                         ForEach(snapshot.standings, id: \.teamID) { row in
                             numberStrip(standingNumbers(row, snapshot: snapshot))
-                                .background(row.teamID == career.teamID ? Color(hex: 0x21493e) : canvas)
+                                .background(row.teamID == world.controlledClubID ? Color(hex: 0x21493e) : canvas)
                         }
                     }
                 }.frame(height: tableHeaderHeight + CGFloat(snapshot.standings.count) * tableRowHeight)
@@ -382,8 +382,8 @@ HStack(alignment: .top, spacing: 0) {
                 }.managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted).monospacedDigit()
                 winMix(row)
             }.padding(12).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .background(row.teamID == career.teamID ? Color(hex: 0x21493e) : panel)
-                .overlay(Rectangle().strokeBorder(row.teamID == career.teamID ? gold : rule, lineWidth: 1))
+                .background(row.teamID == world.controlledClubID ? Color(hex: 0x21493e) : panel)
+                .overlay(Rectangle().strokeBorder(row.teamID == world.controlledClubID ? gold : rule, lineWidth: 1))
                 .contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityLabel(standingDescription(row, snapshot: snapshot))
             .accessibilityIdentifier("managerSeasonStanding-" + row.teamID)
@@ -421,7 +421,7 @@ HStack(alignment: .top, spacing: 0) {
             clubBadge(id, size: 32).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 6) {
                 Text(clubName(id)).managementFont(.label).fixedSize(horizontal: false, vertical: true)
-                if id == career.teamID { Text("내 구단").managementFont(.helper).foregroundStyle(gold) }
+                if id == world.controlledClubID { Text("내 구단").managementFont(.helper).foregroundStyle(gold) }
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -872,7 +872,7 @@ HStack(alignment: .top, spacing: 0) {
     }
     private func clubValues(_ id: String) -> [String: String] {
         let club = ClubIdentity.resolve(teamID: id)
-        return ["teamID": id, "name": club?.name ?? id, "asset": club?.asset ?? "", "league": club?.league.rawValue ?? "", "own": String(id == career.teamID)]
+        return ["teamID": id, "name": club?.name ?? id, "asset": club?.asset ?? "", "league": club?.league.rawValue ?? "", "own": String(id == world.controlledClubID)]
     }
     private func standingValues(_ row: ManagerSeasonStanding) -> [String: String] {
         var values = clubValues(row.teamID)

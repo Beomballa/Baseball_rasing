@@ -800,12 +800,21 @@ fileprivate struct ManagerRecoveryJournal: Codable, Equatable {
             }
             if let blob = entry.world {
                 guard let actual = now.world else { throw ManagerBackupError.invalidArchive }
-                let old = try JSONDecoder().decode(ManagerWorld.self, from: blob.data), next = try JSONDecoder().decode(ManagerWorld.self, from: actual.data)
+                let old = try JSONDecoder().decode(ManagerWorld.self, from: blob.data)
+                var next = try JSONDecoder().decode(ManagerWorld.self, from: actual.data)
+                guard let profile = after.first(where: { $0.id == entry.id }) else { throw ManagerBackupError.invalidArchive }
+                // Verify the archived season at the restore point, not the newer active manager's club.
+                while next.seasonYear > old.seasonYear {
+                    guard let bridge = next.seasonRollover else { throw ManagerBackupError.invalidArchive }
+                    next = try bridge.previousWorld(for: profile)
+                }
                 guard old.id == next.id, old.managerID == next.managerID, old.seed == next.seed, old.rules == next.rules,
                       old.generationVersion == next.generationVersion, old.fixtures == next.fixtures,
+                      old.controlledClubID == next.controlledClubID, old.appointments == next.appointments,
+                      Array((next.jobs?.receipts ?? []).prefix(old.jobs?.receipts.count ?? 0)) == (old.jobs?.receipts ?? []),
                       next.revision >= old.revision, next.gameDate >= old.gameDate,
-                      old.players.count == next.players.count,
-                      old.players.allSatisfy({ player in next.players.first(where: { $0.id == player.id }).map { player.hasSameIdentity(as: $0) } == true }) else {
+                      old.players.count <= next.players.count,
+                      zip(old.players, next.players).allSatisfy({ $0.hasSameIdentity(as: $1) && $0.teamID == $1.teamID }) else {
                     throw ManagerBackupError.invalidArchive
                 }
                 guard ManagerBattingSideTransition.permits(from: old, to: next, singleCommand: false) else {
@@ -974,7 +983,7 @@ fileprivate struct ManagerRecoveryJournal: Codable, Equatable {
                 state = .unconnected
             }
             let active = world?.play?.activeMatch?.game
-            return ManagerBackupCareerSummary(id: career.id, name: career.name, teamID: career.teamID,
+            return ManagerBackupCareerSummary(id: career.id, name: career.name, teamID: world?.controlledClubID ?? career.teamID,
                 gameDate: world?.gameDate ?? career.gameDate, connectionState: state,
                 activeMatchFixtureID: active?.fixture.id,
                 activeMatchSummary: active.map { ManagerBackupActiveMatchSummary(half: $0.half, awayScore: $0.awayScore, homeScore: $0.homeScore) },

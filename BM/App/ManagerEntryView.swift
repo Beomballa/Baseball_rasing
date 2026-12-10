@@ -18,6 +18,7 @@ struct ManagerEntryView: View {
     @State private var opened: ManagerCareer?
     @State private var backup: Backup?
     @State private var worldDateErrors = Set<UUID>()
+    @State private var activeTeams: [UUID: String] = [:]
     @Environment(\.dynamicTypeSize) private var typeSize
     @AccessibilityFocusState private var focused: String?
 
@@ -105,7 +106,8 @@ struct ManagerEntryView: View {
 
     private func card(_ career: ManagerCareer, width: CGFloat) -> some View {
         let chosen = career.id == selectedID
-        let club = ClubIdentity.resolve(teamID: career.teamID)
+        let teamID = activeTeams[career.id] ?? career.teamID
+        let club = ClubIdentity.resolve(teamID: teamID)
         return Button { selectedID = career.id } label: {
             HStack(alignment: .top, spacing: 12) {
                 if let club {
@@ -120,7 +122,7 @@ struct ManagerEntryView: View {
                             .foregroundStyle(EntryPalette.gold).accessibilityHidden(true)
                     }
                     Text("감독").font(ManagementPixelFont.readable(.label)).foregroundStyle(EntryPalette.gold)
-                    Text(club?.name ?? career.teamID).font(ManagementPixelFont.readable(.body))
+                    Text(club?.name ?? teamID).font(ManagementPixelFont.readable(.body))
                     Text(worldDateErrors.contains(career.id) ? "운영일 조회 실패" : "진행일 · " + career.gameDate).font(ManagementPixelFont.readable(.label))
                         .foregroundStyle(EntryPalette.muted)
                 }
@@ -131,7 +133,7 @@ struct ManagerEntryView: View {
         .buttonStyle(.plain)
         .background(chosen ? EntryPalette.selected : EntryPalette.panel)
         .overlay(Rectangle().strokeBorder(chosen ? EntryPalette.gold : EntryPalette.border, lineWidth: chosen ? 2 : 1))
-        .accessibilityLabel("\(career.name), 감독, \(club?.name ?? career.teamID), " + (worldDateErrors.contains(career.id) ? "운영일 조회 실패" : "진행일 \(career.gameDate)"))
+        .accessibilityLabel("\(career.name), 감독, \(club?.name ?? teamID), " + (worldDateErrors.contains(career.id) ? "운영일 조회 실패" : "진행일 \(career.gameDate)"))
         .accessibilityAddTraits(chosen ? [.isSelected] : [])
         .accessibilityIdentifier("managerCareer-" + career.id.uuidString)
         .accessibilityFocused($focused, equals: career.id.uuidString)
@@ -144,10 +146,14 @@ struct ManagerEntryView: View {
             let current = ManagerCareerStore(url: active, write: write)
             let worlds = ManagerWorldStore(profileURL: current.url)
             worldDateErrors = []
+            activeTeams = [:]
             rows = try current.load().map { raw in
                 var career = raw
                 do {
-                    if let world = try worlds.load(for: raw) { career.gameDate = world.gameDate }
+                    if let world = try worlds.load(for: raw) {
+                        career.gameDate = world.gameDate
+                        activeTeams[raw.id] = world.controlledClubID
+                    }
                 } catch { worldDateErrors.insert(raw.id) }
                 return career
             }

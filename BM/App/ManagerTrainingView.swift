@@ -47,7 +47,7 @@ import CryptoKit
         _baseline = State(initialValue: plan)
     }
 
-    private var roster: [ManagerWorldPlayer] { world.roster(career.teamID).sorted { $0.number < $1.number } }
+    private var roster: [ManagerWorldPlayer] { world.roster(world.controlledClubID).sorted { $0.number < $1.number } }
     private var dirty: Bool { draft != baseline }
     private var locked: Bool { world.play?.activeMatch != nil }
     private var canSave: Bool {
@@ -158,7 +158,7 @@ import CryptoKit
 
     private var summary: some View {
         VStack(alignment: .leading, spacing: 12) {
-            ManagerInfoClubSummary(teamID: career.teamID)
+            ManagerInfoClubSummary(teamID: world.controlledClubID)
             Text("진행일 " + world.gameDate).managementFont(.label)
                 .accessibilityIdentifier("managerTrainingHeading")
                 .accessibilityValue(qa(identityValues))
@@ -748,7 +748,7 @@ import CryptoKit
 
     private var identityValues: [String: String] {
         guard isQA else { return [:] }
-        return ["page": "training", "canvas": "102e42", "backdrop": "solid", "worldID": world.id.uuidString, "managerID": career.id.uuidString, "teamID": career.teamID,
+        return ["page": "training", "canvas": "102e42", "backdrop": "solid", "worldID": world.id.uuidString, "managerID": career.id.uuidString, "teamID": world.controlledClubID,
          "gameDate": world.gameDate, "revision": String(world.revision), "adoptedAt": world.training?.adoptedAt ?? "",
          "dayCount": String(world.training?.days.count ?? 0), "latestDate": world.training?.days.last?.date ?? "",
          "activeFixtureID": world.play?.activeMatch?.game.fixture.id.uuidString ?? "",

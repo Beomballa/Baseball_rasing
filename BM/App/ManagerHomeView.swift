@@ -35,6 +35,8 @@ struct ManagerHomeView: View {
     @AccessibilityFocusState private var focused: String?
     @Environment(\.dynamicTypeSize) private var typeSize
 
+    private var activeTeamID: String { world?.controlledClubID ?? career.teamID }
+
     private let ink = Color(hex: 0xfff4dc)
     private let gold = Color(hex: 0xffda89)
     private let panel = Color(hex: 0x17334e)
@@ -132,8 +134,8 @@ struct ManagerHomeView: View {
             }
         }
         .sheet(isPresented: $showingYearEndPayroll, onDismiss: { focused = "yearEndPayroll" }) {
-            if let world, let summary = try? ManagerYearEndPayrollSummary(world: world, team: career.teamID) {
-                ManagerYearEndPayrollView(summary: summary, club: clubName(career.teamID), gameDate: world.gameDate,
+            if let world, let summary = try? ManagerYearEndPayrollSummary(world: world, team: activeTeamID) {
+                ManagerYearEndPayrollView(summary: summary, club: clubName(activeTeamID), gameDate: world.gameDate,
                     saving: saving, failure: yearEndFailure,
                     onSettle: { settleYearEndPayroll() }, onDismiss: { showingYearEndPayroll = false })
             }
@@ -143,9 +145,14 @@ struct ManagerHomeView: View {
             Button(String((world?.seasonYear ?? 2026) + 1) + "년 개막 확정", action: openNextSeason).accessibilityIdentifier("managerSeasonOpeningConfirm")
             Button("취소", role: .cancel) {}.accessibilityIdentifier("managerSeasonOpeningCancel")
         } message: {
-            Text(world?.seasonYear == 2027
+            let accounting = world?.seasonYear == 2027
                 ? "2027년 기록을 보관하고 남은 급여와 1~3월 계약 급여를 한 번 정산합니다."
-                : "2026년 기록을 보관하고 남은 급여를 정산한 뒤 개막합니다.")
+                : "2026년 기록을 보관하고 남은 급여를 정산한 뒤 개막합니다."
+            if let agreement = world?.jobs?.agreement {
+                Text(accounting + "\n저장이 완료되면 " + clubName(agreement.offer.clubID) + "에 부임합니다.")
+            } else {
+                Text(accounting)
+            }
         }
         .managementAlert("날짜를 진행할까요?", isPresented: $confirmingDate, kind: .confirmation,
                          identifier: "managerDateAdvanceDialog") {
@@ -191,11 +198,11 @@ struct ManagerHomeView: View {
 
     private var clubIdentity: some View {
         HStack(spacing: 10) {
-            if let club = ClubIdentity.resolve(teamID: career.teamID) {
+            if let club = ClubIdentity.resolve(teamID: activeTeamID) {
                 Image(club.asset).resizable().interpolation(.none).scaledToFit().frame(width: 48, height: 48).accessibilityHidden(true)
             }
             VStack(alignment: .leading, spacing: 6) {
-                Text(clubName(career.teamID)).managementFont(.sectionTitle).accessibilityIdentifier("managerOpenedClub")
+                Text(clubName(activeTeamID)).managementFont(.sectionTitle).accessibilityIdentifier("managerOpenedClub")
                 HStack(spacing: 6) {
                     Text(career.name + " 감독").accessibilityIdentifier("managerOpenedName")
                     Text("국내 1군")
@@ -257,7 +264,7 @@ struct ManagerHomeView: View {
                         Spacer()
                         let confirmation = world.playableConfirmation(for: fixture.id)
                         let game = world.play?.match(fixtureID: fixture.id)?.game
-                        let actualStarter = game.map { $0.home.teamID == career.teamID ? $0.home.starterID : $0.away.starterID }
+                        let actualStarter = game.map { $0.home.teamID == activeTeamID ? $0.home.starterID : $0.away.starterID }
                         let starter = (actualStarter ?? confirmation?.starterID).flatMap { id in world.players.first { $0.id == id } }
                         Text(starter?.name ?? "미확정").accessibilityIdentifier("managerConfirmedStarter")
                             .accessibilityValue(qaValue(starter?.id.uuidString ?? ""))
@@ -306,6 +313,10 @@ struct ManagerHomeView: View {
                         confirmingSeason = true
                     }.buttonStyle(ManagementButtonStyle()).disabled(saving)
                         .accessibilityIdentifier("managerSeasonOpening")
+                    if let agreement = world.jobs?.agreement {
+                        Text(clubName(agreement.offer.clubID) + " · 개막 시 부임 예정")
+                            .managementFont(.helper).accessibilityIdentifier("managerOpeningAppointment")
+                    }
                     if let seasonOpenFailure {
                         Text(seasonOpenFailure).managementFont(.helper)
                             .accessibilityIdentifier("managerSeasonOpeningError")
@@ -329,7 +340,7 @@ struct ManagerHomeView: View {
             }.frame(maxWidth: .infinity, alignment: .leading).padding(16).background(panel)
                 .accessibilityIdentifier("managerTrainingHomeSummary")
             if world.leagueID == "domestic-first" { financeCard(world) }
-            Text("선수단 \(world.roster(career.teamID).count)명 · 시즌 \(world.rules.gamesPerTeam)경기")
+            Text("선수단 \(world.roster(activeTeamID).count)명 · 시즌 \(world.rules.gamesPerTeam)경기")
                 .managementFont(.label).padding(12).background(Color(hex: 0x36271c))
                 .accessibilityIdentifier("managerWorldSummary")
                 .accessibilityValue(qaValue(world.id.uuidString + "/" + String(world.revision)))
@@ -338,9 +349,9 @@ struct ManagerHomeView: View {
 
     private func financeCard(_ world: ManagerWorld) -> some View {
         let finance = world.finances
-        let account = finance?.account(for: career.teamID)
+        let account = finance?.account(for: activeTeamID)
         let budget: Int? = if world.market != nil || world.seasonRollover?.preseasonPaidThrough != nil {
-            try? ManagerTransferRules.balance(in: world, team: career.teamID).available
+            try? ManagerTransferRules.balance(in: world, team: activeTeamID).available
         } else if let finance, let account, let committed = try? finance.committed(for: account) {
             account.openingCash - committed - ManagerCoachUpgradeRules.spent(in: world)
         } else { nil }
@@ -354,7 +365,7 @@ struct ManagerHomeView: View {
                 Text("다음 날짜 진행부터 예산을 확정합니다.").managementFont(.helper)
                     .foregroundStyle(ManagerInfoPalette.muted)
             }
-            if let opening = world.seasonRollover?.budgets.first(where: { $0.account.teamID == career.teamID }) {
+            if let opening = world.seasonRollover?.budgets.first(where: { $0.account.teamID == activeTeamID }) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(verbatim: "\(world.seasonYear)년 개막 예산 확정").managementFont(.label).foregroundStyle(gold)
                         .accessibilityIdentifier("managerOpeningBudget")
@@ -372,6 +383,10 @@ struct ManagerHomeView: View {
                 .accessibilityIdentifier("managerFinanceOpen")
                 .accessibilityFocused($focused, equals: "finance")
             marketButton
+            Button("감독직 센터") { show("jobs") }
+                .buttonStyle(ManagementButtonStyle(variant: .secondary, compact: true))
+                .accessibilityIdentifier("managerWorld-jobs")
+                .accessibilityFocused($focused, equals: "jobs").id("jobs")
         }.frame(maxWidth: .infinity, alignment: .leading).padding(12).background(ManagerInfoPalette.panel)
             .overlay(Rectangle().strokeBorder(ManagerInfoPalette.rule)).id("finance")
     }
@@ -461,14 +476,18 @@ struct ManagerHomeView: View {
                 Spacer(minLength: 0)
             }
             if key == "roster" {
-                let roster = world.roster(career.teamID)
+                let roster = world.roster(activeTeamID)
                 let pitchers = roster.filter { $0.role == .pitcher }.count
                 Text("\(roster.count)명 · 투수 \(pitchers)명 · 야수 \(roster.count - pitchers)명")
                     .managementFont(.label).accessibilityIdentifier("managerRosterCount")
                 if world.leagueID == "domestic-first" { marketButton }
-                ManagerInfoRosterView(world: world, teamID: career.teamID)
+                ManagerInfoRosterView(world: world, teamID: activeTeamID)
             } else if key == "finance" {
-                ManagerClubFinanceView(world: world, teamID: career.teamID)
+                ManagerClubFinanceView(world: world, teamID: activeTeamID)
+            } else if key == "jobs" {
+                ManagerAppointmentsView(world: world) { command in
+                    accept(try commandStore.manageJob(command, for: career))
+                }
             } else if key == "market" {
                 ManagerTransferMarketView(world: world) { command in
                     accept(try commandStore.transfer(command, for: career))
@@ -507,7 +526,7 @@ struct ManagerHomeView: View {
     }
 
     @ViewBuilder private func yearEndPayrollCard(_ world: ManagerWorld) -> some View {
-        if let summary = try? ManagerYearEndPayrollSummary(world: world, team: career.teamID) {
+        if let summary = try? ManagerYearEndPayrollSummary(world: world, team: activeTeamID) {
             Text("2028년 시즌 완료 · 150경기").managementFont(.sectionTitle).foregroundStyle(gold)
             Text(summary.completed ? "12월 31일 연말 마감 완료" : "12월 31일 마감 전")
                 .managementFont(.label).accessibilityIdentifier("managerYearEndStatus")
@@ -546,15 +565,15 @@ struct ManagerHomeView: View {
     }
 
     private func nextStarter(in world: ManagerWorld) -> ManagerWorldPlayer? {
-        if let savedID = world.play?.nextStarters[career.teamID] {
-            return world.roster(career.teamID).first { $0.id == savedID }
+        if let savedID = world.play?.nextStarters[activeTeamID] {
+            return world.roster(activeTeamID).first { $0.id == savedID }
         }
         let upcoming = world.nextFixture.flatMap { next in world.preparation?.confirmations.first { $0.fixtureID == next.id }?.lineup }
         let recentGame = displayFixture(world).flatMap { world.play?.match(fixtureID: $0.id)?.game }
-        let recentLineup = recentGame.map { $0.home.teamID == career.teamID ? $0.home.lineup : $0.away.lineup }
+        let recentLineup = recentGame.map { $0.home.teamID == activeTeamID ? $0.home.lineup : $0.away.lineup }
         guard let lineup = upcoming ?? world.preparation?.defaults?.lineup ?? recentLineup,
-              let id = world.nextRotationStarter(in: lineup, teamID: career.teamID) else { return nil }
-        return world.roster(career.teamID).first { $0.id == id }
+              let id = world.nextRotationStarter(in: lineup, teamID: activeTeamID) else { return nil }
+        return world.roster(activeTeamID).first { $0.id == id }
     }
 
     private func start(_ fixture: ManagerWorldFixture, world current: ManagerWorld) {
@@ -628,7 +647,7 @@ struct ManagerHomeView: View {
         if gameFromSeason { gameFromSeason = false; showingSeason = world != nil }
     }
     private func title(_ key: String) -> String {
-        ["prepare": "경기 준비", "roster": "선수단", "training": "훈련", "market": "영입 시장", "schedule": "일정", "season": "시즌 기록", "finance": "구단 재정"] [key] ?? "감독실"
+        ["prepare": "경기 준비", "roster": "선수단", "training": "훈련", "market": "영입 시장", "schedule": "일정", "season": "시즌 기록", "finance": "구단 재정", "jobs": "감독직 센터"] [key] ?? "감독실"
     }
     private func clubName(_ id: String) -> String { ClubIdentity.resolve(teamID: id)?.name ?? id }
     private func qaValue(_ value: String) -> String {
