@@ -1521,30 +1521,52 @@ private enum ManagerFieldSubstitutionMode {
                 let slot = game.fieldSubstitutionSlot(target, teamID: world.controlledClubID)
                 let selected = fieldSubstitutionTarget == target
                 let canSelect = slot != nil && !game.availableFieldSubstitutes(target, teamID: world.controlledClubID).isEmpty
-                let emptyRunner: Bool = switch target {
-                case .runner(let base): game.bases[base - 1] == nil
-                case .defense: false
+                let runner: ManagerWorldPlayer? = switch target {
+                case .runner(let base): game.bases[base - 1].flatMap { game.battingTeam.player($0) }
+                case .defense: nil
                 }
                 let marker: String = switch target {
                 case .runner: target.label
                 case .defense(let position): position.rawValue
                 }
-                Button { chooseFieldTarget(target) } label: {
-                    VStack(spacing: 1) {
-                        Text(marker).font(.system(size: 11, weight: .heavy, design: .monospaced))
-                        if let slot { Text("#\(slot.player.number)").font(.system(size: 9, weight: .bold, design: .monospaced)) }
-                    }.frame(width: 44, height: 44)
-                        .foregroundStyle(selected ? Color(hex: 0x202721) : ink)
-                        .background(selected ? gold : Color(hex: 0x142d35).opacity(canSelect ? 0.96 : 0.78), in: RoundedRectangle(cornerRadius: 7))
-                        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(selected ? gold : ManagerInfoPalette.muted.opacity(canSelect ? 0.9 : 0.55),
-                                                                                 lineWidth: selected ? 2 : 1))
-                        .contentShape(Rectangle())
-                }.buttonStyle(.plain).disabled(!canSelect || saving || pendingBatter != nil)
-                    .accessibilityLabel(target.label + (slot.map { ", \($0.player.name)" + (canSelect ? "" : ", 후보 없음") } ?? (emptyRunner ? ", 주자 없음" : ", 교체 불가")))
-                    .accessibilityAddTraits(selected ? .isSelected : [])
-                    .accessibilityIdentifier("managerFieldTarget-" + target.id)
-                    .position(x: min(full.width - 23, max(23, point.x)), y: min(cropHeight - 23, max(23, point.y - cropTop)))
-                    .zIndex(selected ? 2 : 1)
+                let spoken: String = if let runner {
+                    target.label + ", " + runner.name + ", 등번호 \(runner.number)" + (canSelect ? "" : slot == nil ? ", 교체 불가" : ", 후보 없음")
+                } else if let slot {
+                    target.label + ", " + slot.player.name + (canSelect ? "" : ", 후보 없음")
+                } else {
+                    target.label + (mode == .runner ? ", 주자 없음" : ", 교체 불가")
+                }
+                if mode == .defense || runner != nil {
+                    let markerBackground = runner != nil
+                        ? (selected ? panel : ManagerInfoPalette.canvas)
+                        : (selected ? gold : Color(hex: 0x142d35).opacity(canSelect ? 0.96 : 0.78))
+                    let markerInk = selected ? (runner != nil ? gold : Color(hex: 0x202721)) : ink
+                    Button { chooseFieldTarget(target) } label: {
+                        VStack(spacing: 1) {
+                            if let runner {
+                                ManagementPortrait(appearance: ManagerRosterPortrait.appearance(runner),
+                                                   role: runner.role, number: runner.number)
+                                    .frame(width: 25, height: 25)
+                                Text("#\(runner.number)").font(.system(size: 11, weight: .heavy, design: .monospaced))
+                                    .lineLimit(1)
+                            } else {
+                                Text(marker).font(.system(size: 11, weight: .heavy, design: .monospaced))
+                                if let slot { Text("#\(slot.player.number)").font(.system(size: 9, weight: .bold, design: .monospaced)) }
+                            }
+                        }.frame(width: 44, height: 44)
+                            .foregroundStyle(markerInk)
+                            .background(markerBackground, in: RoundedRectangle(cornerRadius: 7))
+                            .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(selected ? gold : ManagerInfoPalette.muted.opacity(canSelect ? 0.9 : 0.55),
+                                                                                     lineWidth: selected ? 2 : 1))
+                            .contentShape(Rectangle())
+                    }.buttonStyle(.plain).disabled(!canSelect || saving || pendingBatter != nil)
+                        .accessibilityLabel(spoken)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                        .accessibilityIdentifier("managerFieldTarget-" + target.id)
+                        .position(x: min(full.width - 23, max(23, point.x)),
+                                  y: min(cropHeight - 23, max(23, point.y - cropTop)))
+                        .zIndex(selected ? 2 : 1)
+                }
             }
         }.frame(width: full.width, height: cropHeight).clipped()
             .overlay(Rectangle().strokeBorder(ManagerInfoPalette.rule, lineWidth: 1).allowsHitTesting(false))
