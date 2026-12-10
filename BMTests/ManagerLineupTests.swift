@@ -910,3 +910,225 @@ extension ManagerLineupTests {
         attach("multiyear-ui-connection", try Data(contentsOf: store.connectionURL(for: manager.id)))
     }
 }
+
+extension ManagerLineupTests {
+    /// Uses the published 2027 close, plays the full 2028 schedule, then verifies the explicit cash settlement.
+    func test2028FullSeasonSettlesAllTenClubsOnceAndKeepsBothArchives() throws {
+        executionTimeAllowance = 600
+        let relative = try XCTUnwrap(ProcessInfo.processInfo.environment["BM_MANAGER_2028_SEED_DIRECTORY"])
+        guard !relative.hasPrefix("/"), !relative.split(separator: "/").contains(".."), !relative.isEmpty else {
+            throw ManagerWorldError.invalidFile
+        }
+        let seeds = FileManager.default.temporaryDirectory.appendingPathComponent(relative)
+        func seed(_ name: String, digest: String) throws -> Data {
+            let bytes = try Data(contentsOf: seeds.appendingPathComponent(name))
+            guard ManagerSeasonRollover.digest(bytes) == digest else { throw ManagerWorldError.invalidFile }
+            return bytes
+        }
+        let profileBytes = try seed("profiles.json", digest: "fc14e3f570bb79263002e63c27298b90dcb9f1dcf2f930426fafc163b1175fdf")
+        let worldBytes = try seed("closed-world.json", digest: "4f141bf43d903e5827d69ac5b052b357f429232046326264f6e3a90f9deae858")
+        let connectionBytes = try seed("connection.json", digest: "4b7b57205bccd9c7d83e03c8614526bdae6680203358e9f61f733b02fad3cde7")
+        let directory = try folder()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("profiles.json")
+        try profileBytes.write(to: file, options: .atomic)
+        let manager = try XCTUnwrap(ManagerCareerStore(url: file).load().first)
+        let store = ManagerWorldStore(profileURL: file)
+        try FileManager.default.createDirectory(at: store.directory, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: store.connectionDirectory, withIntermediateDirectories: true)
+        let url = store.url(for: manager.id)
+        let connectionURL = store.connectionURL(for: manager.id)
+        try worldBytes.write(to: url, options: .atomic)
+        try connectionBytes.write(to: connectionURL, options: .atomic)
+        let closed = try XCTUnwrap(store.load(for: manager))
+        XCTAssertEqual(closed.seasonYear, 2027)
+        XCTAssertEqual(closed.play?.completedFixtureIDs().count, 150)
+        let opening = ManagerSeasonOpeningCommand(id: UUID(), expectedRevision: closed.revision, expectedGameDate: closed.gameDate)
+        var world = try store.openNextSeason(opening, for: manager)
+        func settleCommand(id: UUID = UUID()) -> ManagerYearEndPayrollCommand {
+            .init(id: id, expectedRevision: world.revision, expectedGameDate: world.gameDate)
+        }
+        let bridge = try XCTUnwrap(world.seasonRollover)
+        XCTAssertEqual(try bridge.archiveBytes(), worldBytes)
+        XCTAssertEqual(world.gameDate, "2028-04-01")
+        let team = manager.teamID
+        let carried = try XCTUnwrap(bridge.carriedContracts?.first)
+        XCTAssertEqual(bridge.carriedContracts?.count, 1)
+        XCTAssertEqual(carried.terms.weekly, 7_000_000)
+        XCTAssertEqual(bridge.budgets.first { $0.account.teamID == team }?.preseasonPayroll, 91_000_000)
+        let openingBytes = try Data(contentsOf: url)
+        XCTAssertThrowsError(try store.settle2028Payroll(settleCommand(), for: manager))
+        XCTAssertEqual(try Data(contentsOf: url), openingBytes)
+        var milestones: [[String: Any]] = []
+        func coldRead() throws {
+            let bytes = try Data(contentsOf: url)
+            let cold = ManagerWorldStore(profileURL: file)
+            XCTAssertEqual(try cold.load(for: manager), world)
+            XCTAssertEqual(try Data(contentsOf: url), bytes)
+        }
+        func advance(_ kind: ManagerAdvanceDateKind) throws {
+            world = try store.advanceDate(.init(id: UUID(), expectedRevision: world.revision,
+                expectedGameDate: world.gameDate, kind: kind), for: manager)
+        }
+        var summerSale: ManagerTransferTerms?
+        for round in 1...30 {
+            let lineup = ManagerLineupRules.suggest(in: world)
+            let command = try confirm(lineup, in: world)
+            world = try store.confirmFixture(command, for: manager)
+            world = try store.startMatch(.init(id: UUID(), expectedRevision: world.revision,
+                expectedGameDate: world.gameDate, fixtureID: command.fixtureID, confirmationID: command.id), for: manager)
+            if round == 30 { XCTAssertThrowsError(try store.settle2028Payroll(settleCommand(), for: manager)) }
+            for _ in 0..<24 {
+                guard let active = world.play?.activeMatch else { break }
+                world = try store.advanceMatch(.init(id: UUID(), expectedRevision: world.revision,
+                    expectedGameDate: world.gameDate, fixtureID: command.fixtureID,
+                    expectedEventCount: active.game.events.count), for: manager)
+            }
+            XCTAssertNil(world.play?.activeMatch)
+            XCTAssertEqual(world.play?.completedFixtureIDs().count, round * 5)
+            if round == 30 {
+                XCTAssertFalse(world.canReview2028Payroll)
+                XCTAssertThrowsError(try store.settle2028Payroll(settleCommand(), for: manager))
+            }
+            if round == 15 {
+                try advance(.oneDay)
+                let officialMatches = world.play?.matches
+                let sale = try XCTUnwrap(ManagerTransferRules.incoming(in: world).first {
+                    $0.playerID != carried.terms.playerID
+                }, "QA 표본의 별도 선수 판매가 가능해야 보장 계약과 현금 이체를 독립 대조할 수 있습니다.")
+                let before = try ManagerTransferRules.balance(in: world, team: team)
+                let sell = ManagerTransferCommand(id: UUID(), revision: world.revision, date: world.gameDate, action: .accept(sale))
+                world = try store.transfer(sell, for: manager)
+                XCTAssertEqual(try store.transfer(sell, for: manager), world)
+                XCTAssertEqual(try ManagerTransferRules.balance(in: world, team: team).cash, before.cash + sale.fee)
+                XCTAssertEqual(world.play?.matches, officialMatches)
+                summerSale = sale
+            }
+            try advance(round == 30 ? .oneDay : .nextGameDate)
+            if round.isMultiple(of: 10) {
+                try coldRead()
+                milestones.append(["round": round, "officialGames": round * 5, "date": world.gameDate, "revision": world.revision])
+                print("FULL_2028_SEASON_SETTLEMENT round=\(round) completed=\(round * 5) date=\(world.gameDate)")
+            }
+        }
+        let balance = try ManagerTransferRules.balance(in: world, team: team)
+        XCTAssertEqual(world.gameDate, "2028-09-23")
+        XCTAssertEqual(world.seasonRollover, bridge)
+        XCTAssertNotNil(summerSale)
+        let finished = try XCTUnwrap(world.play)
+        XCTAssertEqual(finished.matches.count, 150)
+        XCTAssertEqual(finished.matches.filter { $0.game.fixture.includes(team) }.count, 30)
+        XCTAssertEqual(world.roster(team).filter { $0.id == carried.terms.playerID }.count, 1)
+        let due = try ManagerTransferRules.monthlyPayroll(in: world, team: team)
+        let paidMonths = due.filter(\.paid).map(\.date)
+        let unpaidMonths = due.filter { !$0.paid }.map(\.date)
+        XCTAssertEqual(paidMonths, ["2028-04-30", "2028-05-31", "2028-06-30", "2028-07-31", "2028-08-31"])
+        XCTAssertEqual(unpaidMonths, ["2028-09-30", "2028-10-31", "2028-11-30", "2028-12-31"])
+        XCTAssertEqual(balance.remaining, due.filter { !$0.paid }.reduce(0) { $0 + $1.total })
+        XCTAssertGreaterThan(balance.remaining, 0)
+        let contracted = try due.reduce(into: (paid: 91_000_000, unpaid: 0)) { total, month in
+            let amount = try ManagerTransferRules.playerPayroll(in: world, team: team, month: month.date)[carried.terms.playerID] ?? 0
+            if month.paid { total.paid += amount } else { total.unpaid += amount }
+        }
+        XCTAssertEqual(contracted.paid, 244_000_000)
+        XCTAssertEqual(contracted.unpaid, 122_000_000)
+        XCTAssertEqual(contracted.paid + contracted.unpaid, 366_000_000)
+        let immutable = try Data(contentsOf: url)
+        for kind in [ManagerAdvanceDateKind.oneDay, .nextGameDate] {
+            let command = ManagerAdvanceDateCommand(id: UUID(), expectedRevision: world.revision,
+                expectedGameDate: world.gameDate, kind: kind)
+            XCTAssertThrowsError(try store.advanceDate(command, for: manager)) { error in
+                guard case ManagerPlayError.seasonComplete = error else { return XCTFail("Expected seasonComplete, got \(error)") }
+            }
+        }
+        XCTAssertFalse(world.canOpenNextSeason)
+        let reopen = ManagerSeasonOpeningCommand(id: UUID(), expectedRevision: world.revision, expectedGameDate: world.gameDate)
+        XCTAssertThrowsError(try store.openNextSeason(reopen, for: manager))
+        XCTAssertEqual(try Data(contentsOf: url), immutable)
+        try coldRead()
+        let unclosed = world
+        XCTAssertTrue(unclosed.canReview2028Payroll)
+        XCTAssertNil(unclosed.finances?.yearEnd)
+        let beforeByClub = try Dictionary(uniqueKeysWithValues: world.rules.teamIDs.map {
+            ($0, try ManagerTransferRules.balance(in: world, team: $0))
+        })
+        let chosen = settleCommand()
+        let lastUUID = try XCTUnwrap(world.play?.receipts.last?.id)
+        XCTAssertThrowsError(try store.settle2028Payroll(settleCommand(id: lastUUID), for: manager))
+        let stale = ManagerYearEndPayrollCommand(id: chosen.id, expectedRevision: world.revision - 1, expectedGameDate: world.gameDate)
+        XCTAssertThrowsError(try store.settle2028Payroll(stale, for: manager))
+        let failing = ManagerWorldStore(profileURL: file, write: { _, _ in throw CocoaError(.fileWriteUnknown) })
+        XCTAssertThrowsError(try failing.settle2028Payroll(chosen, for: manager))
+        XCTAssertEqual(try Data(contentsOf: url), immutable)
+        XCTAssertEqual(try failing.load(for: manager), unclosed)
+        world = try store.settle2028Payroll(chosen, for: manager)
+        let result = try XCTUnwrap(world.finances?.yearEnd)
+        XCTAssertEqual(result.command, chosen)
+        XCTAssertEqual(result.monthEnds, unpaidMonths)
+        XCTAssertEqual(world.finances?.payroll.suffix(4).map(\.resultRevision), Array(repeating: world.revision, count: 4))
+        XCTAssertEqual(world.revision, unclosed.revision + 1)
+        var unchanged = world
+        unchanged.revision = unclosed.revision
+        unchanged.finances = unclosed.finances
+        XCTAssertEqual(unchanged, unclosed)
+        XCTAssertEqual(try world.seasonRollover?.archiveBytes(), worldBytes)
+        XCTAssertEqual(try world.seasonRollover?.previousWorld(for: manager).seasonRollover?.archiveBytes(),
+                       try closed.seasonRollover?.archiveBytes())
+        var clubs: [[String: Any]] = []
+        for club in world.rules.teamIDs {
+            let before = try XCTUnwrap(beforeByClub[club])
+            let after = try ManagerTransferRules.balance(in: world, team: club)
+            let monthly = try ManagerTransferRules.monthlyPayroll(in: world, team: club)
+            XCTAssertTrue(monthly.allSatisfy(\.paid))
+            XCTAssertEqual(after.paid, before.committed)
+            XCTAssertEqual(after.remaining, 0)
+            XCTAssertEqual(after.cash, before.cash - before.remaining)
+            XCTAssertEqual(after.available, before.available)
+            XCTAssertEqual(after.feesIn, before.feesIn)
+            XCTAssertEqual(after.feesOut, before.feesOut)
+            let historical = try ManagerTransferRules.balance(in: world, team: club, through: unclosed.revision)
+            XCTAssertEqual(historical.paid, before.paid)
+            XCTAssertEqual(historical.cash, before.cash)
+            clubs.append(["team": club, "annual": before.committed, "paidBefore": before.paid,
+                          "settled": before.remaining, "paidAfter": after.paid, "cashAfter": after.cash])
+        }
+        let beforePosition = try ManagerTransferRules.monthlyPayroll(in: unclosed, team: team)
+        let fixedMonths = try result.monthEnds.map { month in
+            try ManagerTransferRules.playerPayroll(in: world, team: team, month: month)[carried.terms.playerID] ?? 0
+        }
+        XCTAssertEqual(fixedMonths, [30_000_000, 31_000_000, 30_000_000, 31_000_000])
+        XCTAssertEqual(contracted.paid + fixedMonths.reduce(0, +), 366_000_000)
+        XCTAssertEqual(beforePosition.filter { !$0.paid }.map(\.date), result.monthEnds)
+        let settledBytes = try Data(contentsOf: url)
+        XCTAssertEqual(try store.settle2028Payroll(chosen, for: manager), world)
+        let reopened = ManagerWorldStore(profileURL: file)
+        XCTAssertEqual(try reopened.settle2028Payroll(chosen, for: manager), world)
+        XCTAssertThrowsError(try reopened.settle2028Payroll(settleCommand(), for: manager))
+        XCTAssertThrowsError(try reopened.openNextSeason(.init(id: UUID(), expectedRevision: world.revision, expectedGameDate: world.gameDate), for: manager))
+        XCTAssertThrowsError(try reopened.advanceDate(.init(id: UUID(), expectedRevision: world.revision,
+            expectedGameDate: world.gameDate, kind: .oneDay), for: manager))
+        XCTAssertEqual(try Data(contentsOf: url), settledBytes)
+        XCTAssertEqual(try Data(contentsOf: file), profileBytes)
+        XCTAssertEqual(try Data(contentsOf: connectionURL), connectionBytes)
+        try coldRead()
+        let metrics: [String: Any] = [
+            "milestones": milestones, "finalDate": world.gameDate, "officialGames": 150, "managedGames": 30,
+            "yearOpeningPaid": 91_000_000, "paidMonths": paidMonths, "unpaidMonths": unpaidMonths,
+            "contractPaid": contracted.paid, "contractUnpaid": contracted.unpaid, "contractAnnual": 366_000_000,
+            "teamCash": balance.cash, "teamCommitted": balance.committed, "teamPaid": balance.paid,
+            "teamUnpaid": balance.remaining, "summerSaleFee": summerSale?.fee ?? 0,
+            "advanceDayRejected": true, "nextGameDateRejected": true, "open2029Rejected": true,
+            "failedCommandsAndColdReadUnchanged": true,
+            "closingDate": ManagerYearEndPayrollReceipt.closingDate, "settlementMonthEnds": result.monthEnds,
+            "contractSettledEachMonth": fixedMonths, "clubs": clubs
+        ]
+        func attach(_ name: String, _ data: Data) {
+            let proof = XCTAttachment(data: data, uniformTypeIdentifier: "public.json")
+            proof.name = name; proof.lifetime = .keepAlways; add(proof)
+        }
+        attach("full-2028-settlement-metrics", try JSONSerialization.data(withJSONObject: metrics, options: [.prettyPrinted, .sortedKeys]))
+        attach("full-2028-closed-season-world", immutable)
+        attach("full-2028-profile", profileBytes)
+        attach("full-2028-connection", connectionBytes)
+    }
+}

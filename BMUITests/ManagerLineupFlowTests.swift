@@ -721,6 +721,119 @@ extension ManagerLineupFlowTests {
         checkMarketOfferConfirmation(large: false)
     }
 
+    @MainActor func testYearEndPayrollFromLockerRoomPreservesCancelAndColdReopen() throws {
+        try checkYearEndPayroll(large: false)
+    }
+
+    @MainActor func testLargestYearEndPayrollKeepsAmountAndConfirmReachable() throws {
+        try checkYearEndPayroll(large: true)
+    }
+
+    @MainActor private func checkYearEndPayroll(large: Bool) throws {
+        let key = large ? "BM_YEAR_END_LARGEST_SESSION" : "BM_YEAR_END_STANDARD_SESSION"
+        let session = try XCTUnwrap(ProcessInfo.processInfo.environment[key].flatMap(UUID.init(uuidString:)))
+        let app = launch(session: session, large: large)
+        defer { app.terminate() }
+        let managerID = openWorld(app)
+        let summary = app.staticTexts["managerWorldSummary"]
+        let before = qaValue(summary)
+        let parts = before.split(separator: "/")
+        let closedRevision = try XCTUnwrap(parts.last.flatMap { Int($0) })
+        let after = String(try XCTUnwrap(parts.first)) + "/" + String(closedRevision + 1)
+        let date = app.staticTexts["managerOpenedDate"]
+        XCTAssertTrue(date.label.contains("2028-09-23"))
+        XCTAssertFalse(app.buttons["managerSeasonOpening"].exists)
+        let review = app.buttons["managerYearEndOpen"]
+        let statement = app.staticTexts["managerYearEndStatementStatus"]
+        let cardStatus = app.staticTexts["managerYearEndStatus"]
+        XCTAssertEqual(cardStatus.label, "12월 31일 마감 전")
+        reveal(review, in: app)
+        shot(app, large ? "year-end-largest-locker" : "year-end-locker")
+        tap(review, in: app)
+        XCTAssertTrue(statement.waitForExistence(timeout: 10))
+        XCTAssertEqual(statement.label, "12월 31일 마감 전")
+        XCTAssertTrue(app.staticTexts["managerYearEndDocumentTitle"].exists)
+        XCTAssertTrue(app.staticTexts["managerYearEndDocumentClub"].label.contains("서울 스타즈"))
+        let december = app.descendants(matching: .any).matching(identifier: "managerYearEndMonth-2028-12-31").firstMatch
+        let total = app.descendants(matching: .any).matching(identifier: "managerYearEndDocumentTotal").firstMatch
+        let balanceAfter = app.descendants(matching: .any).matching(identifier: "managerYearEndDocumentAfter").firstMatch
+        XCTAssertTrue(december.waitForExistence(timeout: 8))
+        XCTAssertEqual(december.label, "2028-12-31 · 지급 예정 981,693,221원")
+        XCTAssertEqual(total.label, "총 지급 예정액 3,863,437,772원")
+        XCTAssertEqual(balanceAfter.label, "정산 후 예상 잔액 2,810,042,871원")
+        shot(app, large ? "year-end-largest-paper-before" : "year-end-paper-before")
+        let ask = app.buttons["managerYearEndReviewConfirm"]
+        XCTAssertTrue(app.frame.contains(ask.frame))
+        XCTAssertGreaterThanOrEqual(ask.frame.height, 44)
+        tap(ask, in: app)
+        let confirm = app.buttons["managerYearEndConfirm"], cancel = app.buttons["managerYearEndCancel"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 10))
+        for button in [confirm, cancel] {
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true AND hittable == true"), object: button)
+            if XCTWaiter.wait(for: [ready], timeout: 5) != .completed {
+                navigationFailure(button, scroll: nil, trace: "연말 확인창 버튼", in: app)
+            }
+            XCTAssertTrue(button.isHittable)
+            XCTAssertTrue(app.frame.contains(button.frame))
+            XCTAssertGreaterThanOrEqual(button.frame.height, 44)
+        }
+        XCTAssertFalse(confirm.frame.intersects(cancel.frame))
+        shot(app, large ? "year-end-largest-confirm" : "year-end-confirm")
+        tap(cancel, in: app)
+        tap(app.buttons["managerYearEndClose"], in: app)
+        XCTAssertEqual(qaValue(summary), before)
+        XCTAssertEqual(cardStatus.label, "12월 31일 마감 전")
+        tap(review, in: app, content: true)
+        tap(ask, in: app)
+        tap(confirm, in: app)
+        let finished = NSPredicate(format: "exists == true AND label == %@", "12월 31일 연말 마감 완료")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: finished, object: statement)],
+            timeout: 20), .completed)
+        XCTAssertFalse(ask.exists)
+        XCTAssertEqual(december.label, "2028-12-31 · 지급 완료 981,693,221원")
+        XCTAssertEqual(total.label, "총 지급액 3,863,437,772원")
+        XCTAssertEqual(balanceAfter.label, "정산 후 잔액 2,810,042,871원")
+        shot(app, large ? "year-end-largest-complete" : "year-end-complete")
+        if large {
+            let scroll = app.scrollViews["managerYearEndScroll"]
+            XCTAssertTrue(scroll.exists)
+            let viewport = scroll.frame.intersection(app.frame).insetBy(dx: 4, dy: 70)
+            for _ in 0..<6 {
+                if viewport.contains(CGPoint(x: december.frame.midX, y: december.frame.midY)) { break }
+                scroll.swipeUp()
+            }
+            XCTAssertTrue(viewport.contains(CGPoint(x: december.frame.midX, y: december.frame.midY)))
+            shot(app, "year-end-largest-paid-table")
+        } else {
+            let disclosure = app.buttons["managerYearEndContractsDisclosure"]
+            XCTAssertTrue(disclosure.waitForExistence(timeout: 8))
+            if !disclosure.isHittable { app.scrollViews["managerYearEndScroll"].swipeUp() }
+            XCTAssertGreaterThanOrEqual(disclosure.frame.height, 44)
+            tap(disclosure, in: app)
+            XCTAssertEqual(disclosure.value as? String, "펼침")
+            XCTAssertTrue(app.staticTexts["12월 31일 만료"].waitForExistence(timeout: 8))
+            shot(app, "year-end-paper-contracts")
+            tap(disclosure, in: app)
+            XCTAssertEqual(disclosure.value as? String, "접힘")
+            XCTAssertFalse(app.staticTexts["12월 31일 만료"].exists)
+        }
+        tap(app.buttons["managerYearEndClose"], in: app)
+        XCTAssertEqual(qaValue(summary), after)
+        XCTAssertTrue(date.label.contains("2028-09-23"))
+        XCTAssertEqual(review.label, "연말 명세 보기")
+        if !large {
+            app.terminate()
+            app.launch()
+            _ = openWorld(app, managerID: managerID)
+            XCTAssertEqual(qaValue(summary), after)
+            XCTAssertEqual(cardStatus.label, "12월 31일 연말 마감 완료")
+            XCTAssertFalse(app.buttons["managerSeasonOpening"].exists)
+            tap(review, in: app, content: true)
+            XCTAssertEqual(statement.label, "12월 31일 연말 마감 완료")
+            XCTAssertFalse(ask.exists)
+        }
+    }
+
     @MainActor func testApproved2028UsesExistingContractCalculatorAndConfirmation() throws {
         let session = try XCTUnwrap(ProcessInfo.processInfo.environment["BM_MULTIYEAR_MARKET_SESSION"].flatMap(UUID.init(uuidString:)))
         let app = launch(session: session)

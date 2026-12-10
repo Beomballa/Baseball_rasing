@@ -113,6 +113,17 @@ import Foundation
         return next
     }
 
+    func settle2028Payroll(_ command: ManagerYearEndPayrollCommand, for career: ManagerCareer) throws -> ManagerWorld {
+        guard let current = try load(for: career) else { throw ManagerWorldError.missingWorld }
+        if let recorded = current.finances?.yearEnd {
+            guard recorded.command == command else { throw ManagerWorldError.conflict }
+            return current
+        }
+        let next = try ManagerClubFinanceRules.settle2028Payroll(command, in: current)
+        try commit(next, for: career, expectedRevision: command.expectedRevision)
+        return next
+    }
+
     /// Foundation for later commands; current home/menu reads never call commit.
     func commit(_ world: ManagerWorld, for career: ManagerCareer, expectedRevision: Int) throws {
         let commitStarted = ManagerSpectatorPhaseTrace.mark()
@@ -141,8 +152,15 @@ import Foundation
             guard receipt.resultRevision == world.revision, case .date = receipt.command else { return nil }
             return receipt
         }
-        let expectedFinances = try dateReceipt.map { try ManagerClubFinanceRules.closing($0, from: current) } ?? current.finances
-        guard world.finances == expectedFinances else { throw ManagerWorldError.conflict }
+        if current.finances?.yearEnd != world.finances?.yearEnd {
+            guard let new = world.finances?.yearEnd,
+                  try ManagerClubFinanceRules.settle2028Payroll(new.command, in: current) == world else {
+                throw ManagerWorldError.conflict
+            }
+        } else {
+            let expectedFinances = try dateReceipt.map { try ManagerClubFinanceRules.closing($0, from: current) } ?? current.finances
+            guard world.finances == expectedFinances else { throw ManagerWorldError.conflict }
+        }
         if let receipt = world.play?.receipts.last, receipt.resultRevision == world.revision {
             let approval = ManagerFuturePayrollLimit.fromRoundCompletion(in: world, command: receipt.command,
                                                                          resultRevision: receipt.resultRevision)

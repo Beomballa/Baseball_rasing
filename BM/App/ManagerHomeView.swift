@@ -28,6 +28,9 @@ struct ManagerHomeView: View {
     @State private var confirmingSeason = false
     @State private var seasonIntent: ManagerSeasonOpeningCommand?
     @State private var seasonOpenFailure: String?
+    @State private var showingYearEndPayroll = false
+    @State private var yearEndIntent: ManagerYearEndPayrollCommand?
+    @State private var yearEndFailure: String?
     @State private var saving = false
     @AccessibilityFocusState private var focused: String?
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -126,6 +129,13 @@ struct ManagerHomeView: View {
             if let world {
                 ManagerTrainingView(career: career, profileURL: profileURL, initialWorld: world, write: write,
                     onChange: { accept($0) }, onClose: { showingTraining = false })
+            }
+        }
+        .sheet(isPresented: $showingYearEndPayroll, onDismiss: { focused = "yearEndPayroll" }) {
+            if let world, let summary = try? ManagerYearEndPayrollSummary(world: world, team: career.teamID) {
+                ManagerYearEndPayrollView(summary: summary, club: clubName(career.teamID), gameDate: world.gameDate,
+                    saving: saving, failure: yearEndFailure,
+                    onSettle: { settleYearEndPayroll() }, onDismiss: { showingYearEndPayroll = false })
             }
         }
         .managementAlert(String((world?.seasonYear ?? 2026) + 1) + "년 개막", isPresented: $confirmingSeason, kind: .confirmation,
@@ -300,6 +310,8 @@ struct ManagerHomeView: View {
                         Text(seasonOpenFailure).managementFont(.helper)
                             .accessibilityIdentifier("managerSeasonOpeningError")
                     }
+                } else if world.canReview2028Payroll {
+                    yearEndPayrollCard(world)
                 } else if world.play?.activeMatch == nil, world.nextFixture == nil {
                     Text(dateLockReason(world)).managementFont(.helper)
                 }
@@ -494,6 +506,41 @@ struct ManagerHomeView: View {
         catch { return error.localizedDescription }
     }
 
+    @ViewBuilder private func yearEndPayrollCard(_ world: ManagerWorld) -> some View {
+        if let summary = try? ManagerYearEndPayrollSummary(world: world, team: career.teamID) {
+            Text("2028년 시즌 완료 · 150경기").managementFont(.sectionTitle).foregroundStyle(gold)
+            Text(summary.completed ? "12월 31일 연말 마감 완료" : "12월 31일 마감 전")
+                .managementFont(.label).accessibilityIdentifier("managerYearEndStatus")
+            Text((summary.completed ? "9~12월 지급 완료 " : "9~12월 지급 예정 ")
+                 + ManagerClubFinanceView.exactWon(summary.total))
+                .managementFont(.body).accessibilityIdentifier("managerYearEndAmount")
+            Text(summary.contractsText).managementFont(.helper)
+                .accessibilityIdentifier("managerYearEndContracts")
+            Button(summary.completed ? "연말 명세 보기" : "연말 정산 검토") { showingYearEndPayroll = true }
+                .buttonStyle(ManagementButtonStyle()).disabled(saving)
+                .accessibilityIdentifier("managerYearEndOpen").accessibilityFocused($focused, equals: "yearEndPayroll")
+        } else {
+            Text("연말 급여 명세를 확인할 수 없습니다. 저장을 다시 불러온 뒤 확인해 주세요.")
+                .managementFont(.helper)
+        }
+    }
+
+    private func settleYearEndPayroll() {
+        guard let world, world.canReview2028Payroll, world.finances?.yearEnd == nil, !saving else { return }
+        let command = yearEndIntent.flatMap {
+            $0.expectedRevision == world.revision && $0.expectedGameDate == world.gameDate ? $0 : nil
+        } ?? ManagerYearEndPayrollCommand(id: UUID(), expectedRevision: world.revision, expectedGameDate: world.gameDate)
+        yearEndIntent = command
+        saving = true
+        defer { saving = false }
+        do {
+            accept(try commandStore.settle2028Payroll(command, for: career))
+            yearEndFailure = nil
+        } catch {
+            yearEndFailure = "정산하지 못했습니다. 다시 시도해 주세요.\n" + error.localizedDescription
+        }
+    }
+
     private func displayFixture(_ world: ManagerWorld) -> ManagerWorldFixture? {
         world.play?.activeMatch?.game.fixture ?? world.controlledFixtures.first { $0.date == world.gameDate } ?? world.nextFixture
     }
@@ -607,6 +654,338 @@ struct ManagerHomeView: View {
 }
 
 
+@MainActor private struct ManagerYearEndPayrollSummary {
+    let completed: Bool
+    let months: [ManagerMonthlyPayroll]
+    let balanceBefore: Int
+    let balanceAfter: Int
+    let contracts: [ManagerWorldPlayer]
+
+    var total: Int { months.reduce(0) { $0 + $1.total } }
+    var contractsText: String {
+        guard !contracts.isEmpty else { return "만료 계약 없음" }
+        return (completed ? "만료 계약 " : "만료 예정 ") + "\(contracts.count)건"
+    }
+
+    init(world: ManagerWorld, team: String) throws {
+        guard world.canReview2028Payroll else { throw ManagerWorldError.conflict }
+        let receipt = world.finances?.yearEnd
+        let ledger = try ManagerTransferRules.monthlyPayroll(in: world, team: team)
+        let targets = receipt?.monthEnds ?? ledger.filter { !$0.paid }.map(\.date)
+        let rows = ledger.filter { targets.contains($0.date) }
+        guard !rows.isEmpty else { throw ManagerWorldError.invalidFile }
+        completed = receipt != nil
+        months = rows
+        let before = try ManagerTransferRules.balance(in: world, team: team, through: receipt?.command.expectedRevision ?? world.revision)
+        balanceBefore = before.cash
+        balanceAfter = before.cash - rows.reduce(0) { $0 + $1.total }
+        let carried = world.seasonRollover?.carriedContracts?.filter { $0.terms.buyerID == team }.map(\.terms.playerID) ?? []
+        let acquired = world.market?.deals.compactMap { entry in
+            entry.deal.flatMap { $0.buyerID == team ? $0.playerID : nil }
+        } ?? []
+        let covered = Set(carried + acquired)
+        contracts = world.ownedRoster(team).filter { covered.contains($0.id) }
+    }
+}
+
+private struct ManagerYearEndPayrollView: View {
+    let summary: ManagerYearEndPayrollSummary
+    let club: String
+    let gameDate: String
+    let saving: Bool
+    let failure: String?
+    let onSettle: () -> Void
+    let onDismiss: () -> Void
+    @State private var confirming = false
+    @State private var showingContracts = false
+    @AccessibilityFocusState private var focusedResult: Bool
+    @AccessibilityFocusState private var focusedReview: Bool
+    @AccessibilityFocusState private var focusedConfirmation: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private let paper = Color(hex: 0xf7f1df)
+    private let paperInk = Color(hex: 0x18343f)
+    private let paperMuted = Color(hex: 0x4b5a5b)
+    private let paperRule = Color(hex: 0xc9c0ab)
+    private let paperBand = Color(hex: 0xede6d4)
+    private let paidInk = Color(hex: 0x245844)
+    private let pendingInk = Color(hex: 0x754809)
+    private var stackedRows: Bool { typeSize >= .xxLarge }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    payrollDocument
+                    if let failure {
+                        Text(failure).managementFont(.helper).accessibilityIdentifier("managerYearEndError")
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(16)
+            }.accessibilityIdentifier("managerYearEndScroll")
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if !summary.completed {
+                        Button("연말 정산 확정") { confirming = true }
+                            .buttonStyle(ManagementButtonStyle()).disabled(saving)
+                            .accessibilityIdentifier("managerYearEndReviewConfirm")
+                            .accessibilityFocused($focusedReview)
+                            .padding(.horizontal, 16).padding(.vertical, 8)
+                            .frame(maxWidth: .infinity).background(ManagerInfoPalette.canvas)
+                    }
+                }
+                .background(ManagerInfoPalette.canvas).foregroundStyle(ManagerInfoPalette.ink)
+                .navigationTitle("연말 급여 명세").navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("닫기", action: onDismiss).accessibilityIdentifier("managerYearEndClose")
+                    }
+                }
+        }.allowsHitTesting(!confirming).accessibilityHidden(confirming)
+            .overlay { if confirming { confirmation } }
+            .interactiveDismissDisabled(confirming)
+            .onChange(of: summary.completed) { _, complete in
+                if complete { focusedResult = true }
+            }
+    }
+
+    private var payrollDocument: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            documentHeader
+            settlementTotals
+            documentRule
+            monthlyTable
+            documentRule
+            contractStatement
+            Text("회계 마감만 기록합니다. 경기 날짜는 유지되며 2029년은 시작하지 않습니다.")
+                .managementFont(.helper).foregroundStyle(paperMuted)
+                .fixedSize(horizontal: false, vertical: true)
+        }.padding(14).frame(maxWidth: 560, alignment: .leading)
+            .foregroundStyle(paperInk).background(paper)
+            .overlay(alignment: .top) {
+                Rectangle().fill(ManagerInfoPalette.gold).frame(height: 3).accessibilityHidden(true)
+            }
+            .frame(maxWidth: .infinity)
+    }
+
+    private var documentHeader: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(club + " · 구단 재정").managementFont(.helper).foregroundStyle(paperMuted)
+                .accessibilityIdentifier("managerYearEndDocumentClub")
+            Text("연말 급여 지급 명세서").managementFont(.sectionTitle)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("managerYearEndDocumentTitle")
+            Text(summary.completed ? "12월 31일 연말 마감 완료" : "12월 31일 마감 전")
+                .managementFont(.helper).foregroundStyle(summary.completed ? paidInk : pendingInk)
+                .padding(.horizontal, 8).padding(.vertical, 5)
+                .background(summary.completed ? Color(hex: 0xe0eadc) : Color(hex: 0xf2e4c7))
+                .accessibilityFocused($focusedResult).accessibilityIdentifier("managerYearEndStatementStatus")
+            VStack(alignment: .leading, spacing: 5) {
+                documentField("급여 귀속 기간", "2028년 9~12월")
+                documentField("회계 기준일", "2028년 12월 31일")
+                documentField("경기 기준일", gameDate)
+            }.padding(.top, 3)
+        }
+    }
+
+    private var documentRule: some View {
+        Rectangle().fill(paperRule).frame(height: 1).accessibilityHidden(true)
+    }
+
+    private var monthlyTable: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("월별 지급 내역").managementFont(.label)
+                .accessibilityAddTraits(.isHeader).padding(.bottom, 3)
+            Text("단위 · 원").managementFont(.helper).foregroundStyle(paperMuted)
+                .frame(maxWidth: .infinity, alignment: .trailing).padding(.bottom, 7)
+            if !stackedRows {
+                HStack(spacing: 8) {
+                    Text("귀속 월말").frame(width: 79, alignment: .leading)
+                    Text("지급 상태").frame(width: 65, alignment: .leading)
+                    Spacer(minLength: 2)
+                    Text("지급액")
+                }.managementFont(.helper).foregroundStyle(paperMuted)
+                    .padding(.horizontal, 7).padding(.vertical, 7).background(paperBand)
+                    .accessibilityHidden(true)
+            }
+            ForEach(summary.months) { month in
+                monthRow(month)
+                documentRule
+            }
+            paperAmount("합계", summary.total)
+                .padding(7).background(paperBand)
+        }
+    }
+
+    private func monthRow(_ month: ManagerMonthlyPayroll) -> some View {
+        let parts = month.date.split(separator: "-")
+        let due: String = if parts.count == 3, let number = Int(parts[1]), let day = Int(parts[2]) {
+            "\(number)월 \(day)일"
+        } else { month.date }
+        let status = month.paid ? "지급 완료" : "지급 예정"
+        let number = statementNumber(month.total)
+        let ink = month.paid ? paidInk : pendingInk
+        let stacked = VStack(alignment: .leading, spacing: 4) {
+            Text(due)
+            Text(status).foregroundStyle(ink)
+            Text(number).monospacedDigit()
+        }.frame(maxWidth: .infinity, alignment: .leading)
+        return Group {
+            if stackedRows { stacked }
+            else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        Text(due).frame(width: 79, alignment: .leading)
+                        Text(status).foregroundStyle(ink)
+                            .frame(width: 65, alignment: .leading)
+                        Spacer(minLength: 2)
+                        Text(number).monospacedDigit().fixedSize()
+                    }
+                    stacked
+                }
+            }
+        }.managementFont(.helper).padding(.horizontal, 7).padding(.vertical, 10)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(month.date + " · " + status + " " + number + "원")
+            .accessibilityIdentifier("managerYearEndMonth-" + month.date)
+    }
+
+    private var settlementTotals: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("정산 내역 · 원").managementFont(.helper)
+                .foregroundStyle(paperMuted).accessibilityAddTraits(.isHeader)
+            paperAmount(summary.completed ? "총 지급액" : "총 지급 예정액", summary.total, primary: true)
+                .accessibilityIdentifier("managerYearEndDocumentTotal")
+            documentRule
+            paperAmount("정산 전 잔액", summary.balanceBefore)
+                .accessibilityIdentifier("managerYearEndDocumentBefore")
+            paperAmount(summary.completed ? "정산 후 잔액" : "정산 후 예상 잔액", summary.balanceAfter)
+                .accessibilityIdentifier("managerYearEndDocumentAfter")
+        }.padding(10).background(paperBand)
+    }
+
+    private var contractStatement: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text("계약 종료 내역").managementFont(.label).accessibilityAddTraits(.isHeader)
+            if summary.contracts.isEmpty {
+                Text(summary.contractsText).managementFont(.helper).foregroundStyle(paperMuted)
+            } else {
+                Button {
+                    showingContracts.toggle()
+                } label: {
+                    HStack(spacing: 8) {
+                        Text(summary.contractsText).fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 8)
+                        Image(systemName: showingContracts ? "chevron.down" : "chevron.right")
+                            .imageScale(.small).accessibilityHidden(true)
+                    }.managementFont(.helper).foregroundStyle(paperInk)
+                        .frame(minHeight: 44).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                    .accessibilityValue(showingContracts ? "펼침" : "접힘")
+                    .accessibilityIdentifier("managerYearEndContractsDisclosure")
+                if showingContracts {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(summary.contracts) { player in
+                            documentField(player.name, summary.completed ? "12월 31일 만료" : "12월 31일 종료 예정")
+                        }
+                    }.padding(.bottom, 8)
+                }
+            }
+        }
+    }
+
+    private func documentField(_ label: String, _ value: String) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                Text(label).foregroundStyle(paperMuted).fixedSize()
+                Spacer(minLength: 0)
+                Text(value).fixedSize()
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(label).foregroundStyle(paperMuted)
+                Text(value)
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        }.managementFont(.helper)
+    }
+
+    private func statementNumber(_ amount: Int) -> String {
+        amount.formatted(.number.locale(Locale(identifier: "ko_KR")))
+    }
+
+    private func paperAmount(_ label: String, _ amount: Int, primary: Bool = false) -> some View {
+        let number = statementNumber(amount)
+        return ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(label).fixedSize()
+                Spacer(minLength: 0)
+                Text(number).monospacedDigit().managementFont(primary ? .sectionTitle : .helper).fixedSize()
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(label)
+                Text(number).monospacedDigit().managementFont(primary ? .label : .helper)
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        }.managementFont(.helper)
+            .accessibilityElement(children: .ignore).accessibilityLabel(label + " " + number + "원")
+    }
+
+    private var confirmation: some View {
+        let shape = RoundedRectangle(cornerRadius: 14)
+        let buttons = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+        return ZStack {
+            Color.black.opacity(0.58).ignoresSafeArea().accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 12) {
+                Text("2028년을 마감할까요?").managementFont(.sectionTitle)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader).accessibilityFocused($focusedConfirmation)
+                ViewThatFits(in: .vertical) {
+                    confirmationDetails.fixedSize(horizontal: false, vertical: true)
+                    ScrollView { confirmationDetails }
+                        .accessibilityIdentifier("managerYearEndConfirmDetails")
+                }
+                buttons {
+                    Button("돌아가기", action: dismissConfirmation)
+                        .buttonStyle(ManagementButtonStyle(variant: .secondary, compact: true))
+                        .accessibilityIdentifier("managerYearEndCancel")
+                    Button("연말 정산 확정") {
+                        confirming = false
+                        onSettle()
+                    }.buttonStyle(ManagementButtonStyle(compact: true))
+                        .disabled(saving).accessibilityIdentifier("managerYearEndConfirm")
+                }.fixedSize(horizontal: false, vertical: true).layoutPriority(1)
+            }.padding(16).frame(maxWidth: 380, alignment: .leading)
+                .background(ManagerInfoPalette.panel, in: shape)
+                .overlay { shape.strokeBorder(ManagerInfoPalette.gold, lineWidth: 1).allowsHitTesting(false) }
+                .foregroundStyle(ManagerInfoPalette.ink)
+                .accessibilityElement(children: .contain).accessibilityAddTraits(.isModal)
+                .accessibilityIdentifier("managerYearEndDialog")
+                .accessibilityAction(.escape) { dismissConfirmation() }
+                .task { focusedConfirmation = true }
+                .padding(.horizontal, 16).padding(.vertical, 24)
+        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var confirmationDetails: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            row("9~12월 지급", summary.total)
+            row("정산 후 잔액", summary.balanceAfter)
+            Text(summary.contractsText + " · 12월 31일 기준")
+            Text("2029년은 시작하지 않습니다.")
+        }.managementFont(.label).frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func dismissConfirmation() {
+        confirming = false
+        focusedReview = true
+    }
+
+    private func row(_ label: String, _ amount: Int) -> some View {
+        let money = ManagerClubFinanceView.exactWon(amount)
+        return ViewThatFits(in: .horizontal) {
+            HStack { Text(label).fixedSize(); Spacer(minLength: 10); Text(money).monospacedDigit().fixedSize() }
+            VStack(alignment: .leading, spacing: 3) { Text(label); Text(money).monospacedDigit() }
+        }.managementFont(.label).accessibilityElement(children: .ignore).accessibilityLabel(label + " " + money)
+    }
+}
+
 private struct ManagerClubFinanceView: View {
     let world: ManagerWorld
     let teamID: String
@@ -683,7 +1062,11 @@ private struct ManagerClubFinanceView: View {
                     }
                 }.managementFont(.label).padding(12).background(ManagerInfoPalette.panel)
                     .accessibilityIdentifier("managerFinanceSalaries")
-                Text("게임 속 월말을 지날 때 급여를 자동 지급합니다. 현재 시즌 일정이 끝난 뒤의 월급은 지급 약정으로 남습니다. 금액은 게임 속 계약 기준이며 예상 몸값과 다릅니다.")
+                Text(world.seasonYear == 2028
+                    ? (world.finances?.yearEnd == nil
+                       ? "경기 기간에는 월말에 급여를 지급합니다. 시즌 종료 뒤 남은 급여는 라커룸에서 연말 정산을 확정하면 지급합니다."
+                       : "시즌 종료 후 남은 급여는 12월 31일 회계 마감으로 지급했습니다. 경기 기준일은 바뀌지 않습니다.")
+                    : "게임 속 월말을 지날 때 급여를 자동 지급합니다. 현재 시즌 일정이 끝난 뒤의 월급은 지급 약정으로 남습니다. 금액은 게임 속 계약 기준이며 예상 몸값과 다릅니다.")
                     .managementFont(.helper).foregroundStyle(ManagerInfoPalette.muted)
             }.fixedSize(horizontal: false, vertical: true)
         } else {

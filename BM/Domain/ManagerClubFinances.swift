@@ -18,12 +18,26 @@ struct ManagerPayrollEntry: Codable, Equatable {
     let resultRevision: Int
 }
 
+struct ManagerYearEndPayrollCommand: Codable, Equatable, Identifiable {
+    let id: UUID
+    let expectedRevision: Int
+    let expectedGameDate: String
+}
+
+struct ManagerYearEndPayrollReceipt: Codable, Equatable {
+    let command: ManagerYearEndPayrollCommand
+    let monthEnds: [String]
+    var resultRevision: Int { command.expectedRevision + 1 }
+    static let closingDate = "2028-12-31"
+}
+
 struct ManagerClubFinances: Codable, Equatable {
     var version = 1
     let startsOn: String
     let adoptedRevision: Int
     let accounts: [ManagerClubFunding]
     var payroll: [ManagerPayrollEntry] = []
+    var yearEnd: ManagerYearEndPayrollReceipt? = nil
 
     func account(for teamID: String) -> ManagerClubFunding? {
         accounts.first { $0.teamID == teamID }
@@ -55,15 +69,28 @@ struct ManagerClubFinances: Codable, Equatable {
         })
     }
 
-    func validate(in world: ManagerWorld) throws {
+    @MainActor func validate(in world: ManagerWorld) throws {
         if let bridge = world.seasonRollover {
             let months = Set(try ManagerClubFinanceRules.paymentDates(starting: startsOn).map(\.description))
-            let expected = (world.play?.receipts ?? []).flatMap { ManagerClubFinanceRules.entries(for: $0, in: months) }
+            var expected = (world.play?.receipts ?? []).flatMap { ManagerClubFinanceRules.entries(for: $0, in: months) }
+            if let yearEnd {
+                guard world.canReview2028Payroll,
+                      yearEnd.command.expectedGameDate == world.gameDate,
+                      yearEnd.command.expectedRevision >= adoptedRevision, yearEnd.command.expectedRevision < Int.max,
+                      yearEnd.resultRevision <= world.revision,
+                      world.play?.receipts.last.map({ $0.resultRevision <= yearEnd.command.expectedRevision }) == true,
+                      yearEnd.monthEnds == months.subtracting(expected.map(\.paidThrough)).sorted(),
+                      !yearEnd.monthEnds.isEmpty,
+                      !ManagerClubFinanceRules.hasOtherCommand(yearEnd.command.id, in: world) else {
+                    throw ManagerWorldError.invalidFile
+                }
+                expected += yearEnd.monthEnds.map { .init(paidThrough: $0, resultRevision: yearEnd.resultRevision) }
+            }
             guard version == 1, bridge.resultRevision == adoptedRevision, startsOn == bridge.openingDate,
                   accounts == bridge.budgets.map(\.account), payroll == expected else { throw ManagerWorldError.invalidFile }
             return
         }
-        guard version == 1, world.leagueID == "domestic-first", adoptedRevision > 0,
+        guard yearEnd == nil, version == 1, world.leagueID == "domestic-first", adoptedRevision > 0,
               adoptedRevision <= world.revision, accounts.map(\.teamID) == world.rules.teamIDs,
               let origin = world.play?.receipts.first(where: { $0.resultRevision == adoptedRevision }),
               case .date = origin.command, startsOn == origin.command.expectedGameDate,
@@ -90,6 +117,17 @@ struct ManagerClubFinances: Codable, Equatable {
     }
 }
 
+extension ManagerWorld {
+    /// Accounting is separate from the game calendar. This gate also supports read-only review after closing.
+    var canReview2028Payroll: Bool {
+        guard seasonYear == 2028, leagueID == "domestic-first", finances != nil,
+              fixtures.count == 150, let play, play.activeMatch == nil,
+              let final = fixtures.last.flatMap({ try? GameDate($0.date) }),
+              gameDate == final.adding(days: 1).description else { return false }
+        return play.matches.count == fixtures.count && play.completedFixtureIDs() == Set(fixtures.map(\.id))
+    }
+}
+
 struct ManagerMonthlyPayroll: Identifiable {
     let date: String
     let total: Int
@@ -98,6 +136,33 @@ struct ManagerMonthlyPayroll: Identifiable {
 }
 
 enum ManagerClubFinanceRules {
+    static func hasOtherCommand(_ id: UUID, in world: ManagerWorld) -> Bool {
+        world.seasonRollover?.command.id == id
+            || world.play?.receipts.contains(where: { $0.id == id }) == true
+            || world.market?.receipts.contains(where: { $0.id == id }) == true
+            || world.preparation?.commandIDs.contains(id) == true
+            || world.training?.receipts.contains(where: { $0.id == id }) == true
+            || world.coachStaff?.presetCommands?.contains(where: { $0.id == id }) == true
+    }
+
+    static func settle2028Payroll(_ command: ManagerYearEndPayrollCommand, in world: ManagerWorld) throws -> ManagerWorld {
+        guard world.canReview2028Payroll, var finance = world.finances, finance.yearEnd == nil,
+              world.revision == command.expectedRevision, world.revision < Int.max,
+              world.gameDate == command.expectedGameDate, !hasOtherCommand(command.id, in: world) else {
+            throw ManagerWorldError.conflict
+        }
+        let paid = Set(finance.payroll.map(\.paidThrough))
+        let months = try paymentDates(starting: finance.startsOn).map(\.description).filter { !paid.contains($0) }
+        guard !months.isEmpty else { throw ManagerWorldError.conflict }
+        let receipt = ManagerYearEndPayrollReceipt(command: command, monthEnds: months)
+        finance.yearEnd = receipt
+        finance.payroll += months.map { .init(paidThrough: $0, resultRevision: receipt.resultRevision) }
+        var next = world
+        next.finances = finance
+        next.revision = receipt.resultRevision
+        return next
+    }
+
     /// Domestic game amounts follow the authored opening-budget bands; no live club figures.
     static func openingBudgets(count: Int) -> [(cash: Int, payroll: Int)] {
         let indices = Array(0..<count)
