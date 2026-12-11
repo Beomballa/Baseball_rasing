@@ -7,6 +7,87 @@ import CryptoKit
 @testable import BM
 
 @MainActor final class FieldTrainingTests: XCTestCase {
+    private func battedFlightDisplayCases() throws -> [(String, MatchDetailedPlay)] {
+        let shot = MatchBattedBall.make(quality: 0.75, contact: 65, power: 70, bunt: false,
+                                       speedDraw: 0.5, angleDraw: 0.55, directionDraw: 0.56)
+        XCTAssertEqual(shot.kind, .line)
+        var line = DetailedFieldRules.resolveFly(half: 0, order: 0, landing: shot.landing, flight: shot.flight,
+            runners: [nil, nil, nil], batter: FieldRunnerProfile(speed: 60), outs: 0, stats: nil, defending: false, ownBatter: true)
+        line.ball = shot.nodes + line.ball.filter { $0.at > shot.flight }
+        line.battedBall = shot; line.version = 5
+        try line.validate()
+        return [("highFly", try FieldVerificationScenario.relay.make()),
+                ("catch", try FieldVerificationScenario.catchBoundary.make()),
+                ("line", line), ("ground", try FieldVerificationScenario.groundOut.make())]
+    }
+
+    /// The exact same diagnostic runs on the starting revision and the candidate.
+    func testBattedFlightPresentationSharesSavedContactAndArrivalSamples() throws {
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+        var results: [[String: Any]] = []
+        for (label, play) in try battedFlightDisplayCases() {
+            let rawPlay = try encoder.encode(play)
+            let shot = try XCTUnwrap(play.battedBall)
+            for screen in [InplayFieldLayout.portrait, .wide] {
+                let size = screen.sceneSize
+                let replay = InplayReplay.field(play)
+                let times = (0...120).map { play.flight * Double($0) / 120 }
+                let samples = times.map { time -> [String: Double] in
+                    let base = FieldNode.sample(play.ball, at: time)
+                    let ground = InplayFieldProjection.point(base, size: size)
+                    let point = replay.ballPoint(time: time, size: size, leftIndex: nil)
+                    return ["time": time, "worldX": base.x, "worldY": base.y,
+                            "rawHeight": shot.height(at: time), "lift": FieldReplayPresentation.lift(play, time: time, height: size.height),
+                            "groundX": ground.x, "groundY": ground.y, "displayX": point.x, "displayY": point.y]
+                }
+                XCTAssertTrue(samples.allSatisfy { $0.values.allSatisfy(\.isFinite) })
+                XCTAssertEqual(samples.first?["lift"], 0)
+                XCTAssertEqual(samples.last?["lift"] ?? -1, 0, accuracy: 0.000001)
+                results.append(["kind": label, "layout": screen.rawValue, "flight": play.flight,
+                    "pickup": play.pickupAt, "out": play.outAt, "duration": play.duration,
+                    "caught": play.fly?.caught ?? false, "ledgerSHA": SHA256.hash(data: rawPlay).map { String(format: "%02x", $0) }.joined(),
+                    "samples": samples])
+            }
+            XCTAssertEqual(try encoder.encode(play), rawPlay)
+        }
+        let data = try JSONSerialization.data(withJSONObject: results, options: [.sortedKeys])
+        let item = XCTAttachment(data: data, uniformTypeIdentifier: "public.json")
+        item.name = "batted-flight-rendered-time-and-points"; item.lifetime = .keepAlways; add(item)
+    }
+
+    func testHighFlyLiftHasSmoothApexWithoutMovingRecordedBoundaries() throws {
+        let cases = try battedFlightDisplayCases()
+        let (name, fly) = try XCTUnwrap(cases.first)
+        XCTAssertEqual(name, "highFly")
+        let shot = try XCTUnwrap(fly.battedBall)
+        let height = 600.0
+        func lift(_ t: Double) -> Double { FieldReplayPresentation.lift(fly, time: t, height: height) }
+        let middle = fly.flight / 2
+        let oldApex = shot.height(at: middle) * 0.009
+        XCTAssertGreaterThan(oldApex, 0.28, "fixture must reach above the old flat cap")
+        XCTAssertEqual(lift(0), 0)
+        XCTAssertEqual(lift(fly.flight), 0)
+        XCTAssertGreaterThan(lift(middle), lift(middle - 0.4))
+        XCTAssertGreaterThan(lift(middle), lift(middle + 0.4))
+        XCTAssertLessThan(lift(middle), height * 0.28)
+        XCTAssertEqual(lift(middle - 0.8), lift(middle + 0.8), accuracy: 0.000001)
+        let knee = fly.flight * (1 - sqrt(1 - 0.14 / oldApex)) / 2
+        let e = 0.0001
+        XCTAssertEqual((lift(knee) - lift(knee - e)) / e, (lift(knee + e) - lift(knee)) / e, accuracy: 0.1)
+        XCTAssertLessThan(abs(lift(middle) - lift(middle - 0.01)), abs(lift(knee) - lift(knee - 0.01)))
+        var foul = fly
+        foul.review = .init(ruling: .init(kind: .foul, at: fly.flight, point: fly.landing))
+        XCTAssertEqual(FieldReplayPresentation.lift(foul, time: middle, height: height), height * 0.28)
+        for (name, play) in cases where name == "line" || name == "ground" {
+            let batted = try XCTUnwrap(play.battedBall)
+            for i in 0..<60 {
+                let time = play.flight * Double(i) / 60
+                XCTAssertEqual(FieldReplayPresentation.lift(play, time: time, height: height),
+                    min(height * 0.28, batted.height(at: time) * height * 0.009), name)
+            }
+        }
+    }
+
     func testV51UniformWorldAndTouchInversePreserveTargetsAtAllAspectRatios() {
         XCTAssertGreaterThanOrEqual(LocationDrillReplay.point(TrainingTarget(x:0,y:0),kind:.defense).y,90, "Even an edge input must remain below the fence on the ground")
         for size in [CGSize(width: 320,height: 220),CGSize(width: 280,height: 280),CGSize(width: 390,height: 170),CGSize(width: 320,height: 440)] {

@@ -817,7 +817,19 @@ enum FieldReplayPresentation {
     static func lift(_ play:MatchDetailedPlay,time:Double,height:Double) -> Double {
         if let error=FieldMisplayAnimation.lift(play,time:time,height:height) {return error}
         if time < play.flight {
-            if let ball=play.battedBall {return min(height*0.28,ball.height(at:time)*height*0.009)}
+            if let ball=play.battedBall {
+                guard ball.kind == .fly, play.review?.ruling?.kind != .foul else {
+                    return min(height*0.28,ball.height(at:time)*height*0.009)
+                }
+                let metres = ball.height(at:time)
+                let lift = metres * 0.009
+                // Keep low heights and contact boundaries intact. Ease above the knee so a
+                // high fly still has a moving apex instead of riding a fixed screen ceiling.
+                let knee = 0.14, headroom = 0.28 - knee
+                guard lift > knee else { return metres * height * 0.009 }
+                let excess = lift - knee
+                return height * (knee + headroom * excess / hypot(headroom, excess))
+            }
             let t=max(0,min(1,time/max(0.001,play.flight)))
             return play.fly == nil ? abs(sin(t * .pi * 4))*3:sin(t * .pi)*height*0.19
         }

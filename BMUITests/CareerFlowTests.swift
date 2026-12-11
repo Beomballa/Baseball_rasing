@@ -3200,6 +3200,63 @@ extension CareerFlowTests {
         XCTAssertEqual(trace.value as? String, "", "다음 투구 준비에서 이전 공 잔상이 없어야 합니다.")
     }
 
+    @MainActor func testPlayerFlyLiveFieldAndSavedReplayKeepTheNextPitchState() throws {
+        continueAfterFailure = false
+        let app = try launchIsolatedCareerQA(pitcher: true, arguments: [
+            "-qa-fair-fly", "-bm-music-enabled", "NO", "-bm-sound-enabled", "NO",
+            "-bm-umpire-voice-enabled", "NO", "-bm-haptics-enabled", "NO"])
+        defer { app.terminate() }
+        func element(_ id: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(identifier: id).firstMatch
+        }
+        let pitch = app.buttons["gamePitch"]
+        let stage = element("inplayFieldStage"), field = element("fieldReplayCanvas")
+        let arena = element("careerMatchField")
+        func finishField() {
+            let limit = ProcessInfo.processInfo.systemUptime + 40
+            let next = app.buttons["pitchEventContinue"]
+            while ProcessInfo.processInfo.systemUptime < limit {
+                if !stage.exists { return }
+                if next.exists && next.isEnabled { next.tap(); break }
+                RunLoop.current.run(until: Date().addingTimeInterval(0.12))
+            }
+            waitForEnabled(pitch, timeout: 12)
+            XCTAssertFalse(stage.exists)
+        }
+        func capture(_ name: String) -> Data {
+            let image = field.screenshot()
+            let item = XCTAttachment(screenshot: image)
+            item.name = name; item.lifetime = .keepAlways; add(item)
+            return image.pngRepresentation
+        }
+        waitForEnabled(pitch, timeout: 90)
+        pitch.tap()
+        Thread.sleep(forTimeInterval: 0.8)
+        app.buttons["gameRelease"].tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 25))
+        XCTAssertTrue(field.label.contains("공중 타구"), field.label)
+        let live = capture("player-fly-live-field-early")
+        RunLoop.current.run(until: Date().addingTimeInterval(0.55))
+        XCTAssertTrue(stage.exists)
+        XCTAssertNotEqual(capture("player-fly-live-field-later"), live)
+        finishField()
+        waitForEnabled(pitch, timeout: 12)
+        let after = try XCTUnwrap(arena.value as? String)
+        reveal(app.buttons["gameLastPlayReplay"], in: app)
+        app.buttons["gameLastPlayReplay"].tap()
+        let saved = app.buttons["최근 수비·주루"]
+        XCTAssertTrue(saved.waitForExistence(timeout: 5)); saved.tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 20))
+        _ = capture("player-fly-saved-field")
+        finishField()
+        XCTAssertEqual(arena.value as? String, after)
+        app.terminate(); app.launch()
+        waitForEnabled(pitch, timeout: 40)
+        XCTAssertEqual(arena.value as? String, after)
+        let proof = XCTAttachment(string: after + "\n" + (arena.value as? String ?? ""))
+        proof.name = "player-fly-saved-reopen-score-and-count"; proof.lifetime = .keepAlways; add(proof)
+    }
+
     @MainActor func testPlayerStadiumBoardExpandsOnLiveHomeRunAndClosesAfterTheLastTouch() throws {
         continueAfterFailure = false
         // The go-ahead fixture loads first and second. Its first home approach leaves time
