@@ -2445,10 +2445,12 @@ extension ManagementDetailFlowTests {
             app.buttons["confirmRest"].tap()
             XCTAssertTrue(app.staticTexts["restSaved"].waitForExistence(timeout: 10))
             XCTAssertTrue(app.staticTexts["restFatigueForecast"].label.contains(pitcher ? "52 → 34" : "24 → 6")); capture(app, "v67-" + role + "-rest-complete")
+            XCTAssertEqual(app.buttons["restGoGame"].label, "경기 준비")
             app.buttons["restGoGame"].tap()
-            XCTAssertTrue(app.buttons["roomProfile"].waitForExistence(timeout: 8)); XCTAssertTrue(app.scrollViews["roomPropScroll"].exists)
+            XCTAssertTrue(app.buttons["opponentTab-plan"].waitForExistence(timeout: 15))
+            XCTAssertFalse(app.buttons["openCareerGame"].exists)
+            capture(app, "rest-" + role + "-direct-game-preparation"); close(app)
             let after = status(app); XCTAssertEqual(after[0], before[0]); XCTAssertEqual(after[2], "행동 0/1")
-            capture(app, "v67-" + role + "-game-preparation")
             app.buttons["managementTab-home"].tap(); v60Reveal(rest, app); rest.tap()
             XCTAssertTrue(app.buttons["confirmRest"].waitForExistence(timeout: 8)); XCTAssertFalse(app.buttons["confirmRest"].isEnabled)
             app.buttons["취소 · 돌아가기"].tap(); XCTAssertEqual(status(app), after)
@@ -2468,10 +2470,9 @@ extension ManagementDetailFlowTests {
         let receipt=app.staticTexts["restPinnedFatigue"];XCTAssertTrue(receipt.isHittable);XCTAssertTrue(receipt.label.contains("24 → 6"))
         capture(app, "v70-large-rest")
         confirm.tap(); XCTAssertTrue(app.staticTexts["restSaved"].waitForExistence(timeout: 10)); app.buttons["restGoGame"].tap()
-        XCTAssertTrue(app.buttons["roomPrimary"].waitForExistence(timeout: 8)); XCTAssertTrue(app.buttons["roomPrimary"].isHittable)
-        XCTAssertEqual(status(app)[0], before[0]); capture(app, "v67-large-game")
-        let analysis = app.buttons["facility-analysis"]; revealLocationChoice(analysis, app); analysis.tap()
-        XCTAssertTrue(app.buttons["closeRoomDetail"].waitForExistence(timeout: 8)); close(app)
+        let plan = app.buttons["opponentTab-plan"]; XCTAssertTrue(plan.waitForExistence(timeout: 15))
+        XCTAssertTrue(plan.isHittable); capture(app, "rest-large-direct-game-preparation")
+        close(app); XCTAssertEqual(status(app)[0], before[0])
     }
 }
 
@@ -2599,7 +2600,14 @@ extension ManagementDetailFlowTests {
             XCTAssertTrue(app.staticTexts["homePlayerName"].waitForExistence(timeout: 30)); if pitcher { pickPitcher(app) }
             let role = pitcher ? "pitcher" : "batter", before = status(app)
             app.buttons["managementTab-training"].tap(); app.buttons["facility-physical"].tap()
-            let kind = app.buttons["trainingKind-" + (pitcher ? "control" : "defense")]; reveal(kind, app); kind.tap()
+            let kind = app.buttons["trainingKind-" + (pitcher ? "control" : "defense")]
+            if !kind.exists {
+                let choices = app.descendants(matching: .any).matching(identifier: "trainingEquipmentChoices").firstMatch
+                reveal(choices, app)
+                let toggle = choices.elementType == .button ? choices : choices.buttons.firstMatch
+                XCTAssertTrue(toggle.exists); reveal(toggle, app); toggle.tap()
+            }
+            reveal(kind, app); kind.tap()
             let open = app.buttons["openTraining"]; reveal(open, app); open.tap()
             let start = app.buttons["startTraining"]; reveal(start, app); start.tap()
             for _ in 0..<5 {
@@ -2613,36 +2621,33 @@ extension ManagementDetailFlowTests {
             let completedTraining = status(app); XCTAssertEqual(completedTraining[0], before[0]); XCTAssertEqual(completedTraining[2], "행동 0/1")
             app.buttons["managementTab-training"].tap(); app.buttons["roomPrimary"].tap()
             XCTAssertTrue(app.staticTexts["trainingResultStored"].waitForExistence(timeout: 8)); XCTAssertEqual(app.staticTexts["trainingGrowth"].label, growth)
-            let game = app.buttons["completionGoGame"]; reveal(game, app); game.tap()
-            XCTAssertTrue(app.buttons["managementTab-game"].waitForExistence(timeout: 8)); XCTAssertTrue(app.buttons["managementTab-game"].isSelected)
-            XCTAssertEqual(status(app), completedTraining)
-            app.buttons["roomPrimary"].tap(); let entry = app.buttons["openCareerGame"]; reveal(entry, app); entry.tap()
+            let game = app.buttons["completionGoGame"]; reveal(game, app); XCTAssertEqual(game.label, "경기 준비"); game.tap()
+            XCTAssertFalse(app.buttons["openCareerGame"].exists)
             XCTAssertTrue(app.buttons["opponentTab-plan"].waitForExistence(timeout: 10)); app.buttons["opponentTab-plan"].tap()
             reveal(app.buttons["confirmGamePlan"], app); app.buttons["confirmGamePlan"].tap()
             let automatic = app.buttons["gameAutomatic"]; XCTAssertTrue(automatic.waitForExistence(timeout: 12))
-            for index in 0..<6 {
-                ready(automatic)
-                if pitcher {
-                    app.buttons["gamePitch"].tap(); XCTAssertTrue(app.buttons["gameRelease"].waitForExistence(timeout: 5)); app.buttons["gameRelease"].tap()
-                } else {
-                    let action = ["watch", "swing", "bunt"][index % 3]
-                    app.buttons["gameInput-" + action].tap(); app.buttons["battingTouchSurface"].tap()
-                    if action != "watch" { app.buttons["battingTouchSurface"].tap() }
-                }
-                ready(automatic)
-                XCTAssertFalse(app.staticTexts["gameResultSaved"].exists)
-                if index == 2 { capture(app, "v72-" + role + "-manual-progress") }
-            }
-            let count = app.descendants(matching: .any).matching(identifier: "careerGameCount").firstMatch.label
+            // Confirming preparation persists the actual game before the first pitch.
+            ready(automatic)
+            XCTAssertFalse(app.staticTexts["gameResultSaved"].exists)
+            let counter = app.descendants(matching: .any).matching(identifier: "careerGameCount").firstMatch
+            XCTAssertTrue(counter.waitForExistence(timeout: 10))
+            let count = counter.label; XCTAssertFalse(count.isEmpty)
             app.terminate(); app.launch(); XCTAssertTrue(app.staticTexts["homePlayerName"].waitForExistence(timeout: 30)); if pitcher { pickPitcher(app) }
-            app.buttons["homeTodayGame"].tap(); XCTAssertTrue(automatic.waitForExistence(timeout: 12))
-            XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "careerGameCount").firstMatch.label, count)
+            app.buttons["managementTab-training"].tap(); app.buttons["roomPrimary"].tap()
+            XCTAssertTrue(app.staticTexts["trainingResultStored"].waitForExistence(timeout: 8))
+            let resume = app.buttons["completionGoGame"]; reveal(resume, app); XCTAssertEqual(resume.label, "경기 이어하기")
+            resume.tap(); XCTAssertTrue(automatic.waitForExistence(timeout: 12))
+            XCTAssertFalse(app.buttons["opponentTab-plan"].exists)
+            ready(automatic)
+            XCTAssertTrue(counter.waitForExistence(timeout: 10)); XCTAssertEqual(counter.label, count)
+            capture(app, "v72-" + role + "-direct-saved-match")
             automatic.tap(); app.buttons["진행하고 결과 저장"].tap(); XCTAssertTrue(app.staticTexts["gameResultSaved"].waitForExistence(timeout: 30))
-            let next = app.buttons["completionGoGame"]; reveal(next, app); capture(app, "v72-" + role + "-game-next-actions"); next.tap()
-            XCTAssertTrue(app.buttons["managementTab-game"].waitForExistence(timeout: 8)); XCTAssertTrue(app.buttons["managementTab-game"].isSelected)
+            let next = app.buttons["completionGoGame"]; reveal(next, app); XCTAssertEqual(next.label, "다음 일정")
+            capture(app, "v72-" + role + "-game-next-actions"); next.tap()
+            let advance = app.buttons["advanceDay"]; XCTAssertTrue(advance.waitForExistence(timeout: 10))
+            XCTAssertTrue(advance.isEnabled); XCTAssertTrue(app.buttons["closeCalendar"].exists)
+            app.buttons["closeCalendar"].tap()
             let completedGame = status(app); XCTAssertEqual(completedGame[0], before[0]); XCTAssertEqual(completedGame[2], "행동 0/1")
-            app.buttons["roomPrimary"].tap(); XCTAssertTrue(app.buttons["advanceDay"].waitForExistence(timeout: 8))
-            XCTAssertEqual(status(app)[0], before[0]); app.buttons["closeCalendar"].tap()
             app.buttons["managementTab-home"].tap(); XCTAssertEqual(status(app), completedGame)
         }
     }

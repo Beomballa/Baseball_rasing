@@ -17,6 +17,7 @@ struct CareerRestConfirmation: View {
     private var pending: Bool { training.contains { $0.playerID == player.id && !$0.completed } }
     private var used: Bool { state.hasAction(on: player.gameDate) }
     var onContinue: (() -> Void)? = nil
+    var continueTitle = "경기 · 다음 일정 확인"
     var pendingTrainingTitle: String? = nil
     var onResumeTraining: (() -> Void)? = nil
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -87,7 +88,7 @@ struct CareerRestConfirmation: View {
                             .accessibilityIdentifier(pending && !completed ? "restPendingGate" : used && !completed ? "restActionGate" : "restFooterStatus")
                         if completed {
                             if let onContinue {
-                                Button("경기 · 다음 일정 확인") { onContinue(); dismiss() }.buttonStyle(ManagementButtonStyle()).accessibilityIdentifier("restGoGame")
+                                Button(continueTitle) { onContinue(); dismiss() }.buttonStyle(ManagementButtonStyle()).accessibilityIdentifier("restGoGame")
                             }
                             Button(returnTitle) { dismiss() }.buttonStyle(ManagementButtonStyle(variant: onContinue == nil ? .primary : .secondary)).accessibilityIdentifier("restDone")
                         } else {

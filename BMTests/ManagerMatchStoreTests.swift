@@ -193,6 +193,7 @@ import XCTest
         let folder = try folder(); defer { try? FileManager.default.removeItem(at: folder) }
         let career = career(), store = ManagerWorldStore(profileURL: folder.appendingPathComponent("profiles.json"))
         let ready = try prepared(store, career: career)
+        XCTAssertEqual(ManagerScheduleNextAction.resolve(ready), .prepare)
         let bytes = try Data(contentsOf: store.url(for: career.id))
         for kind in [ManagerAdvanceDateKind.oneDay, .nextGameDate] {
             XCTAssertThrowsError(try ready.advanceDateTarget(kind: kind))
@@ -201,6 +202,7 @@ import XCTest
         XCTAssertEqual(try Data(contentsOf: store.url(for: career.id)), bytes)
         let started = try store.startMatch(startCommand(ready), for: career)
         let half = try store.advanceMatch(advanceCommand(started), for: career)
+        XCTAssertEqual(ManagerScheduleNextAction.resolve(half), .resume(try XCTUnwrap(half.play?.activeMatch?.game.fixture.id)))
         let activeBytes = try Data(contentsOf: store.url(for: career.id))
         for kind in [ManagerAdvanceDateKind.oneDay, .nextGameDate] {
             XCTAssertThrowsError(try store.advanceDate(dateCommand(half, kind: kind), for: career))
@@ -220,6 +222,7 @@ import XCTest
         let ready = try prepared(store, career: career)
         let done = try finish(store.startMatch(startCommand(ready), for: career), store: store, career: career)
         XCTAssertEqual(try done.advanceDateTarget(kind: .oneDay), "2026-04-02")
+        XCTAssertEqual(ManagerScheduleNextAction.resolve(done), .date(.nextGameDate, "2026-04-07"))
         let day = dateCommand(done, kind: .oneDay), doneBytes = try Data(contentsOf: store.url(for: career.id))
         failBefore = true; XCTAssertThrowsError(try store.advanceDate(day, for: career))
         XCTAssertEqual(try Data(contentsOf: store.url(for: career.id)), doneBytes)
@@ -233,6 +236,7 @@ import XCTest
         XCTAssertEqual(try moved.advanceDateTarget(kind: .nextGameDate), "2026-04-07")
         let jump = dateCommand(moved, kind: .nextGameDate), jumped = try store.advanceDate(jump, for: career)
         XCTAssertEqual(jumped.gameDate, "2026-04-07")
+        XCTAssertEqual(ManagerScheduleNextAction.resolve(jumped), .prepare)
         XCTAssertEqual(jumped.play?.matches, done.play?.matches); XCTAssertEqual(jumped.play?.nextStarters, done.play?.nextStarters)
         XCTAssertEqual(jumped.play?.receipts.last?.closedDates, ["2026-04-02", "2026-04-03", "2026-04-04", "2026-04-05", "2026-04-06"])
         XCTAssertEqual(jumped.play?.receipts.last?.closedFixtureIDs, [])

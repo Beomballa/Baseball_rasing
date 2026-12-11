@@ -628,6 +628,30 @@ final class ManagerSpectatorFlowTests: XCTestCase {
         return result
     }
 
+    @MainActor func testFinishedMatchDatesShowExactRangeAndCancelDoesNotWrite() {
+        let app = launch("inplay-ending", session: UUID())
+        defer { app.terminate() }
+        _ = open(app)
+        seekLatest(app)
+        let before = official(app)
+        tap(app.buttons["managerSpectatorSpeed-1"], app)
+        tap(app.buttons["managerSpectatorPlayPause"], app)
+        wait("공식 경기 종료", seconds: 20) { self.official(app)["complete"] == "true" }
+        let saved = official(app)
+        let next = app.buttons["managerGameNextAction"]
+        XCTAssertTrue(next.waitForExistence(timeout: 45))
+        XCTAssertEqual(saved["gameDate"], before["gameDate"])
+        let target = next.value as? String ?? ""
+        XCTAssertFalse(target.isEmpty); XCTAssertNotEqual(target, saved["gameDate"])
+        tap(next, app)
+        let range = app.staticTexts["managerGameNextActionDateRange"]
+        XCTAssertTrue(range.waitForExistence(timeout: 10))
+        XCTAssertEqual(range.label, (saved["gameDate"] ?? "") + " → " + target)
+        shot(app, "manager-terminal-correct-confirm-date")
+        tap(app.buttons["managerGameNextActionCancel"], app, content: false)
+        XCTAssertEqual(official(app), saved)
+    }
+
     @MainActor func testNinthInningLastOutRemainsCompleteAfterRepeatedControlsReloadAndReopen() {
         let session = UUID(), app = launch("inplay-ending", session: session, phaseProfile: true)
         defer { app.terminate() }
@@ -678,6 +702,7 @@ final class ManagerSpectatorFlowTests: XCTestCase {
         tap(app.buttons["managerSpectatorPrevious"], app)
         let replay = spectator(app)
         XCTAssertEqual(replay["replaying"], "true"); XCTAssertEqual(replay["finished"], "false")
+        XCTAssertFalse(app.buttons["managerGameNextAction"].exists)
         XCTAssertEqual(replay["displayedComplete"], "false"); XCTAssertEqual(replay["displayedOuts"], before["outs"])
         XCTAssertTrue(app.buttons["managerSpectatorPlayPause"].label.contains("이전 플레이"))
         XCTAssertEqual(official(app), saved)
@@ -708,6 +733,18 @@ final class ManagerSpectatorFlowTests: XCTestCase {
             "reloaded": reloaded, "returned": returned, "reopened": reopened,
             "officialAfterReopen": official(app), "finalScene": finalScene, "lastPAStageSeconds": phases,
             "returnedScene": returnedScene, "reopenedScene": reopenedScene], "spectator-terminal-out-no-implicit-rewind-or-duplicate-write")
+        let next = app.buttons["managerGameNextAction"]
+        XCTAssertTrue(next.waitForExistence(timeout: 10))
+        tap(next, app)
+        tap(app.buttons["managerGameNextActionCancel"], app, content: false)
+        XCTAssertEqual(official(app), saved)
+        let target = next.value as? String ?? ""
+        XCTAssertFalse(target.isEmpty)
+        tap(next, app)
+        tap(app.buttons["managerGameNextActionConfirm"], app, content: false)
+        XCTAssertTrue(app.staticTexts["managerWorldSummary"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["managerOpenedDate"].label.contains(target))
+        XCTAssertFalse(app.staticTexts["managerGameIdentity"].exists)
     }
 
     @MainActor func testRecordedPitchSequenceCountsCuesPauseAndSilentSeekAreReadOnly() {

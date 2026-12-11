@@ -1,7 +1,13 @@
 import SwiftUI
 
 private struct CareerCompletionNavigationKey: EnvironmentKey {
-    static let defaultValue: (@MainActor @Sendable (ManagementTab) -> Void)? = nil
+    static let defaultValue: CareerCompletionNavigation? = nil
+}
+
+struct CareerCompletionNavigation: Sendable {
+    let title: String
+    let openNext: @MainActor @Sendable () -> Void
+    let openPlayer: @MainActor @Sendable () -> Void
 }
 
 private struct CareerMatchVisibilityKey: EnvironmentKey {
@@ -13,7 +19,7 @@ extension EnvironmentValues {
         get { self[CareerMatchVisibilityKey.self] }
         set { self[CareerMatchVisibilityKey.self] = newValue }
     }
-    var careerCompletionNavigation: (@MainActor @Sendable (ManagementTab) -> Void)? {
+    var careerCompletionNavigation: CareerCompletionNavigation? {
         get { self[CareerCompletionNavigationKey.self] }
         set { self[CareerCompletionNavigationKey.self] = newValue }
     }

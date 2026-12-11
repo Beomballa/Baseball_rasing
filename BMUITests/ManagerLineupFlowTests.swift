@@ -487,9 +487,12 @@ final class ManagerLineupFlowTests: XCTestCase {
         let scope = app.staticTexts["managerPreparationTacticsScope"]
         XCTAssertTrue(scope.waitForExistence(timeout: 10))
         XCTAssertEqual(scope.label, "전술 · 이번 경기만")
-        tap(app.buttons["managerWorldReturn"], in: app)
-        XCTAssertTrue(setupElement(app, "managerLockerFixtureTacticsScope").label.contains("이번 경기만 변경"))
-        tap(app.buttons["managerMatchStart"], in: app, content: true)
+        let visibleRevision = revision(app)
+        let start = app.buttons["managerLineupStartMatch"]
+        XCTAssertTrue(start.waitForExistence(timeout: 10))
+        XCTAssertEqual(revision(app), visibleRevision)
+        shot(app, "manager-prepared-direct-start")
+        tap(start, in: app)
         let game = setupElement(app, "managerGameIdentity")
         XCTAssertTrue(game.waitForExistence(timeout: 15))
         let text = game.value as? String ?? ""

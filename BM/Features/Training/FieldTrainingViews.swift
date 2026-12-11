@@ -981,16 +981,15 @@ struct CareerProjectNextActions: View {
     var body:some View {
         VStack(spacing:8) {
             if let navigate {
-                Button("경기 · 다음 일정으로") { navigate(.game) }
+                Button(navigate.title, action: navigate.openNext)
                     .buttonStyle(MatchPixelButtonStyle(primary: true)).accessibilityIdentifier("completionGoGame")
-                Button("선수 라커룸으로") { navigate(.player) }
+                Button("선수 라커룸으로", action: navigate.openPlayer)
                     .buttonStyle(MatchPixelButtonStyle()).accessibilityIdentifier("completionGoPlayer")
             }
             NavigationLink {CareerObjectivesView(player:player,calendar:calendar)} label: {Text("현재 선수 프로젝트 보기")}
                 .buttonStyle(MatchPixelButtonStyle()).accessibilityIdentifier("completionProjectAction")
             NavigationLink {ObservationReviewView(player:player,calendar:calendar)} label: {Text("28일 관찰 결산 보기")}
                 .buttonStyle(MatchPixelButtonStyle()).accessibilityIdentifier("completionObservationAction")
-            Text("과제 상세에서 다음 행동 선택 · 날짜와 행동은 자동으로 진행되지 않습니다.").font(.caption).fixedSize(horizontal:false,vertical:true)
         }
     }
 }

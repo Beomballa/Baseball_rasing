@@ -8,6 +8,7 @@ import CryptoKit
     let write: ManagerWorldStore.Write
     let onChange: (ManagerWorld) -> Void
     let onClose: () -> Void
+    let onNext: (ManagerScheduleNextAction, ManagerWorld) -> String?
     @State private var world: ManagerWorld
     @State private var draft: ManagerTrainingPlan
     @State private var baseline: ManagerTrainingPlan
@@ -38,9 +39,10 @@ import CryptoKit
 
     init(career: ManagerCareer, profileURL: URL, initialWorld: ManagerWorld,
          write: @escaping ManagerWorldStore.Write = { try $0.write(to: $1, options: .atomic) },
-         onChange: @escaping (ManagerWorld) -> Void, onClose: @escaping () -> Void) {
+         onChange: @escaping (ManagerWorld) -> Void, onClose: @escaping () -> Void,
+         onNext: @escaping (ManagerScheduleNextAction, ManagerWorld) -> String?) {
         self.career = career; self.profileURL = profileURL; self.write = write
-        self.onChange = onChange; self.onClose = onClose
+        self.onChange = onChange; self.onClose = onClose; self.onNext = onNext
         let plan = initialWorld.training?.plan ?? ManagerTrainingPlan()
         _world = State(initialValue: initialWorld)
         _draft = State(initialValue: plan)
@@ -69,6 +71,12 @@ import CryptoKit
                             coachesLink
                             clubAISection
                             planControls
+                            if !dirty, !saving, intent == nil, failure == nil,
+                               world.training != nil || world.play?.activeMatch != nil,
+                               let action = ManagerScheduleNextAction.resolve(world) {
+                                ManagerScheduleNextButton(action: action, world: world,
+                                    identifier: "managerTrainingNextAction", onContinue: onNext)
+                            }
                             settlementSummary
                             rosterSection
                         }.padding(viewport.size.width < 350 ? 12 : 16)
@@ -182,7 +190,7 @@ import CryptoKit
                 .foregroundStyle(ManagerInfoPalette.muted)
             DisclosureGroup(isExpanded: $showingRules) {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("계획 저장은 훈련 실행이 아닙니다. 감독실에서 날짜를 넘길 때 지난 날짜를 하루씩 정산합니다.")
+                    Text("계획을 저장하면 다음 행동을 선택할 수 있습니다. 훈련은 날짜를 넘길 때 지난 날짜별로 정산합니다.")
                         .managementFont(.body).fixedSize(horizontal: false, vertical: true)
                     LazyVGrid(columns: summaryColumns, spacing: 8) {
                         metric("하루 성장 총량", value: "+0.03", unit: "보통 강도")

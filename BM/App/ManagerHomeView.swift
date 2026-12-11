@@ -1,5 +1,85 @@
 import SwiftUI
 
+enum ManagerScheduleNextAction: Equatable {
+    case prepare, resume(UUID), date(ManagerAdvanceDateKind, String)
+
+    var title: String {
+        switch self {
+        case .prepare: "경기 준비"
+        case .resume: "경기 이어하기"
+        case .date(.nextGameDate, _): "다음 경기일로 이동"
+        case .date(.oneDay, _): "다음 날로"
+        }
+    }
+
+    @MainActor static func resolve(_ world: ManagerWorld) -> Self? {
+        if let active = world.play?.activeMatch { return .resume(active.game.fixture.id) }
+        if world.nextFixture?.date == world.gameDate { return .prepare }
+        if let target = try? world.advanceDateTarget(kind: .nextGameDate) { return .date(.nextGameDate, target) }
+        if let target = try? world.advanceDateTarget(kind: .oneDay) { return .date(.oneDay, target) }
+        return nil
+    }
+}
+
+@MainActor struct ManagerScheduleNextButton: View {
+    let action: ManagerScheduleNextAction
+    let world: ManagerWorld
+    let identifier: String
+    let onContinue: (ManagerScheduleNextAction, ManagerWorld) -> String?
+    @State private var confirming = false
+    @State private var confirmingOneDay = false
+    @State private var failure: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let failure {
+                Text(failure).managementFont(.helper).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier(identifier + "Error")
+            }
+            if case .date(let kind, let target) = action {
+                dateButton(action.title, kind: kind, target: target, presented: $confirming, id: identifier, primary: true)
+                if kind == .nextGameDate, let oneDay = try? world.advanceDateTarget(kind: .oneDay), oneDay != target {
+                    dateButton("하루 넘기기", kind: .oneDay, target: oneDay, presented: $confirmingOneDay,
+                               id: identifier + "OneDay", primary: false)
+                }
+            } else {
+                Button(action.title) { failure = onContinue(action, world) }
+                    .buttonStyle(ManagementButtonStyle()).accessibilityIdentifier(identifier)
+            }
+        }
+    }
+
+    private func dateButton(_ title: String, kind: ManagerAdvanceDateKind, target: String,
+                            presented: Binding<Bool>, id: String, primary: Bool) -> some View {
+        Button(title) { presented.wrappedValue = true }
+            .buttonStyle(ManagementButtonStyle(variant: primary ? .primary : .secondary))
+            .accessibilityIdentifier(id).accessibilityValue(target)
+            .managementAlert("날짜를 진행할까요?", isPresented: presented, kind: .confirmation, identifier: id + "Dialog") {
+            Button("날짜 진행 확정") {
+                failure = onContinue(.date(kind, target), world)
+            }.accessibilityIdentifier(id + "Confirm")
+            Button("취소", role: .cancel) {}.accessibilityIdentifier(id + "Cancel")
+        } message: {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("\(world.gameDate) → \(target)").accessibilityIdentifier(id + "DateRange")
+                Text(world.dateAdvanceEffects)
+            }
+        }
+    }
+}
+
+private extension ManagerWorld {
+    func dateAdvanceMessage(to target: String) -> String {
+        "\(gameDate) → \(target)\n" + dateAdvanceEffects
+    }
+    var dateAdvanceEffects: String {
+        (training == nil
+            ? "훈련 계획이 없어 훈련은 정산하지 않습니다."
+            : "출발일부터 도착 전날까지 훈련·경기 부담·휴식을 날짜별로 정산합니다.")
+            + "\n월말을 지나면 선수 급여를 정산합니다. 다음 경기는 자동으로 시작하지 않습니다."
+    }
+}
+
 /// V287 A separates browsing, match commands and explicit date commands.
 struct ManagerHomeView: View {
     let career: ManagerCareer
@@ -16,6 +96,8 @@ struct ManagerHomeView: View {
     @State private var gameRoute: GameRoute?
     @State private var showingSeason = false
     @State private var showingTraining = false
+    @State private var afterTraining: ManagerScheduleNextAction?
+    @State private var preparedGame: GameRoute?
     @State private var seasonNavigation = ManagerSeasonNavigation()
     @State private var pendingSeasonFixtureID: UUID?
     @State private var gameFromSeason = false
@@ -94,10 +176,13 @@ struct ManagerHomeView: View {
         }
         .background(page == nil ? Color(hex: 0x251b16) : ManagerInfoPalette.canvas).preferredColorScheme(.dark)
         .task { load() }
-        .fullScreenCover(isPresented: $showingPreparation, onDismiss: reloadWorld) {
+        .fullScreenCover(isPresented: $showingPreparation, onDismiss: preparationDidClose) {
             if let world {
                 ManagerPreparationView(career: career, profileURL: profileURL, initialWorld: world, write: write,
-                    onChange: { self.world = $0 }, onClose: { showingPreparation = false })
+                    onChange: { self.world = $0 }, onClose: { showingPreparation = false },
+                    onStart: { fixture in
+                        start(fixture, fromPreparation: true)
+                    })
             }
         }
         .fullScreenCover(isPresented: $showingTactics, onDismiss: { focused = "tactics" }) {
@@ -109,7 +194,12 @@ struct ManagerHomeView: View {
         .fullScreenCover(item: $gameRoute, onDismiss: gameDidClose) { route in
             if let world {
                 ManagerGameView(career: career, profileURL: profileURL, initialWorld: world, fixtureID: route.id, write: write, commandStore: commandStore,
-                    onChange: { accept($0) }, onClose: { gameRoute = nil })
+                    onChange: { accept($0) }, onClose: { gameRoute = nil },
+                    onNext: gameFromSeason ? nil : { action, shown in
+                        if let message = continueSchedule(action, shown: shown) { return message }
+                        gameRoute = nil
+                        return nil
+                    })
             }
         }
         .fullScreenCover(isPresented: $showingSeason, onDismiss: seasonDidClose) {
@@ -125,12 +215,15 @@ struct ManagerHomeView: View {
                     onClose: { showingSeason = false })
             }
         }
-        .fullScreenCover(isPresented: $showingTraining, onDismiss: {
-            reloadWorld(); focused = "training"
-        }) {
+        .fullScreenCover(isPresented: $showingTraining, onDismiss: trainingDidClose) {
             if let world {
                 ManagerTrainingView(career: career, profileURL: profileURL, initialWorld: world, write: write,
-                    onChange: { accept($0) }, onClose: { showingTraining = false })
+                    onChange: { accept($0) }, onClose: { showingTraining = false },
+                    onNext: { action, shown in
+                        if let message = continueSchedule(action, shown: shown) { return message }
+                        afterTraining = action; showingTraining = false
+                        return nil
+                    })
             }
         }
         .sheet(isPresented: $showingYearEndPayroll, onDismiss: { focused = "yearEndPayroll" }) {
@@ -160,10 +253,7 @@ struct ManagerHomeView: View {
             Button("취소", role: .cancel) { }.accessibilityIdentifier("managerDateAdvanceCancel")
         } message: {
             if let world, let kind = requestedDateKind, let target = try? world.advanceDateTarget(kind: kind) {
-                Text("\(world.gameDate) → \(target)\n" + (world.training == nil
-                    ? "훈련 계획이 없어 훈련은 정산하지 않습니다."
-                    : "출발일부터 도착 전날까지 훈련·경기 부담·휴식을 날짜별로 정산합니다.")
-                    + "\n월말을 지나면 선수 급여를 정산합니다. 다음 경기는 자동으로 시작하지 않습니다.")
+                Text(world.dateAdvanceMessage(to: target))
             }
         }
     }
@@ -504,7 +594,7 @@ struct ManagerHomeView: View {
                 .accessibilityValue(qaValue(fixture.id.uuidString))
         } else if fixture.date == world.gameDate {
             let confirmed = world.playableConfirmation(for: fixture.id)
-            Button(startFailure == nil ? "경기 시작" : "같은 경기 시작 다시 시도") { start(fixture, world: world) }
+            Button(startFailure == nil ? "경기 시작" : "같은 경기 시작 다시 시도") { _ = start(fixture) }
                 .buttonStyle(ManagementButtonStyle()).disabled(confirmed == nil || saving || world.play?.activeMatch != nil)
                 .accessibilityIdentifier("managerMatchStart").accessibilityValue(qaValue(fixture.id.uuidString))
             if confirmed == nil { Text("오늘의 경기 편성을 확정하면 시작할 수 있습니다.").managementFont(.helper) }
@@ -576,8 +666,12 @@ struct ManagerHomeView: View {
         return world.roster(activeTeamID).first { $0.id == id }
     }
 
-    private func start(_ fixture: ManagerWorldFixture, world current: ManagerWorld) {
-        guard !saving, let confirmation = current.playableConfirmation(for: fixture.id) else { return }
+    private func start(_ fixture: ManagerWorldFixture, fromPreparation: Bool = false) -> String? {
+        guard !saving, let current = world,
+              current.gameDate == fixture.date, current.play?.activeMatch == nil,
+              let confirmation = current.playableConfirmation(for: fixture.id) else {
+            return "오늘의 저장된 경기 편성을 다시 확인해 주세요."
+        }
         if let startIntent, startIntent.expectedRevision != current.revision || startIntent.expectedGameDate != current.gameDate || startIntent.fixtureID != fixture.id || startIntent.confirmationID != confirmation.id {
             self.startIntent = nil
         }
@@ -587,12 +681,25 @@ struct ManagerHomeView: View {
         defer { saving = false }
         do {
             let saved = try commandStore.startMatch(command, for: career)
-            accept(saved); gameRoute = GameRoute(id: fixture.id)
-        } catch { startFailure = "경기 시작 저장 실패\n" + error.localizedDescription }
+            accept(saved)
+            let route = GameRoute(id: fixture.id)
+            if fromPreparation { preparedGame = route; showingPreparation = false }
+            else { gameRoute = route }
+            return nil
+        } catch {
+            let message = "경기 시작 저장 실패\n" + error.localizedDescription
+            startFailure = message
+            return message
+        }
     }
 
     private func advanceDate() {
-        guard !saving, let current = world, let kind = requestedDateKind ?? dateIntent?.kind else { return }
+        guard let kind = requestedDateKind ?? dateIntent?.kind else { return }
+        _ = commitDateAdvance(kind: kind)
+    }
+
+    private func commitDateAdvance(kind: ManagerAdvanceDateKind) -> Bool {
+        guard !saving, let current = world else { return false }
         if let dateIntent, dateIntent.expectedRevision != current.revision || dateIntent.expectedGameDate != current.gameDate || dateIntent.kind != kind {
             self.dateIntent = nil
         }
@@ -602,7 +709,21 @@ struct ManagerHomeView: View {
         do {
             accept(try commandStore.advanceDate(command, for: career))
             requestedDateKind = nil
-        } catch { dateFailure = "날짜 진행 실패\n" + error.localizedDescription }
+            return true
+        } catch {
+            dateFailure = "날짜 진행 실패\n" + error.localizedDescription
+            return false
+        }
+    }
+
+    private func continueSchedule(_ action: ManagerScheduleNextAction, shown: ManagerWorld) -> String? {
+        let stale = "일정이 달라졌습니다. 최신 저장 자료를 확인해 주세요."
+        guard let world, !saving, world.revision == shown.revision, world.gameDate == shown.gameDate else { return stale }
+        if case .date(let kind, let target) = action {
+            guard (try? world.advanceDateTarget(kind: kind)) == target else { return stale }
+            return commitDateAdvance(kind: kind) ? nil : (dateFailure ?? stale)
+        }
+        return ManagerScheduleNextAction.resolve(world) == action ? nil : stale
     }
 
     private func openNextSeason() {
@@ -645,6 +766,24 @@ struct ManagerHomeView: View {
     private func gameDidClose() {
         reloadWorld()
         if gameFromSeason { gameFromSeason = false; showingSeason = world != nil }
+    }
+    private func preparationDidClose() {
+        if let preparedGame {
+            self.preparedGame = nil; gameRoute = preparedGame
+        } else { reloadWorld() }
+    }
+    private func trainingDidClose() {
+        let action = afterTraining
+        afterTraining = nil
+        reloadWorld()
+        guard let world else { return }
+        switch action {
+        case .prepare? where world.nextFixture?.date == world.gameDate && world.play?.activeMatch == nil:
+            show("prepare")
+        case .resume(let id)? where world.play?.activeMatch?.game.fixture.id == id:
+            gameRoute = GameRoute(id: id)
+        default: focused = "training"
+        }
     }
     private func title(_ key: String) -> String {
         ["prepare": "경기 준비", "roster": "선수단", "training": "훈련", "market": "영입 시장", "schedule": "일정", "season": "시즌 기록", "finance": "구단 재정", "jobs": "감독직 센터"] [key] ?? "감독실"

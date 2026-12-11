@@ -7,6 +7,8 @@ import SwiftUI
     let write: ManagerWorldStore.Write
     let onChange: (ManagerWorld) -> Void
     let onClose: () -> Void
+    let onStart: (ManagerWorldFixture) -> String?
+    @State private var startFailure: String?
     @State private var world: ManagerWorld
     @State private var draft: Draft
     @State private var baseline: Draft
@@ -30,9 +32,10 @@ import SwiftUI
 
     init(career: ManagerCareer, profileURL: URL, initialWorld: ManagerWorld,
          write: @escaping ManagerWorldStore.Write = { try $0.write(to: $1, options: .atomic) },
-         onChange: @escaping (ManagerWorld) -> Void, onClose: @escaping () -> Void) {
+         onChange: @escaping (ManagerWorld) -> Void, onClose: @escaping () -> Void,
+         onStart: @escaping (ManagerWorldFixture) -> String?) {
         self.career = career; self.profileURL = profileURL; self.write = write
-        self.onChange = onChange; self.onClose = onClose
+        self.onChange = onChange; self.onClose = onClose; self.onStart = onStart
         let initial = Draft(world: initialWorld)
         _world = State(initialValue: initialWorld)
         _draft = State(initialValue: initial)
@@ -154,7 +157,7 @@ import SwiftUI
         }
         .foregroundStyle(ink).tint(gold).preferredColorScheme(.dark)
         .background(ManagerInfoPalette.canvas.ignoresSafeArea())
-        .onChange(of: draft) { _, _ in invalidateChangedIntents(); failure = nil; notice = nil }
+        .onChange(of: draft) { _, _ in invalidateChangedIntents(); failure = nil; notice = nil; startFailure = nil }
         .fullScreenCover(isPresented: $showingTactics) {
             if let fixture = world.nextFixture {
                 ManagerTacticsSetupView(career: career, store: ManagerWorldStore(profileURL: profileURL, write: write),
@@ -394,6 +397,17 @@ import SwiftUI
             if typeSize.isAccessibilitySize || width < 360 {
                 VStack(spacing: 8) { saveButton; confirmButton }
             } else { HStack(alignment: .top, spacing: 8) { saveButton; confirmButton } }
+            if confirmationMatches, !preparationLocked, failure == nil, confirmIntent == nil, saveIntent == nil,
+               let fixture = world.nextFixture, fixture.date == world.gameDate,
+               world.playableConfirmation(for: fixture.id) != nil {
+                if let startFailure {
+                    Text(startFailure).managementFont(.helper).fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("managerLineupStartError")
+                }
+                Button(startFailure == nil ? "경기 시작" : "경기 시작 다시 시도") {
+                    startFailure = onStart(fixture)
+                }.buttonStyle(ManagementButtonStyle()).accessibilityIdentifier("managerLineupStartMatch")
+            }
         }.padding(12).frame(width: width).background(ManagerInfoPalette.canvas)
     }
 
@@ -598,7 +612,7 @@ import SwiftUI
         do {
             guard let saved = try ManagerWorldStore(profileURL: profileURL, write: write).load(for: career) else { throw ManagerWorldError.missingWorld }
             world = saved; draft = Draft(world: saved); baseline = draft
-            saveIntent = nil; confirmIntent = nil; lastCommandID = nil; failure = nil; notice = nil
+            saveIntent = nil; confirmIntent = nil; lastCommandID = nil; failure = nil; notice = nil; startFailure = nil
             onChange(saved)
         } catch { failure = error.localizedDescription; notice = nil }
     }

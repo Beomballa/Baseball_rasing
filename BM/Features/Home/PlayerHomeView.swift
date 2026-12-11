@@ -15,6 +15,22 @@ struct ClubhouseTodayAction {
     var trainingAttempts: Int? = nil
 }
 
+enum CareerCompletionStep: Equatable {
+    case checkSchedule, resumeTraining, prepareMatch, resumeMatch, checkMatch, nextDate, checkToday
+
+    static func resolve(scheduleAvailable: Bool, trainingPending: Bool, hasFixture: Bool,
+                        actionUsed: Bool, saved: CalendarSavedMatch) -> Self {
+        guard scheduleAvailable else { return .checkSchedule }
+        if trainingPending { return .resumeTraining }
+        switch saved {
+        case .playing: return .resumeMatch
+        case .invalid: return .checkMatch
+        case .completed: return .nextDate
+        case .none: return hasFixture ? (actionUsed ? .prepareMatch : .checkToday) : .nextDate
+        }
+    }
+}
+
 // View-owned read results. Career commands continue validating their authoritative stores.
 @MainActor struct HomeDisplaySnapshot {
     let calendarStatus: CalendarScheduleStatus
@@ -510,7 +526,7 @@ struct PlayerHomeView: View {
                     ManagementToolbarAction(title: "닫기", identifier: "closeRoomDetail") { roomDetail = nil }
                 }
                 .toolbarBackground(GameTheme.board, for: .navigationBar).toolbarBackground(.visible, for: .navigationBar)
-            }.environment(\.careerCompletionNavigation, { tab in leaveRoom(for: .tab(tab)) })
+            }.environment(\.careerCompletionNavigation, completionNavigation())
                 .presentationDragIndicator(.visible).presentationDetents([.large]).preferredColorScheme(.dark)
             }
         }
@@ -520,24 +536,27 @@ struct PlayerHomeView: View {
                 NavigationStack {
                     ScrollView {
                         CareerCalendarPanel(player: player, state: calendar, schools: schools, transition: transition,
-                            onOpenMatch: { leaveCalendar(for: .matchLobby) },
+                            onOpenMatch: { leaveCalendar(for: calendarMatchDestination) },
                             onOpenRecords: { leaveCalendar(for: .gameRecords) })
                             .padding(16)
                     }.accessibilityIdentifier("calendarDetailScroll")
                         .background(GameTheme.board).navigationTitle("일정 · 날짜 관리").navigationBarTitleDisplayMode(.inline)
                         .toolbar { ManagementToolbarAction(title: "닫기", identifier: "closeCalendar") { showCalendar = false } }
-                }.preferredColorScheme(.dark)
+                }.environment(\.careerCompletionNavigation, completionNavigation(fromCalendar: true))
+                    .preferredColorScheme(.dark)
             }
         }
         .sheet(isPresented: $showRest, onDismiss: {
             if resumeTrainingAfterRest {
                 resumeTrainingAfterRest = false
                 roomDetail = .trainingEntry
-            }
+            } else { performRootAction() }
         }) {
             if let calendar {
                 CareerRestConfirmation(player: player, state: calendar, revision: calendar.revision,
-                    onContinue: { selectedTab = .game }, pendingTrainingTitle: savedTrainingProgress?.title,
+                    onCompleted: { refreshHomeDisplaySnapshot() },
+                    onContinue: { rootAction = completionDestination.action }, continueTitle: completionDestination.title,
+                    pendingTrainingTitle: savedTrainingProgress?.title,
                     onResumeTraining: { resumeTrainingAfterRest = true })
             }
         }
@@ -641,7 +660,43 @@ struct PlayerHomeView: View {
         }
     }
 
-    private enum ManagementRootAction { case create, practice, tab(ManagementTab), matchLobby, gameRecords }
+    private enum ManagementRootAction {
+        case create, practice, tab(ManagementTab), matchLobby, gameEntry, calendar, trainingEntry, gameRecords
+    }
+    private var calendarMatchDestination: ManagementRootAction {
+        switch completionDestination.action {
+        case .calendar: return .matchLobby
+        case let action: return action
+        }
+    }
+    private var completionDestination: (title: String, action: ManagementRootAction) {
+        guard let calendar else { return ("일정 확인", .calendar) }
+        // Consult the current revision, not the lobby snapshot retained while a match is on screen.
+        let schedule = CalendarScheduleStatus(player: player, state: calendar).schedule
+        let saved = CalendarSavedMatch.read(schedule?.today.flatMap { fixture in
+            gameRecords.first { $0.playerID == player.id && $0.fixtureID == fixture.id }
+        })
+        let step = CareerCompletionStep.resolve(scheduleAvailable: schedule != nil,
+            trainingPending: todayTraining?.completed == false, hasFixture: schedule?.today != nil,
+            actionUsed: calendar.hasAction(on: player.gameDate), saved: saved)
+        switch step {
+        case .checkSchedule: return ("일정 확인", .calendar)
+        case .resumeTraining: return ("훈련 이어하기", .trainingEntry)
+        case .prepareMatch: return ("경기 준비", .gameEntry)
+        case .resumeMatch: return ("경기 이어하기", .gameEntry)
+        case .checkMatch: return ("경기 기록 확인", .gameEntry)
+        case .nextDate: return ("다음 일정", .calendar)
+        case .checkToday: return ("오늘 일정 확인", .calendar)
+        }
+    }
+    private func completionNavigation(fromCalendar: Bool = false) -> CareerCompletionNavigation {
+        CareerCompletionNavigation(title: completionDestination.title, openNext: {
+            let action = completionDestination.action
+            if fromCalendar { leaveCalendar(for: action) } else { leaveRoom(for: action) }
+        }, openPlayer: {
+            if fromCalendar { leaveCalendar(for: .tab(.player)) } else { leaveRoom(for: .tab(.player)) }
+        })
+    }
     private func leaveRoom(for action: ManagementRootAction) {
         rootAction = action
         roomDetail = nil
@@ -660,6 +715,9 @@ struct PlayerHomeView: View {
         case .matchLobby:
             refreshHomeDisplaySnapshot()
             showMatchLobby()
+        case .gameEntry: roomDetail = .gameEntry
+        case .calendar: showCalendar = true
+        case .trainingEntry: roomDetail = .trainingEntry
         case .gameRecords: chooseFacility("facility-gameRecords")
         }
     }
@@ -1197,7 +1255,7 @@ struct PlayerHomeView: View {
                     NavigationLink {
                         ScrollView {
                             CareerCalendarPanel(player: player, state: calendar, schools: schools, transition: transition,
-                                onOpenMatch: { leaveRoom(for: .matchLobby) },
+                                onOpenMatch: { leaveRoom(for: calendarMatchDestination) },
                                 onOpenRecords: { leaveRoom(for: .gameRecords) })
                                 .padding(16)
                         }.background(GameTheme.board).navigationTitle("일정 · 날짜 관리").navigationBarTitleDisplayMode(.inline)

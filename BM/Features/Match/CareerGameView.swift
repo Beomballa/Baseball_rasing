@@ -1698,7 +1698,6 @@ struct CareerGameView: View {
             }
             CareerProjectNextActions(player:player,calendar:calendar)
             Button("경기 화면 닫기") { dismiss() }.buttonStyle(MatchPixelButtonStyle(primary: completionNavigation == nil)).accessibilityIdentifier("gameReturnHome")
-            Text("홈에서 다음 날로 진행할 수 있습니다.").font(.caption).foregroundStyle(GameTheme.boardMuted)
         }.accessibilityElement(children: .contain)
     }
 

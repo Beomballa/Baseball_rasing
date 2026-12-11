@@ -539,6 +539,41 @@ final class ManagerTrainingFlowTests: XCTestCase {
         attach(["before": before, "after": state(app), "player": first], "training-disclosure-projections-do-not-save")
     }
 
+    @MainActor func testTrainingDateConfirmationShowsChosenDateAndCancelLeavesPlan() {
+        let app = launch("training-ready", session: UUID())
+        defer { app.terminate() }
+        _ = openHome(app)
+        _ = openTraining(app)
+        chooseTeam("skills", in: app)
+        tap(app.buttons["managerTrainingSave"], in: app)
+        let saved = state(app)
+        let origin = saved["gameDate"] ?? ""
+        let next = app.buttons["managerTrainingNextAction"]
+        XCTAssertTrue(next.waitForExistence(timeout: 10))
+        let target = next.value as? String ?? ""
+        XCTAssertFalse(target.isEmpty); XCTAssertNotEqual(target, origin)
+        let day = app.buttons["managerTrainingNextActionOneDay"]
+        XCTAssertTrue(day.waitForExistence(timeout: 10))
+        let tomorrow = day.value as? String ?? ""
+        XCTAssertFalse(tomorrow.isEmpty); XCTAssertNotEqual(tomorrow, target)
+        tap(day, in: app)
+        let dayRange = app.staticTexts["managerTrainingNextActionOneDayDateRange"]
+        XCTAssertTrue(dayRange.waitForExistence(timeout: 10))
+        XCTAssertEqual(dayRange.label, origin + " → " + tomorrow)
+        shot(app, "training-one-day-correct-confirm-date")
+        tap(app.buttons["managerTrainingNextActionOneDayCancel"], in: app, content: false)
+        XCTAssertEqual(state(app), saved)
+        tap(next, in: app)
+        let range = app.staticTexts["managerTrainingNextActionDateRange"]
+        XCTAssertTrue(range.waitForExistence(timeout: 10))
+        XCTAssertEqual(range.label, origin + " → " + target)
+        shot(app, "training-next-fixture-correct-confirm-date")
+        tap(app.buttons["managerTrainingNextActionConfirm"], in: app, content: false)
+        waitForTrainingDismissal(app)
+        XCTAssertTrue(app.staticTexts["managerOpenedDate"].label.contains(target))
+        XCTAssertFalse(app.staticTexts["managerGameIdentity"].exists)
+    }
+
     @MainActor func testExplicitPlanSixClosingDatesActualPlayersAndReadOnlyReopen() {
         executionTimeAllowance = 600
         let session = UUID(), app = launch("training-ready", session: session)
@@ -568,11 +603,17 @@ final class ManagerTrainingFlowTests: XCTestCase {
         XCTAssertEqual(number("pendingGameCost", in: savedBatter), number("todayPA", in: batter))
         shot(app, "training-saved-plan-no-player-change")
         attach(["session": session.uuidString, "original": original, "saved": saved, "batter": savedBatter, "pitcher": savedPitcher], "training-before-date-source-values")
-        closeTraining(app)
-        let next = app.buttons["managerAdvanceNextGameDate"].value as? String ?? ""
+        let nextAction = app.buttons["managerTrainingNextAction"]
+        XCTAssertTrue(nextAction.waitForExistence(timeout: 10))
+        let next = nextAction.value as? String ?? ""
         XCTAssertFalse(next.isEmpty)
-        tap(app.buttons["managerAdvanceNextGameDate"], in: app)
-        tap(app.buttons["managerConfirmDateAdvance"], in: app)
+        tap(nextAction, in: app)
+        tap(app.buttons["managerTrainingNextActionCancel"], in: app, content: false)
+        XCTAssertEqual(state(app), saved)
+        tap(nextAction, in: app)
+        shot(app, "training-direct-next-date-confirm")
+        tap(app.buttons["managerTrainingNextActionConfirm"], in: app, content: false)
+        waitForTrainingDismissal(app)
         let after = openTraining(app)
         XCTAssertEqual(after["gameDate"], next); XCTAssertEqual(number("dayCount", in: after), 6)
         XCTAssertEqual(after["recordsFingerprint"], saved["recordsFingerprint"])
@@ -626,6 +667,9 @@ final class ManagerTrainingFlowTests: XCTestCase {
         XCTAssertEqual(reopened["dayCount"], after["dayCount"]); XCTAssertEqual(reopened["recordsFingerprint"], after["recordsFingerprint"])
         tap(app.buttons["managerTrainingReload"], in: app)
         XCTAssertEqual(state(app)["worldFingerprint"], after["worldFingerprint"])
+        XCTAssertEqual(nextAction.label, "경기 준비")
+        tap(nextAction, in: app)
+        XCTAssertTrue(app.staticTexts["managerPreparedFixture"].waitForExistence(timeout: 10))
     }
 
     @MainActor func testFailedPlanSameIntentRetryDraftDiscardAndActiveMatchLock() {

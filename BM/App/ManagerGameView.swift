@@ -18,6 +18,7 @@ private enum ManagerFieldSubstitutionMode {
     let write: ManagerWorldStore.Write
     let onChange: (ManagerWorld) -> Void
     let onClose: () -> Void
+    private let onNext: ((ManagerScheduleNextAction, ManagerWorld) -> String?)?
     @State private var world: ManagerWorld
     @State private var commandStore: ManagerWorldStore
     @State private var terminalStill = false
@@ -87,9 +88,10 @@ private enum ManagerFieldSubstitutionMode {
 
     init(career: ManagerCareer, profileURL: URL, initialWorld: ManagerWorld, fixtureID: UUID,
          write: @escaping ManagerWorldStore.Write = { try $0.write(to: $1, options: .atomic) },
-         commandStore: ManagerWorldStore? = nil, onChange: @escaping (ManagerWorld) -> Void, onClose: @escaping () -> Void) {
+         commandStore: ManagerWorldStore? = nil, onChange: @escaping (ManagerWorld) -> Void, onClose: @escaping () -> Void,
+         onNext: ((ManagerScheduleNextAction, ManagerWorld) -> String?)? = nil) {
         self.career = career; self.profileURL = profileURL; self.fixtureID = fixtureID
-        self.write = write; self.onChange = onChange; self.onClose = onClose
+        self.write = write; self.onChange = onChange; self.onClose = onClose; self.onNext = onNext
         _world = State(initialValue: initialWorld)
         _commandStore = State(initialValue: commandStore ?? ManagerWorldStore(profileURL: profileURL, write: write))
         _terminalStill = State(initialValue: initialWorld.play?.match(fixtureID: fixtureID)?.game.complete == true)
@@ -148,6 +150,12 @@ private enum ManagerFieldSubstitutionMode {
                             VStack(spacing: 0) {
                                 if let failure { errorPanel(failure).padding(8) }
                                 spectatorScene(game, shown: shownGame, width: fieldWidth)
+                                if game.complete, atCurrentPosition, !saving, failure == nil, let onNext,
+                                   game.fixture.date == world.gameDate,
+                                   let action = ManagerScheduleNextAction.resolve(world), case .date = action {
+                                    ManagerScheduleNextButton(action: action, world: world,
+                                        identifier: "managerGameNextAction", onContinue: onNext).padding(12)
+                                }
                             }.frame(width: viewport.size.width)
                         }.frame(width: viewport.size.width).accessibilityIdentifier("managerGameScroll")
                     }

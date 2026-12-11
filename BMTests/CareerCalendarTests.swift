@@ -5,6 +5,26 @@ import SwiftData
 @testable import BM
 
 extension CareerCalendarTests {
+    func testCompletionStepKeepsDateSeparateFromTrainingAndSavedGames() {
+        func next(_ saved: CalendarSavedMatch, available: Bool = true, pending: Bool = false,
+                  gameDay: Bool = true, actionUsed: Bool = true) -> CareerCompletionStep {
+            CareerCompletionStep.resolve(scheduleAvailable: available, trainingPending: pending,
+                                         hasFixture: gameDay, actionUsed: actionUsed, saved: saved)
+        }
+        XCTAssertEqual(next(.none, available: false), .checkSchedule)
+        XCTAssertEqual(next(.none, pending: true), .resumeTraining)
+        XCTAssertEqual(next(.none, gameDay: false), .nextDate)
+        XCTAssertEqual(next(.none, actionUsed: false), .checkToday)
+        XCTAssertEqual(next(.none), .prepareMatch)
+        XCTAssertEqual(next(.playing(true), actionUsed: false), .resumeMatch)
+        XCTAssertEqual(next(.playing(false)), .resumeMatch)
+        XCTAssertEqual(next(.invalid), .checkMatch)
+        XCTAssertEqual(next(.completed(false)), .nextDate)
+        XCTAssertEqual(next(.completed(true)), .nextDate)
+    }
+}
+
+extension CareerCalendarTests {
     func testV180CareerJournalProjectsCompletedRecordsAndExactPastKeysWithoutChanges() throws {
         let (container, player, calendar) = try fixture(date: "2026-04-01", role: .batter)
         let context = container.mainContext, schools = try SchoolCatalog.load()
