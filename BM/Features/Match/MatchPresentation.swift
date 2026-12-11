@@ -115,7 +115,19 @@ enum MatchArt {
     }
     struct Sheet: Decodable {let referenceHeight: Double;let frames: [Frame]}
     struct Manifest: Decodable {let kinds: [String:[String:Sheet]]}
-    struct Sample {let frame:Frame;let weight:Double;let unit:Double;let mirrored:Bool;var rearFacing=false}
+    struct Sample {
+        let frame:Frame;let weight:Double;let unit:Double;let mirrored:Bool;var rearFacing=false
+        var cleatX:Double? = nil
+        func bodyOffset(for motion:FieldSpriteMotion) -> CGPoint {
+            var offset=motion.bodyOffset
+            if let stride=motion.runnerStride,let cleatX {
+                let support=(cleatX-frame.pivot[0])*unit*(mirrored ? -1:1)
+                // Align the lowest authored cleat toward the ground point without snapping the whole body.
+                offset.x -= max(-5,min(5,support*0.80))*stride.weight
+            }
+            return offset
+        }
+    }
     static let directions=["n","ne","e","se","s","sw","w","nw"]
     static let manifest: Manifest? = {
         guard let url=Bundle.main.url(forResource:"field-runtime-v1",withExtension:"json",subdirectory:"MatchArt"),
@@ -125,6 +137,7 @@ enum MatchArt {
     private struct IndexedFrame {
         let frame: Frame
         let unit: Double
+        let cleatX: Double?
     }
 
     // Bundled sheets never change. Resolve each authored pose and scale once per sheet, rather than on every timeline sample.
@@ -146,7 +159,13 @@ enum MatchArt {
                 let unit = frame.referenceHeight.map { height in
                     min(24 / height, 26 / (widestByHeight[height] ?? frame.rect[2]))
                 } ?? defaultUnit
-                poses[frame.action] = IndexedFrame(frame: frame, unit: unit)
+                let cleat:Double?
+                if frame.action == "runA" || frame.action == "runB" {
+                    let sole=frame.clipRows.suffix(6).filter {$0.count == 3 && $0[2]>0}
+                    let width=sole.reduce(0) {$0+$1[2]}
+                    cleat=width>0 ? sole.reduce(0.0) {$0+(Double($1[1])+Double($1[2])/2)*Double($1[2])}/Double(width):nil
+                } else {cleat=nil}
+                poses[frame.action] = IndexedFrame(frame: frame, unit: unit, cleatX: cleat)
             }
             return poses
         }
@@ -208,7 +227,8 @@ enum MatchArt {
         return poses.compactMap { action, weight in
             guard weight > 0, let indexed = sheet[action] ?? sheet["ready"] else { return nil }
             return Sample(frame: indexed.frame, weight: weight, unit: indexed.unit,
-                          mirrored: left != indexed.frame.sourceLeft, rearFacing: direction == 0)
+                          mirrored: left != indexed.frame.sourceLeft, rearFacing: direction == 0,
+                          cleatX:kind == "runner" ? indexed.cleatX:nil)
         }
     }
     static func contact(_ motion:FieldSpriteMotion,kind:String,left:Bool,hand:Bool) -> CGPoint? {
@@ -409,7 +429,7 @@ enum MatchArt {
         c.opacity=out ? 0.38:1
         c.fill(Path(ellipseIn:CGRect(x:point.x-7*scale,y:point.y-1*scale,width:14*scale,height:3*scale)),with:.color(.black.opacity(0.25)))
         if selected {c.stroke(Path(ellipseIn:CGRect(x:point.x-8*scale,y:point.y-2*scale,width:16*scale,height:4*scale)),with:.color(GameTheme.gold),lineWidth:1)}
-        if kind == "runner" && [.slide,.decelerate].contains(motion.runnerPose) {
+        if kind == "runner" && !motion.reducedArrival && [.slide,.decelerate].contains(motion.runnerPose) {
             for i in 0..<3 {
                 let trail=Double(i+1)*3
                 let alpha=(1-motion.arrivalProgress)*0.55
@@ -419,8 +439,9 @@ enum MatchArt {
         for sample in frames {
             guard let image=image(sample,kit:kit,skin:skin,hair:hair,number:number,back:motion.facing.back && kind != "catcher",style:style,prepared:prepared) else {return false}
             let f=sample.frame,u=sample.unit*scale
+            let offset=sample.bodyOffset(for:motion)
             var layer=c;layer.opacity *= sample.weight
-            layer.translateBy(x:point.x+motion.bodyOffset.x*scale,y:point.y+motion.bodyOffset.y*scale)
+            layer.translateBy(x:point.x+offset.x*scale,y:point.y+offset.y*scale)
             if kind == "runner" && motion.runnerPose == .tagUp {
                 layer.scaleBy(x:1,y:0.90)
             }
@@ -1022,6 +1043,12 @@ enum FieldReceivePose: Equatable {case reach,secure,tag,recover}
 enum FieldErrorPose: Equatable {case none,spill,reach,scoop,secured}
 
 enum FieldSpriteStage: Equatable {case ready,run,catchBall,gather,windup,release,followThrough}
+struct FieldRunnerStride {
+    static let distancePerStep = 2.1
+    let distance:Double
+    let weight:Double
+    var angle:Double {distance/Self.distancePerStep * .pi}
+}
 struct FieldSpriteMotion {
     var facing:FieldFacing
     var stage:FieldSpriteStage
@@ -1037,6 +1064,7 @@ struct FieldSpriteMotion {
     var reducedArrival=false
     var errorPose:FieldErrorPose = .none
     var relayTransfer=false
+    var runnerStride:FieldRunnerStride? = nil
     var ballInThrowingHand:Bool {
         [.windup,.release].contains(stage) || (relayTransfer && stage == .gather && progress>=0.5)
     }
@@ -1044,6 +1072,11 @@ struct FieldSpriteMotion {
     var bodyOffset:CGPoint {
         // These frames already articulate knees/hips and anchor the contact cleat to the bag.
         if runnerPose == .slide || baseReceive != .none || errorPose != .none || relayTransfer {return .zero}
+        if let stride=runnerStride {
+            let lift=0.38*pow(sin(stride.angle),2)*stride.weight
+            let lean=runnerPose == .accelerate ? 0.85 : runnerPose == .decelerate ? -0.40 : 0.40
+            return CGPoint(x:lean*facing.vector.x*stride.weight,y:-lift)
+        }
         let lean=stage == .followThrough ? facing.vector.x*sin(progress * .pi)*2:stage == .run ? facing.vector.x*1.2:0
         let bob=stage == .run ? -abs(cos(gait))*1.4:stage == .catchBall && !airCatch && !chestCatch ? sin(progress * .pi/2)*3:stage == .gather && !airCatch && !chestCatch ? (1-progress)*3:0
         let crouch=runnerPose == .tagUp ? 2.0:0
@@ -1131,65 +1164,99 @@ enum FieldSpriteAnimation {
         var point:FieldPoint
         var motion:FieldSpriteMotion
     }
+    private typealias RunnerLeg = (FieldNode,FieldNode)
+    private static func runnerLegs(_ nodes:[FieldNode]) -> [RunnerLeg] {
+        Array(zip(nodes,nodes.dropFirst()).filter {$0.0.point != $0.1.point})
+    }
+    private static func heading(_ leg:RunnerLeg) -> FieldFacing {
+        .direction(dx:leg.1.point.x-leg.0.point.x,dy:leg.1.point.y-leg.0.point.y)
+    }
+    private static func runnerMotion(_ legs:[RunnerLeg],time:Double,point:FieldPoint,reduced:Bool,
+                                     starting:Double?=nil) -> FieldSpriteMotion {
+        var distance=0.0,last:FieldFacing = .south
+        for (index,leg) in legs.enumerated() {
+            let direction=heading(leg)
+            if time>=leg.1.at {
+                last=direction
+                distance += leg.0.point.distance(to:leg.1.point)
+                continue
+            }
+            if time<leg.0.at {break}
+
+            var pose:FieldRunnerPose = .stride
+            var facing=direction,weight=1.0
+            // Anticipate and complete a contiguous corner without resetting which foot is next.
+            for boundary in [index,index+1] where boundary>0 && boundary<legs.count {
+                let incoming=legs[boundary-1],outgoing=legs[boundary]
+                guard incoming.1.at == outgoing.0.at else {continue}
+                let before=heading(incoming),after=heading(outgoing)
+                let delta=abs(before.rawValue-after.rawValue)
+                guard delta>0 && delta != 4 else {continue}
+                let radius=min(0.11,(incoming.1.at-incoming.0.at)/3,(outgoing.1.at-outgoing.0.at)/3)
+                let relative=time-outgoing.0.at
+                guard radius>0 && abs(relative)<radius else {continue}
+                facing = .turn(from:before,to:after,fraction:(relative+radius)/(2*radius))
+                pose = .turn
+                weight = 1-0.28*(1-abs(relative)/radius)
+                break
+            }
+            if let starting {
+                pose = .accelerate
+                weight = 0.55+0.45*starting
+            }
+            let stride=FieldRunnerStride(distance:distance+leg.0.point.distance(to:point),weight:weight)
+            return .init(facing:facing,stage:reduced ? .ready:.run,gait:reduced ? 0:stride.angle,runnerPose:pose,
+                         arrivalProgress:starting ?? 0,runnerStride:reduced ? nil:stride)
+        }
+        return .init(facing:last,stage:.ready,runnerPose:.settled)
+    }
+    static func homeRunRunner(_ runner:DetailedRunner,time:Double,reduced:Bool) -> RunnerSample {
+        let point=FieldNode.sample(runner.nodes,at:time)
+        let motion=runnerMotion(runnerLegs(runner.nodes),time:time,point:point,reduced:reduced || time<0.45)
+        return .init(point:point,motion:motion)
+    }
     static func runner(_ runner:DetailedRunner,play:MatchDetailedPlay,time:Double,reduced:Bool=false) -> RunnerSample {
-        let legs=Array(zip(runner.nodes,runner.nodes.dropFirst())).filter {$0.0.point != $0.1.point}
-        var result=RunnerSample(point:FieldNode.sample(runner.nodes,at:time),motion:travel(runner.nodes,time:time))
-        result.motion.runnerPose = .settled
-        if play.pitchEvent?.kind == .hitByPitch {
-            result.motion.runnerPose = legs.contains { time >= $0.0.at && time < $0.1.at } ? .stride : .settled
-            result.motion.gait = time * 9
-            return result
+        let legs=runnerLegs(runner.nodes),awarded=play.pitchEvent?.kind == .hitByPitch
+        var point=FieldNode.sample(runner.nodes,at:time)
+        if !awarded,play.fly?.caught == true,runner.from>0,legs.first.map({time<$0.0.at}) ?? true {
+            let facing=FieldFacing.direction(dx:play.landing.x-point.x,dy:play.landing.y-point.y)
+            return .init(point:point,motion:.init(facing:facing,stage:.ready,runnerPose:.tagUp))
         }
-        guard let first=legs.first else {
-            if play.fly?.caught == true && runner.from>0 {
-                result.motion.runnerPose = .tagUp
-                result.motion.facing = .direction(dx:play.landing.x-result.point.x,dy:play.landing.y-result.point.y)
-            }
-            return result
-        }
-        if play.fly?.caught == true && runner.from>0 && time<first.0.at {
-            result.motion.runnerPose = .tagUp
-            let incoming=play.landing
-            result.motion.facing = .direction(dx:incoming.x-result.point.x,dy:incoming.y-result.point.y)
-            return result
-        }
-        for (index,leg) in legs.enumerated() where time>=leg.0.at && time<leg.1.at {
-            let elapsed=time-leg.0.at
-            result.motion.runnerPose = .stride
-            if index == 0 && elapsed<0.32 {
-                let p=min(1,elapsed/min(0.32,leg.1.at-leg.0.at))
-                result.motion.runnerPose = .accelerate;result.motion.arrivalProgress=p
-                result.motion.gait=elapsed*17*(0.4+0.6*p)
-                if !reduced {
-                    // Ease only the opening stride and rejoin the saved path within 320ms.
-                    let delayed=elapsed-0.55*elapsed*pow(1-p,3)
-                    result.point=FieldNode.sample(runner.nodes,at:leg.0.at+delayed)
-                }
-            }
-            if index>0 && elapsed<0.16 {
-                let previous=legs[index-1]
-                let old=FieldFacing.direction(dx:previous.1.point.x-previous.0.point.x,dy:previous.1.point.y-previous.0.point.y)
-                result.motion.facing=FieldFacing.turn(from:old,to:result.motion.facing,fraction:elapsed/0.16)
-                result.motion.runnerPose = .turn
+        var starting:Double?
+        if !awarded,let first=legs.first,time>=first.0.at,time<min(first.0.at+0.32,first.1.at) {
+            let elapsed=time-first.0.at,p=elapsed/min(0.32,first.1.at-first.0.at)
+            starting=p
+            if !reduced {
+                // Keep the pre-existing 320ms visual ease; feet read the eased position too.
+                point=FieldNode.sample(runner.nodes,at:first.0.at+elapsed-0.55*elapsed*pow(1-p,3))
             }
         }
+        var result=RunnerSample(point:point,motion:runnerMotion(legs,time:time,point:point,reduced:reduced,starting:starting))
+        guard !awarded else {return result}
         let reachesBase=runner.destination>0 && runner.destination<DetailedFieldRules.bases.count && runner.nodes.last?.point == DetailedFieldRules.bases[runner.destination]
         guard reachesBase else {return result}
         let arrival=runner.arrival
         if [2,3].contains(runner.destination) && time>=arrival-0.34 && time<arrival+0.24 {
             result.motion.runnerPose = .slide
+            result.motion.runnerStride = nil
             result.motion.arrivalProgress=max(0,min(1,(time-arrival+0.34)/0.58))
             if reduced {result.motion.stage = .ready;result.motion.reducedArrival=true}
         } else if runner.from == 0 && runner.destination == 1 && !runner.out && time>=arrival {
             let window=max(0.001,min(0.4,play.duration-arrival))
             let p=max(0,min(1,(time-arrival)/window))
             result.motion.runnerPose = p<1 ? .decelerate:.settled
-            result.motion.stage = p<1 ? .run:.ready
-            result.motion.arrivalProgress=p;result.motion.gait=arrival*17+6*p-3*p*p
+            result.motion.stage = p<1 && !reduced ? .run:.ready
+            result.motion.arrivalProgress=p
+            result.motion.reducedArrival=reduced
             if !reduced,let last=legs.last {
                 let length=last.0.point.distance(to:last.1.point)
                 // First-base overrun is visual only; the next play still starts on its saved bag.
                 let overshoot=1.8*(1-pow(1-p,3))
+                if p<1 {
+                    let distance=legs.reduce(overshoot) {$0+$1.0.point.distance(to:$1.1.point)}
+                    let stride=FieldRunnerStride(distance:distance,weight:1-p)
+                    result.motion.runnerStride=stride;result.motion.gait=stride.angle
+                }
                 result.point=FieldPoint(x:result.point.x+(last.1.point.x-last.0.point.x)/length*overshoot,
                                        y:result.point.y+(last.1.point.y-last.0.point.y)/length*overshoot)
             }
@@ -1917,7 +1984,14 @@ private struct InplayGraphicOverlay<Content:View>:View {
                 for progress in poses {
                     motion.progress=progress
                     if motion.stage == .run {motion.gait=progress == 0 ? 0 : -.pi/2}
-                    for sample in FieldRasterArt.samples(motion,kind:actor.kind,left:actor.own && throwingHand == "left") {
+                    let left=actor.own && throwingHand == "left"
+                    var samples=FieldRasterArt.samples(motion,kind:actor.kind,left:left)
+                    if progress == 0, motion.stage == .run, motion.runnerStride != nil {
+                        // A change to Reduce Motion holds the same heading on ready art.
+                        let still=FieldSpriteMotion(facing:motion.facing,stage:.ready)
+                        samples += FieldRasterArt.samples(still,kind:actor.kind,left:left)
+                    }
+                    for sample in samples {
                         let back=motion.facing.back && actor.kind != "catcher"
                         let selection=Selection(file:sample.frame.file,rect:sample.frame.rect,own:actor.own,teamOwn:actor.teamOwn,
                             back:back,mirrored:back && sample.mirrored,garmentBack:style?.pro != nil && back,
@@ -2546,12 +2620,8 @@ enum HomeRunPresentation {
         return moments.filter {$0<=t}.max() ?? 0
     }
     static func runner(_ runner:DetailedRunner,time:Double,reduced:Bool) -> (FieldPoint,FieldSpriteMotion) {
-        let p=FieldNode.sample(runner.nodes,at:time),after=FieldNode.sample(runner.nodes,at:min(runner.arrival,time+0.08))
-        let before=FieldNode.sample(runner.nodes,at:max(0,time-0.08))
-        let moving=time>=0.45 && time<runner.arrival
-        var motion=FieldSpriteMotion(facing:.direction(dx:after.x-before.x,dy:after.y-before.y),stage:moving && !reduced ? .run:.ready,gait:time*12)
-        if let at=runner.nodes.dropFirst(2).first(where:{$0.at>=time}),at.at-time<0.25 {motion.runnerPose = .turn}
-        return (p,motion)
+        let sample=FieldSpriteAnimation.homeRunRunner(runner,time:time,reduced:reduced)
+        return (sample.point,sample.motion)
     }
 }
 
@@ -3323,9 +3393,9 @@ struct InplayStartupReadiness {
                     if MatchRenderMetrics.enabled {MatchRenderMetrics.spriteTextureSwaps+=1;MatchRenderMetrics.spriteFallbacks=fallbackTextures}
                     #endif
                 }
-                let f=sample.frame,u=sample.unit*scale
+                let f=sample.frame,u=sample.unit*scale,offset=sample.bodyOffset(for:motion)
                 node.body.anchorPoint=CGPoint(x:f.pivot[0]/f.rect[2],y:1-f.pivot[1]/f.rect[3]);node.body.size=CGSize(width:f.rect[2]*u,height:f.rect[3]*u)
-                node.body.position=CGPoint(x:motion.bodyOffset.x*scale,y:-motion.bodyOffset.y*scale);node.body.xScale=sample.mirrored ? -1:1;node.body.yScale=actor.kind == "runner" && motion.runnerPose == .tagUp ? 0.9:1
+                node.body.position=CGPoint(x:offset.x*scale,y:-offset.y*scale);node.body.xScale=sample.mirrored ? -1:1;node.body.yScale=actor.kind == "runner" && motion.runnerPose == .tagUp ? 0.9:1
             }
             #if DEBUG
             node.contact.isHidden=true

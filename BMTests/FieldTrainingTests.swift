@@ -1787,6 +1787,84 @@ import CryptoKit
         try copy.validateDetailedField()
     }
 
+    func testRunnerMotionBaselineAndCandidateUseIdenticalSavedRoutes() throws {
+        let single = detailed(speed: 100)
+        let extraBases = detailed(-45, 85, speed: 100, flight: 3.5)
+        let tag = fly(speed: 100)
+        let homeRun = homeRunSample(before: [nil, nil, FieldRunnerProfile(speed: 75)])
+        let straight = try XCTUnwrap(single.runners.first { $0.from == 0 })
+        let turning = try XCTUnwrap(extraBases.runners.first { $0.from == 0 })
+        let scoring = try XCTUnwrap(tag.runners.first { $0.from == 3 })
+        let circling = try XCTUnwrap(homeRun.runners.first { $0.from == 0 })
+        let encoder = JSONEncoder(); encoder.outputFormatting = .sortedKeys
+        let saved = try [encoder.encode(single), encoder.encode(extraBases), encoder.encode(tag), encoder.encode(homeRun)]
+        typealias Display = (Double) -> FieldSpriteAnimation.RunnerSample
+        let windows: [(String, DetailedRunner, Double, Display)] = [
+            ("first-straight", straight, straight.arrival - 1.25,
+             { FieldSpriteAnimation.runner(straight, play: single, time: $0) }),
+            ("first-turn", turning, try XCTUnwrap(turning.arrival(at: 1)) - 0.24,
+             { FieldSpriteAnimation.runner(turning, play: extraBases, time: $0) }),
+            ("tag-home", scoring, scoring.arrival - 0.64,
+             { FieldSpriteAnimation.runner(scoring, play: tag, time: $0) }),
+            ("home-run-third-turn", circling, try XCTUnwrap(circling.arrival(at: 3)) - 0.24,
+             {
+                 let (point, motion) = HomeRunPresentation.runner(circling, time: $0, reduced: false)
+                 return .init(point: point, motion: motion)
+             })
+        ]
+        let size = InplayFieldLayout.portrait.sceneSize
+        var trace: [[String: Any]] = []
+        var panels: [[FieldSpriteMotion]] = []
+        for (label, runner, start, display) in windows {
+            for node in runner.nodes {
+                XCTAssertEqual(display(node.at).point, node.point)
+            }
+            let samples: [[String: Any]] = try (0...36).map { index in
+                let time = start + Double(index) / 40
+                let sample = display(time)
+                let motion = InplayFieldProjection.motion(sample.motion, at: sample.point, size: size)
+                let raster = try XCTUnwrap(FieldRasterArt.samples(motion, kind: "runner", left: false).first)
+                XCTAssertEqual(raster.weight, 1)
+                return ["t": time, "x": sample.point.x, "y": sample.point.y, "stage": String(describing: motion.stage),
+                        "pose": String(describing: motion.runnerPose), "heading": motion.facing.rawValue,
+                        "gait": motion.gait, "frame": raster.frame.action,
+                        "bodyX": motion.bodyOffset.x, "bodyY": motion.bodyOffset.y]
+            }
+            panels.append((0..<8).map { index in
+                let sample = display(start + Double(index) / 9)
+                return InplayFieldProjection.motion(sample.motion, at: sample.point, size: size)
+            })
+            let bytes = try encoder.encode(runner)
+            trace.append(["name": label, "runnerSHA": SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined(),
+                          "arrival": runner.arrival, "out": runner.out, "samples": samples])
+        }
+        XCTAssertEqual(try [encoder.encode(single), encoder.encode(extraBases), encoder.encode(tag), encoder.encode(homeRun)], saved)
+        let rows: [String: Any] = ["ledgerSHA": saved.map { SHA256.hash(data: $0).map { String(format: "%02x", $0) }.joined() },
+                                   "windows": trace]
+        let payload = try JSONSerialization.data(withJSONObject: rows, options: [.sortedKeys])
+        let data = XCTAttachment(data: payload, uniformTypeIdentifier: "public.json")
+        data.name = "runner-motion-paired-trace"; data.lifetime = .keepAlways; add(data)
+        let view = Canvas { context, _ in
+            for (row, motions) in panels.enumerated() {
+                let y = Double(57 + row * 72)
+                for (column, motion) in motions.enumerated() {
+                    let x = Double(88 + column * 58)
+                    context.stroke(Path { p in
+                        p.move(to: CGPoint(x: x - 21, y: y)); p.addLine(to: CGPoint(x: x + 21, y: y))
+                    }, with: .color(.white.opacity(0.5)), lineWidth: 1)
+                    FieldRasterArt.draw(in: context, at: CGPoint(x: x, y: y), scale: 1.6, motion: motion,
+                        kind: "runner", kit: row % 2 == 0 ? 0x316841 : 0x8b3440, skin: 0xefbe91,
+                        hair: 0x263b48, number: 25, left: false, selected: false, out: false)
+                }
+                context.draw(Text(["1B", "Turn", "Home", "HR"][row]).font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white), at: CGPoint(x: 24, y: y - 15))
+            }
+        }.frame(width: 525, height: 300).background(GameTheme.board)
+        let image = try XCTUnwrap(ImageRenderer(content: view).uiImage)
+        let sheet = XCTAttachment(image: image)
+        sheet.name = "runner-motion-paired-contact-sheet"; sheet.lifetime = .keepAlways; add(sheet)
+    }
+
     func testRunnerStartAccelerationPreservesReactionAndAllSavedBaseArrivals() throws {
         let play=detailed(-45,85,speed:100,flight:3.5)
         let runner=try XCTUnwrap(play.runners.first {$0.from == 0})
@@ -1802,6 +1880,70 @@ import CryptoKit
         let saved=try JSONEncoder().encode(play)
         for t in stride(from:0.0,through:play.duration,by:0.03) {_=FieldSpriteAnimation.runner(runner,play:play,time:t)}
         XCTAssertEqual(play,try JSONDecoder().decode(MatchDetailedPlay.self,from:saved))
+    }
+
+    func testRunnerFootfallsFollowDistanceAcrossSpeedChangesAndTurnWithoutReset() throws {
+        let event=homeRunSample(before:[nil,nil,FieldRunnerProfile(speed:75)])
+        let runner=try XCTUnwrap(event.runners.first {$0.from == 0})
+        let firstAt=try XCTUnwrap(runner.arrival(at:1))
+        let thirdAt=try XCTUnwrap(runner.arrival(at:3))
+        for at in [firstAt,thirdAt] {
+            let (before,leading)=HomeRunPresentation.runner(runner,time:at-0.005,reduced:false)
+            let (point,turn)=HomeRunPresentation.runner(runner,time:at,reduced:false)
+            let (after,leaving)=HomeRunPresentation.runner(runner,time:at+0.005,reduced:false)
+            XCTAssertEqual(turn.runnerPose,.turn)
+            let d0=try XCTUnwrap(leading.runnerStride).distance
+            let d1=try XCTUnwrap(turn.runnerStride).distance
+            let d2=try XCTUnwrap(leaving.runnerStride).distance
+            XCTAssertEqual(d1-d0, point.distance(to:before),accuracy:0.00001)
+            XCTAssertEqual(d2-d1, point.distance(to:after),accuracy:0.00001)
+            XCTAssertNotEqual(leading.facing,HomeRunPresentation.runner(runner,time:at+0.20,reduced:false).1.facing)
+        }
+        let tag=fly(speed:100)
+        let scoring=try XCTUnwrap(tag.runners.first {$0.from == 3})
+        let standing=FieldSpriteAnimation.runner(scoring,play:tag,time:tag.flight)
+        XCTAssertNil(standing.motion.runnerStride);XCTAssertEqual(standing.motion.runnerPose,.tagUp)
+        let from=try XCTUnwrap(zip(scoring.nodes,scoring.nodes.dropFirst()).first {$0.0.point != $0.1.point}).0.at
+        let justBefore=FieldSpriteAnimation.runner(scoring,play:tag,time:from+0.3199)
+        let justAfter=FieldSpriteAnimation.runner(scoring,play:tag,time:from+0.3201)
+        XCTAssertEqual(try XCTUnwrap(justAfter.motion.runnerStride).distance - XCTUnwrap(justBefore.motion.runnerStride).distance,
+                       justAfter.point.distance(to:justBefore.point),accuracy:0.00001)
+        var slow=runner
+        slow.nodes=runner.nodes.map {.init(at:$0.at*2,point:$0.point)}
+        let fastTime=firstAt-0.6
+        let fast=HomeRunPresentation.runner(runner,time:fastTime,reduced:false)
+        let delayed=HomeRunPresentation.runner(slow,time:fastTime*2,reduced:false)
+        XCTAssertEqual(fast.0,delayed.0)
+        XCTAssertEqual(fast.1.gait,delayed.1.gait,accuracy:0.00001)
+        XCTAssertEqual(fast.1.gait,HomeRunPresentation.runner(runner,time:fastTime,reduced:false).1.gait)
+        let reduced=HomeRunPresentation.runner(runner,time:fastTime,reduced:true)
+        XCTAssertEqual(reduced.0,fast.0);XCTAssertEqual(reduced.1.stage,.ready)
+        XCTAssertNil(reduced.1.runnerStride);XCTAssertEqual(reduced.1.bodyOffset,.zero)
+        XCTAssertEqual(HomeRunPresentation.runner(runner,time:runner.arrival,reduced:false).0,DetailedFieldRules.bases[4])
+        XCTAssertEqual(HomeRunPresentation.runner(runner,time:runner.arrival,reduced:false).1.stage,.ready)
+    }
+
+    func testRunnerCleatAlignmentReducesFrameDriftInAllHeadingsWithoutMovingFielders() throws {
+        for facing in FieldFacing.allCases { for left in [false,true] {
+            var actions=Set<String>()
+            var errors:[[Double]]=[]
+            for step in [0.25,1.25] {
+                let stride=FieldRunnerStride(distance:step*FieldRunnerStride.distancePerStep,weight:1)
+                let motion=FieldSpriteMotion(facing:facing,stage:.run,gait:stride.angle,runnerStride:stride)
+                let sample=try XCTUnwrap(FieldRasterArt.samples(motion,kind:"runner",left:left).first)
+                let x=(try XCTUnwrap(sample.cleatX)-sample.frame.pivot[0])*sample.unit*(sample.mirrored ? -1:1)
+                let offset=sample.bodyOffset(for:motion)
+                let error=x+offset.x-motion.bodyOffset.x
+                XCTAssertLessThanOrEqual(abs(error),abs(x)+0.00001)
+                XCTAssertLessThanOrEqual(abs(offset.x-motion.bodyOffset.x),5)
+                XCTAssertLessThanOrEqual(abs(offset.y),0.38)
+                actions.insert(sample.frame.action);errors.append([x,error])
+                let defense=try XCTUnwrap(FieldRasterArt.samples(motion,kind:"fielder",left:left).first)
+                XCTAssertEqual(defense.bodyOffset(for:motion),motion.bodyOffset)
+            }
+            XCTAssertEqual(actions,["runA","runB"])
+            XCTAssertLessThanOrEqual(abs(errors[0][1]-errors[1][1]),abs(errors[0][0]-errors[1][0])+0.00001)
+        }}
     }
 
     func testRunnerBaseTurnOverrunAndSlideHaveSeparatePosesWithoutInventingAdvance() throws {
