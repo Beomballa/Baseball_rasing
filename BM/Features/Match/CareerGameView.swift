@@ -833,6 +833,13 @@ struct CareerGameView: View {
             AnyView(playerInputControls(match,compactPitcher:compactPitcher))
         }
     }
+    private var showingShortFoul: Bool {
+        guard let judgment, replay == nil, homeRunReplay == nil else { return false }
+        if let event = activePitchEvent {
+            return event.play == nil && (event.kind == .foul || event.kind == .foulBunt)
+        }
+        return judgment.outcome == "파울"
+    }
     @ViewBuilder private func playerInputControls(_ match:CareerMatch,compactPitcher:Bool) -> some View {
             if player.role == .pitcher {
                 let mastery = match.mastery[pitchCode] ?? 60
@@ -840,7 +847,7 @@ struct CareerGameView: View {
                 layout {
                     CareerMatchClockGauge(clock: clock, center: ManualMatchRules.releaseCenter,
                                      good: match.releaseGoodWidth(mastery: mastery),
-                                     perfect: match.releasePerfectWidth(mastery: mastery), label: (replay != nil || homeRunReplay != nil) ? "수비·주루 진행 중" : presenting ? (judgment == nil ? "릴리스 확정 · 공 비행 중" : "포구 완료 · 판정 확인") : clock.running ? "팔 준비 중 · 노란 구간에 릴리스" : "릴리스 · 숙련도 \(mastery.formatted(.number.precision(.fractionLength(1))))")
+                                     perfect: match.releasePerfectWidth(mastery: mastery), label: (replay != nil || homeRunReplay != nil) ? "수비·주루 진행 중" : presenting ? (judgment == nil ? "릴리스 확정 · 공 비행 중" : showingShortFoul ? "파울 · 타구 확인" : "포구 완료 · 판정 확인") : clock.running ? "팔 준비 중 · 노란 구간에 릴리스" : "릴리스 · 숙련도 \(mastery.formatted(.number.precision(.fractionLength(1))))")
                         .accessibilityIdentifier("releaseGauge")
                     Button((replay != nil || homeRunReplay != nil) ? "수비·주루 진행 중…" : presenting ? (judgment == nil ? "공 비행·포구 중…" : "판정 확인 중…") : clock.running ? "지금 릴리스" : "투구 준비") {
                         if clock.running { resolve() } else { begin() }
@@ -1103,8 +1110,10 @@ struct CareerGameView: View {
                 let side = match.opponentBatterSide
                 let courseWidth = min(140, max(1, width - 16))
                 ZStack(alignment: .top) {
-                    pitchCourse(match).frame(width: courseWidth)
-                        .frame(maxWidth: .infinity, alignment: side.mapOnRight ? .trailing : .leading)
+                    if !showingShortFoul {
+                        pitchCourse(match).frame(width: courseWidth)
+                            .frame(maxWidth: .infinity, alignment: side.mapOnRight ? .trailing : .leading)
+                    }
                     if let judgment {
                         liveJudgment(judgment)
                             .frame(maxWidth: max(1, width - courseWidth - 24))
@@ -1487,6 +1496,17 @@ struct CareerGameView: View {
                 .accessibilityLabel(player.role == .batter ? "도트 타자 경기장" : "도트 투수 경기장")
                 .accessibilityIdentifier("careerMatchField")
                 .accessibilityValue(stadiumBoardContent?.description ?? "")
+                .overlay(alignment: .topLeading) {
+                    #if DEBUG
+                    if Bundle.main.bundleIdentifier == "dev.bm.career.performanceqa",
+                       ProcessInfo.processInfo.arguments.contains("-qa-ordinary-foul") {
+                        TimelineView(.periodic(from: .now, by: 0.08)) { _ in
+                            Color.clear.frame(width: 1, height: 1).accessibilityElement(children: .ignore)
+                                .accessibilityIdentifier("playerFoulTrace").accessibilityValue(scene.qaFoulTraceValue)
+                        }.allowsHitTesting(false)
+                    }
+                    #endif
+                }
                 .overlay {
                     if player.role == .batter, !match.completed, !fieldCoversArena, !match.canPrepareRunning {
                         battingSurface(field)

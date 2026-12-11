@@ -14,14 +14,18 @@ import SwiftUI
         FieldPoint(x: side == .left ? 1.8 : -1.8, y: -0.7)
     }
 
-    static func frame(pitch: ManagerSpectatorPlayback.PitchFrame?, result: ManagerMatchPitch?, reduced: Bool) -> Int {
+    static func frame(pitch: ManagerSpectatorPlayback.PitchFrame?, result: ManagerMatchPitch?, reduced: Bool, bunt: Bool = false) -> Int {
+        if let pitch, result == .foul {
+            if pitch.phase == .call { return bunt ? 5 : 3 }
+            if bunt, pitch.phase == .flight, pitch.localProgress >= 0.62 { return 4 }
+        }
         guard !reduced, let pitch, result == .foul || result == .swingingStrike || result == .inPlay else { return 0 }
         if pitch.phase == .flight { return pitch.localProgress < 0.62 ? 0 : pitch.localProgress < 0.88 ? 1 : 2 }
         // In-play contact hands over to the saved runner actor instead of drawing a second batter.
         return pitch.phase == .call && result != .inPlay ? 3 : 0
     }
 
-    static func footY(frame: Int) -> Double { [496.0, 494, 503, 469][frame] }
+    static func footY(frame: Int) -> Double { [496.0, 494, 503, 469, 496, 496][frame] }
 }
 
 /// A display-only adapter. Its clock belongs to the spectator screen; this view never advances a match.
@@ -104,6 +108,18 @@ import SwiftUI
         }
         #endif
     }
+    @ViewBuilder private var foulVerification: some View {
+        #if DEBUG
+        if Bundle.main.bundleIdentifier == "dev.bm.career.performanceqa",
+           ProcessInfo.processInfo.arguments.contains("-app-entry-verification") {
+            let sample = foulSample(in: fieldSize)
+            let value = sample.map { "\(pitch?.index ?? -1)/\($0.ball.x)/\($0.ball.y)/\($0.trail.count)" } ?? ""
+            Color.clear.frame(width: 1, height: 1).accessibilityElement(children: .ignore)
+                .accessibilityIdentifier("managerFoulTrace").accessibilityValue(value)
+                .allowsHitTesting(false).padding(.top, 3)
+        }
+        #endif
+    }
     #if DEBUG
     private func qaFieldReadiness(expected: String, ready: Bool) -> String {
         let report = ready ? fieldPreparation : nil
@@ -163,6 +179,7 @@ import SwiftUI
         .accessibilityIdentifier("managerSpectatorField")
         .overlay(alignment: .topLeading) { batterVerification }
         .overlay(alignment: .topLeading) { fieldVerification }
+        .overlay(alignment: .topLeading) { foulVerification }
         .overlay(alignment: .bottomLeading) {
             preparedBatterBounds.frame(width: max(1, width), height: max(1, width) / fieldLayout.aspectRatio)
                 .allowsHitTesting(false)
@@ -218,9 +235,11 @@ import SwiftUI
             }
             drawPreparedBatter(context, size: size)
             if let pitch, pitch.phase == .flight { drawPitchBall(context, size: size, progress: pitch.localProgress) }
+            if let sample = foulSample(in: size) { drawFoulBall(context, size: size, sample: sample) }
         }
         .frame(height: max(1, width) / fieldLayout.aspectRatio)
-        .accessibilityLabel(pitch?.phase == .flight ? "저장된 투구 순서 · 표준 투구 연출" : "기존 구장 · 타격 준비와 수비·주자 위치")
+        .accessibilityLabel(foulSample(in: fieldSize) != nil ? "파울 · 타구 추적"
+            : pitch?.phase == .flight ? "저장된 투구 순서 · 표준 투구 연출" : "기존 구장 · 타격 준비와 수비·주자 위치")
         .accessibilityIdentifier("managerSpectatorCanvas")
     }
 
@@ -235,17 +254,20 @@ import SwiftUI
 
     private var battingSide: ManagerBattingSide? { ManagerBatterPresentation.side(in: game, event: event) }
     private var batterHand: String { battingSide?.rawValue ?? "right" }
+    private var isBunt: Bool { event?.tactics?.attack == .bunt }
+    private var fieldSize: CGSize { CGSize(width: max(1, width), height: max(1, width) / fieldLayout.aspectRatio) }
     private var batterResult: ManagerMatchPitch? {
         guard let event, let pitch, event.pitches.indices.contains(pitch.index) else { return nil }
         return event.pitches[pitch.index]
     }
     private var batterFrame: Int {
-        ManagerBatterPresentation.frame(pitch: pitch, result: batterResult, reduced: reduceMotion)
+        ManagerBatterPresentation.frame(pitch: pitch, result: batterResult, reduced: reduceMotion, bunt: isBunt)
     }
 
     private var batterKey: String {
         PlayerMotionArt.cacheKey(role: .batter, appearance: batterAppearance, number: batterNumber,
                                  hand: batterHand, mirroredBatter: battingSide == .left)
+            + (isBunt ? ":bunt" : "")
     }
 
     private var preparationKey: String {
@@ -264,7 +286,7 @@ import SwiftUI
         }
         if index == 1 {
             let p = pitch?.phase == .flight ? max(0, ((pitch?.localProgress ?? 0) - 0.8) / 0.2)
-                : pitch?.phase == .call ? 1 : 0
+                : pitch?.phase == .call && batterResult != .foul ? 1 : 0
             return .init(facing: .north, stage: .catchBall, progress: p)
         }
         return .init(facing: .south, stage: .ready)
@@ -307,14 +329,35 @@ import SwiftUI
     /// Only the display path is interpolated; recorded pitch type/course are not available here.
     private func drawPitchBall(_ context: GraphicsContext, size: CGSize, progress: Double) {
         let p = min(1, max(0, progress))
-        let mound = DetailedFieldRules.positions[0], catcher = DetailedFieldRules.positions[1]
+        let mound = DetailedFieldRules.positions[0]
         let release = InplayFieldProjection.point(mound, size: size)
-        let target = InplayFieldProjection.point(catcher, size: size)
         let origin = CGPoint(x: release.x, y: release.y - 16 * InplayFieldProjection.actorScale(mound, size: size))
-        let finish = CGPoint(x: target.x, y: target.y - 8 * InplayFieldProjection.actorScale(catcher, size: size))
+        let finish = pitchContact(in: size)
         let point = CGPoint(x: origin.x + (finish.x - origin.x) * p,
                             y: origin.y + (finish.y - origin.y) * p)
         PixelBaseball.draw(in: context, at: point, diameter: max(5, size.width * 0.015))
+    }
+
+    private func pitchContact(in size: CGSize) -> CGPoint {
+        let catcher = DetailedFieldRules.positions[1]
+        let target = InplayFieldProjection.point(catcher, size: size)
+        return CGPoint(x: target.x, y: target.y - 8 * InplayFieldProjection.actorScale(catcher, size: size))
+    }
+
+    private func foulSample(in size: CGSize) -> InplayFoulTrace.Sample? {
+        guard let elapsed = pitch?.foulElapsed else { return nil }
+        let point = pitchContact(in: size)
+        return InplayFoulTrace.sample(at: elapsed, from: CGPoint(x: point.x / size.width, y: point.y / size.height),
+                                      towardRight: battingSide == .left, bunt: isBunt, reduced: reduceMotion)
+    }
+
+    private func drawFoulBall(_ context: GraphicsContext, size: CGSize, sample: InplayFoulTrace.Sample) {
+        for dot in sample.trail {
+            context.fill(Path(ellipseIn: CGRect(x: dot.x * size.width - 1.5, y: dot.y * size.height - 1.5,
+                                                width: 3, height: 3)), with: .color(GameTheme.paper.opacity(0.72)))
+        }
+        PixelBaseball.draw(in: context, at: CGPoint(x: sample.ball.x * size.width, y: sample.ball.y * size.height),
+                           diameter: max(5, size.width * 0.015))
     }
 
     private func fieldRequest(_ sample: FieldRasterArt.Sample, motion: FieldSpriteMotion,
@@ -344,6 +387,7 @@ import SwiftUI
 
     private func preparePitchArt() async {
         let key = preparationKey
+        let includesBunt = isBunt
         let batting = self.batting, defending = self.defending
         let size = CGSize(width: max(1, width), height: max(1, width) / fieldLayout.aspectRatio)
         var requests: [String: FieldRasterArt.Request] = [:]
@@ -384,7 +428,7 @@ import SwiftUI
         if let cached = Self.batterCache.object(forKey: batterKey as NSString) as? [UIImage] { images = cached }
         else {
             var prepared: [UIImage] = []
-            for frame in 0..<4 {
+            for frame in 0..<(includesBunt ? 6 : 4) {
                 await Task.yield()
                 guard !Task.isCancelled else { return }
                 guard let image = PlayerMotionArt.image(role: .batter, frame: frame, appearance: batterAppearance,

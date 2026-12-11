@@ -646,6 +646,33 @@ enum LiveCareerQA {
         let control: ManualMatchInput?
     }
 
+    /// Pick a pre-input seed for the exact QA app. The on-screen release still runs the real command.
+    @MainActor static func prepareOrdinaryFoul(player: CareerPlayer, calendar: CareerCalendarState,
+                                              in context: ModelContext) throws {
+        let record = try CareerMatchStore.start(player: player, state: calendar, in: context)
+        guard record.revision == 0 else { return }
+        var ready = try record.snapshot()
+        guard player.role == .pitcher, ready.ownPitcherActive, !ready.offense else { throw MatchError.noFixture }
+        let pitch = try PitchSelectionStore.resolve(player: player, available: Set(ready.mastery.keys))
+        for _ in 0..<4096 {
+            let delivery = ready.delivery(pitchCode: pitch)
+            let target = PitchTarget(x: delivery.x, y: delivery.y)
+            let matches = try [0.40, ManualMatchRules.releaseCenter, 0.96].allSatisfy { timing in
+                var sample = ready
+                try sample.advance(.pitch, pitchCode: pitch, control: .init(release: timing, pitchTarget: target))
+                return sample.lastManual?.outcome == "파울" && sample.pitchEvents?.events.last?.kind == .foul
+                    && sample.pitchEvents?.events.last?.play == nil
+            }
+            if matches {
+                record.payload = try JSONEncoder().encode(ready)
+                try context.save()
+                return
+            }
+            ready.random = nextSeed(ready.random)
+        }
+        throw MatchError.noFixture
+    }
+
     @MainActor static func prepareOpponentHomeRun(_ scenario: OpponentHomeRun, player: CareerPlayer,
                                                   calendar: CareerCalendarState, in context: ModelContext) throws {
         let record = try CareerMatchStore.start(player: player, state: calendar, in: context)
@@ -864,6 +891,9 @@ private struct LiveCareerPerformanceRun:View {
                 if state.actionDate != p.gameDate && !pending {try CalendarProgression.rest(player:p,state:state,revision:state.revision,in:c.mainContext)}
                 if let opponentHomeRun {
                     try LiveCareerQA.prepareOpponentHomeRun(opponentHomeRun, player: p, calendar: state, in: c.mainContext)
+                }
+                if freshSession, args.contains("-qa-ordinary-foul") {
+                    try LiveCareerQA.prepareOrdinaryFoul(player: p, calendar: state, in: c.mainContext)
                 }
                 if proVenueID != nil {
                     let legacySnapshot: CareerMatchReadSnapshot?

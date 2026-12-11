@@ -3150,6 +3150,56 @@ extension CareerFlowTests {
         return app
     }
 
+    @MainActor func testPlayerOrdinaryFoulShowsMovingBallBeforeTheNextPitchAndReopens() throws {
+        continueAfterFailure = false
+        let app = try launchIsolatedCareerQA(pitcher: true, arguments: [
+            "-qa-ordinary-foul", "-bm-music-enabled", "NO", "-bm-sound-enabled", "NO",
+            "-bm-umpire-voice-enabled", "NO", "-bm-haptics-enabled", "NO"])
+        defer { app.terminate() }
+        let pitch = app.buttons["gamePitch"]
+        let trace = app.descendants(matching: .any).matching(identifier: "playerFoulTrace").firstMatch
+        let field = app.descendants(matching: .any).matching(identifier: "careerMatchField").firstMatch
+        let course = app.descendants(matching: .any).matching(identifier: "pitchCourseControl").firstMatch
+        waitForEnabled(pitch, timeout: 90)
+        let before = try XCTUnwrap(field.value as? String)
+        XCTAssertTrue(course.exists)
+        pitch.tap()
+        Thread.sleep(forTimeInterval: 0.8)
+        app.buttons["gameRelease"].tap()
+        let deadline = ProcessInfo.processInfo.systemUptime + 8
+        var samples: [String] = []
+        var captured = false
+        while ProcessInfo.processInfo.systemUptime < deadline {
+            if trace.exists, let value = trace.value as? String, !value.isEmpty, value != samples.last {
+                samples.append(value)
+                if !captured, value.hasSuffix("/true") {
+                    captured = true
+                    let shot = XCTAttachment(screenshot: app.screenshot())
+                    shot.name = "player-foul-moving-ball"; shot.lifetime = .keepAlways; add(shot)
+                    XCTAssertFalse(course.exists, "파울 공이 움직이는 동안 투구 비교판이 구장을 가리지 않아야 합니다.")
+                }
+            } else if captured, samples.count >= 2 { break }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.045))
+        }
+        waitForEnabled(pitch, timeout: 12)
+        let after = try XCTUnwrap(field.value as? String)
+        XCTAssertTrue(course.exists)
+        app.terminate(); app.launch()
+        waitForEnabled(pitch, timeout: 40)
+        let reopened = try XCTUnwrap(field.value as? String)
+        let proof = XCTAttachment(string: ([before] + samples + [after, reopened]).joined(separator: "\n"))
+        proof.name = "player-foul-path-and-next-input"; proof.lifetime = .keepAlways; add(proof)
+        XCTAssertTrue(captured)
+        XCTAssertGreaterThanOrEqual(Set(samples.map { $0.split(separator: "/").prefix(2).joined(separator: "/") }).count, 2)
+        XCTAssertTrue(before.contains("0스트라이크"), before)
+        XCTAssertTrue(after.contains("1스트라이크"), after)
+        XCTAssertEqual(after, reopened)
+        XCTAssertEqual(trace.value as? String, "")
+        pitch.tap()
+        waitForEnabled(app.buttons["gameRelease"], timeout: 10)
+        XCTAssertEqual(trace.value as? String, "", "다음 투구 준비에서 이전 공 잔상이 없어야 합니다.")
+    }
+
     @MainActor func testPlayerStadiumBoardExpandsOnLiveHomeRunAndClosesAfterTheLastTouch() throws {
         continueAfterFailure = false
         // The go-ahead fixture loads first and second. Its first home approach leaves time

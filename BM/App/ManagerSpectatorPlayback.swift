@@ -29,6 +29,7 @@ enum ManagerSpectatorPlayback {
         let strikes: Int
         let caption: String
         let localProgress: Double
+        var foulElapsed: Double? = nil
     }
 
     private static let pitchSpan = 1.6
@@ -56,9 +57,11 @@ enum ManagerSpectatorPlayback {
         }
         if elapsed >= offset {
             let field = event.pitches[last] == .inPlay
+            let foul = event.pitches[last] == .foul && event.tactics?.attack == .bunt && event.outcome == .strikeout
             return PitchFrame(index: last, phase: field ? .field : .call, balls: 0, strikes: 0,
-                              caption: field ? "인플레이" : event.outcome.label,
-                              localProgress: min(1, (elapsed - offset) / max(0.001, duration(of: event))))
+                              caption: field ? "인플레이" : foul ? "파울 번트 · " + event.outcome.label : event.outcome.label,
+                              localProgress: min(1, (elapsed - offset) / max(0.001, duration(of: event))),
+                              foulElapsed: foul ? elapsed - offset : nil)
         }
         let index = min(last, Int(elapsed / pitchSpan))
         let within = elapsed - Double(index) * pitchSpan
@@ -93,7 +96,8 @@ enum ManagerSpectatorPlayback {
             return nil
         }
         return PitchFrame(index: index, phase: phase, balls: min(3, balls), strikes: min(2, strikes),
-                          caption: caption, localProgress: min(1, max(0, progress)))
+                          caption: caption, localProgress: min(1, max(0, progress)),
+                          foulElapsed: phase == .call && event.pitches[index] == .foul ? within - pitchArrival : nil)
     }
 
     struct PitchCue: Identifiable, Equatable {

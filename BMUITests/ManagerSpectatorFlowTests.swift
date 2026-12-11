@@ -872,6 +872,50 @@ final class ManagerSpectatorFlowTests: XCTestCase {
         return value
     }
 
+    @MainActor func testRecordedFoulsTraceInTheFieldBeforeTheNextPitchWithoutSaveWrites() {
+        let session = UUID(), app = launch("inplay", session: session)
+        defer { app.terminate() }
+        let manager = open(app), officialBefore = official(app), ready = selectFivePitchReplay(app)
+        let trace = element("managerFoulTrace", app)
+        tap(app.buttons["managerSpectatorSpeed-1"], app, content: false)
+        tap(app.buttons["managerSpectatorPlayPause"], app, content: false)
+        var seen: [Int: [String: String]] = [:], next: [String: String] = [:]
+        var samples: [String] = [], captured = false
+        wait("연속 파울의 추적 표시 및 4구 복귀", seconds: 20) {
+            let state = self.spectator(app)
+            let index = self.number("pitchIndex", state)
+            if (0...2).contains(index), state["pitchPhase"] == "call", trace.exists,
+               let raw = trace.value as? String {
+                let sample = raw.split(separator: "/").compactMap { Double($0) }
+                if sample.count == 4, sample[0] == Double(index) {
+                    samples.append(raw)
+                    seen[index] = state
+                    if !captured && sample[3] >= 2 {
+                        captured = true
+                        self.shot(app, "manager-foul-moving-ball")
+                    }
+                }
+            }
+            if index == 3, ["ready", "flight"].contains(state["pitchPhase"] ?? "") {
+                next = state
+                return true
+            }
+            return false
+        }
+        let after = official(app)
+        let cleared = trace.exists && (trace.value as? String) == ""
+        attach(["session": session.uuidString, "manager": manager, "ready": ready, "fouls": seen.keys.sorted().compactMap { seen[$0] },
+                "next": next, "samples": samples, "cleared": cleared, "officialBefore": officialBefore, "officialAfter": after],
+                "manager-foul-trace-and-next-pitch")
+        XCTAssertEqual(seen.keys.sorted(), [0, 1, 2])
+        XCTAssertEqual((0...2).compactMap { seen[$0]?["pitchStrikes"] }, ["1", "2", "2"])
+        XCTAssertEqual(next["pitchStrikes"], "2")
+        XCTAssertEqual(next["displayedEvent"], ready["displayedEvent"])
+        XCTAssertTrue(captured)
+        XCTAssertTrue(cleared)
+        XCTAssertEqual(after, officialBefore)
+    }
+
     /// Identical baseline/candidate harness: callback spacing is a main-run-loop diagnostic, not rendered FPS.
     @MainActor func testPlaybackCadenceAndSinglePAStorageProfile() {
         let session = UUID(), app = launch("inplay", session: session, profile: true)

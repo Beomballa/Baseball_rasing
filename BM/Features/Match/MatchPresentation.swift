@@ -2370,6 +2370,38 @@ struct PitcherChangePanel: View {
 }
 
 // These intervals affect presentation only; input windows, pitch speed and saved outcomes stay unchanged.
+/// Short cosmetic flight for a saved foul without a recorded batted-ball path.
+/// All coordinates are screen-relative. This never generates a game event or changes a count.
+enum InplayFoulTrace {
+    static let duration = 0.60
+    static let hold = 0.10
+
+    struct Sample {
+        let ball: CGPoint
+        let trail: [CGPoint]
+    }
+
+    static func sample(at elapsed: Double, from contact: CGPoint, towardRight: Bool,
+                       bunt: Bool = false, reduced: Bool = false) -> Sample? {
+        guard elapsed.isFinite, elapsed >= 0, elapsed < duration + hold else { return nil }
+        let edge = CGPoint(x: towardRight ? 0.87 : 0.13,
+                           y: max(0.12, contact.y - (bunt ? 0.02 : 0.10)))
+        let target = bunt ? CGPoint(x: contact.x + (edge.x - contact.x) * 0.55, y: edge.y) : edge
+        func point(at time: Double) -> CGPoint {
+            let progress = min(1, max(0, time / duration))
+            let lift = (bunt ? 0.03 : 0.12) * 4 * progress * (1 - progress)
+            return CGPoint(x: contact.x + (target.x - contact.x) * progress,
+                           y: contact.y + (target.y - contact.y) * progress - lift)
+        }
+        if reduced { return Sample(ball: target, trail: []) }
+        let trail = (1...4).reversed().compactMap { index -> CGPoint? in
+            let time = min(elapsed, duration) - Double(index) * 0.055
+            return time >= 0 ? point(at: time) : nil
+        }
+        return Sample(ball: point(at: elapsed), trail: trail)
+    }
+}
+
 enum DeliveryPresentation {
     static func flight(_ duration: Double, reduced: Bool, role: PlayerRole = .batter) -> Double { duration }
     static func receipt(reduced: Bool, match: Bool = false) -> Double { (reduced ? 0.8 : 1.1) + (match ? 1:0) }

@@ -5,6 +5,7 @@ import SwiftUI
 @MainActor final class BallparkScene: SKScene {
     private let ball = SKSpriteNode(texture: PixelBaseball.texture)
     private let receivedBall = SKSpriteNode(texture: PixelBaseball.texture)
+    private let foulTrail = SKShapeNode()
     private let strikeZone = SKShapeNode()
     private let pitcher = SKSpriteNode()
     private let batter = SKSpriteNode()
@@ -48,6 +49,7 @@ import SwiftUI
         let reduced: Bool
         let receipt: Double
         let outcome: String?
+        let foulBunt: Bool
         let fieldPlay: MatchDetailedPlay?
         let homeRun: MatchHomeRun?
         let arrival: (@MainActor () -> Void)?
@@ -82,11 +84,19 @@ import SwiftUI
         let completion: (@MainActor () -> Void)?
     }
     private var contactFlight: ContactFlight?
+    private var foulFlight: (startedAt: Double, origin: CGPoint, right: Bool, bunt: Bool, reduced: Bool)?
     private(set) var fieldHandoff: FieldContactHandoff?
     private var pitchFlight: PitchFlight?
     private var batterFlight: BatterFlight?
     private var batFinish: BatFinish?
     private var pitchReceipt: (deadline: Double, completion: (@MainActor () -> Void)?)?
+
+    #if DEBUG
+    var qaFoulTraceValue: String {
+        guard foulFlight != nil, !ball.isHidden else { return "" }
+        return "\(ball.position.x)/\(ball.position.y)/\(!foulTrail.isHidden)"
+    }
+    #endif
 
     /// 입력 시간표과 시간이 뒤로 흐르지 않는 동일한 경과 시간 기준를 사용해 프레임마다 연출을 진행한다.
     override func update(_ currentTime: TimeInterval) {
@@ -108,6 +118,7 @@ import SwiftUI
         advancePitcherFlight(at: now)
         advanceBatFinish(at: now)
         advanceContactFlight(at: now)
+        advanceFoulFlight(at: now)
         completeReceipt(at: now)
         if let started = pitcherRecoveryAt {
             applyContinuousPitcher(progress: PitcherMotionPlayback.progress(elapsed:now-started))
@@ -221,7 +232,7 @@ import SwiftUI
                         origin: CGPoint(x: flight.end.x / size.width, y: 1 - flight.end.y / size.height),
                         reduced: flight.reduced, arrival: flight.arrival, completion: flight.completion, startedAt: now)
                 } else {
-                    finishPitch(outcome: flight.outcome, reduced: flight.reduced)
+                    finishPitch(outcome: flight.outcome, foulBunt: flight.foulBunt, reduced: flight.reduced, now: now)
                     pitchReceipt = (now + flight.receipt, flight.completion)
                     flight.arrival?()
                 }
@@ -249,7 +260,10 @@ import SwiftUI
                 markArrival()
                 if failedCatch || bodyHit {
                     showMissedCatch(reduced: finish.reduced)
-                } else if ["안타", "홈런", "범타", "파울"].contains(finish.outcome) {
+                } else if finish.outcome == "파울" {
+                    startFoul(origin: MatchPresentation.batContact(action: finish.action),
+                              bunt: finish.action == "bunt", reduced: finish.reduced, now: now)
+                } else if ["안타", "홈런", "범타"].contains(finish.outcome) {
                     GameSound.shared.contact()
                     receivedBall.isHidden = true
                 } else {
@@ -267,7 +281,7 @@ import SwiftUI
                                 to: point(finish.action == "bunt" ? 0.54 : 0.7, finish.outcome == "홈런" ? 0.06 : 0.40),
                                 duration: finish.reduced ? 0.1 : 0.26), .hide(),
                         ]))
-                } else if !failedCatch && !bodyHit {
+                } else if finish.outcome != "파울" && !failedCatch && !bodyHit {
                     ball.isHidden = true
                 }
                 pitchReceipt = (
@@ -282,6 +296,35 @@ import SwiftUI
                 finish.arrival?()
             }
         }
+    }
+
+    private func startFoul(origin: CGPoint, bunt: Bool, reduced: Bool, now: Double) {
+        ball.removeAllActions()
+        receivedBall.isHidden = true
+        // With no saved direction, use a consistent camera-relative presentation.
+        foulFlight = (now, origin, origin.x >= 0.5, bunt, reduced)
+        GameSound.shared.contact()
+    }
+
+    private func advanceFoulFlight(at now: Double) {
+        guard let flight = foulFlight else { return }
+        guard let sample = InplayFoulTrace.sample(at: now - flight.startedAt, from: flight.origin,
+                      towardRight: flight.right, bunt: flight.bunt, reduced: flight.reduced) else {
+            foulFlight = nil
+            foulTrail.isHidden = true
+            ball.isHidden = true
+            return
+        }
+        ball.position = point(sample.ball.x, sample.ball.y)
+        ball.setScale(0.8)
+        ball.isHidden = false
+        let path = CGMutablePath()
+        for dot in sample.trail {
+            let center = point(dot.x, dot.y)
+            path.addEllipse(in: CGRect(x: center.x - 1.5, y: center.y - 1.5, width: 3, height: 3))
+        }
+        foulTrail.path = path
+        foulTrail.isHidden = sample.trail.isEmpty
     }
 
     /// 타구가 수비 화면으로 이어질 좌표와 경과 시간을 넘긴다.
@@ -418,6 +461,12 @@ import SwiftUI
         ball.size = CGSize(width: 10, height: 10)
         ball.isHidden = true
         addChild(ball)
+        foulTrail.name = "foulBallTrail"
+        foulTrail.strokeColor = .clear
+        foulTrail.fillColor = UIColor(GameTheme.paper).withAlphaComponent(0.72)
+        foulTrail.zPosition = ball.zPosition - 1
+        foulTrail.isHidden = true
+        addChild(foulTrail)
         strikeZone.name = "pitchStrikeZone"
         strikeZone.zPosition = 5
         strikeZone.strokeColor = UIColor(white: 1, alpha: 0.8)
@@ -624,6 +673,8 @@ import SwiftUI
         GameSound.shared.stop()
         failedCatch = false; bodyHit = false
         contactFlight = nil
+        foulFlight = nil
+        foulTrail.isHidden = true
         fieldHandoff = nil
         pitchFlight = nil
         batterFlight = nil
@@ -729,6 +780,7 @@ import SwiftUI
                 start: release, end: self.destination, started: now,
                 duration: duration, code: pitchCode, reduced: reduceMotion,
                 receipt: DeliveryPresentation.receipt(reduced: reduceMotion, match: matchJudgment), outcome: outcome,
+                foulBunt: pitchEvent?.kind == .foulBunt,
                 fieldPlay: fieldPlay, homeRun: homeRun, arrival: onArrival, completion: completion)
         }
         if remainingWindup == 0 {
@@ -744,7 +796,7 @@ import SwiftUI
         return true
     }
     /// 공 도착 후 확정 결과에 맞춰 포구 또는 타격 효과를 표시한다.
-    private func finishPitch(outcome: String?, reduced: Bool) {
+    private func finishPitch(outcome: String?, foulBunt: Bool, reduced: Bool, now: Double) {
         pitchStage = .received
         markArrival()
         if failedCatch || bodyHit {
@@ -752,13 +804,13 @@ import SwiftUI
             return
         }
         if outcome == "파울" {
-            receivedBall.isHidden = true; ball.isHidden = true
-            GameSound.shared.contact()
+            startFoul(origin: CGPoint(x: destination.x / size.width, y: 1 - destination.y / size.height),
+                      bunt: foulBunt, reduced: reduced, now: now)
             return
         }
         if !["헛스윙", "파울", "안타", "홈런", "범타"].contains(outcome ?? "") { batterPose(0) }
         let contact = ["안타", "홈런", "범타"].contains(outcome ?? "")
-        if contact || outcome == "파울" { GameSound.shared.contact() } else { GameSound.shared.play(.catchBall) }
+        if contact { GameSound.shared.contact() } else { GameSound.shared.play(.catchBall) }
         if contact {
             ball.run(.sequence([.move(to: point(0.3, 0.15), duration: 0.22), .hide()]))
         } else {

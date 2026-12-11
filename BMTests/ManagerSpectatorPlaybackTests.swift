@@ -460,6 +460,39 @@ import XCTest
         XCTAssertEqual(cues.filter { $0.kind == .call(.strikeout) }.count, 1)
     }
 
+    func testFoulTraceUsesOnlySavedFoulCallAndResetsAtTheNextPitch() throws {
+        let sample = try sequence([.foul, .foul, .foul, .swingingStrike], outcome: .strikeout)
+        let saved = sample.game
+        for index in 0...2 {
+            let start = Double(index) * 1.6
+            let flight = try XCTUnwrap(ManagerSpectatorPlayback.pitchFrame(of: sample.event, elapsed: start + 0.8))
+            let call = try XCTUnwrap(ManagerSpectatorPlayback.pitchFrame(of: sample.event, elapsed: start + 1.25))
+            let next = try XCTUnwrap(ManagerSpectatorPlayback.pitchFrame(of: sample.event, elapsed: start + 1.65))
+            XCTAssertNil(flight.foulElapsed)
+            XCTAssertEqual(try XCTUnwrap(call.foulElapsed), 0.35, accuracy: 0.000001)
+            XCTAssertEqual(call.strikes, min(2, index + 1))
+            XCTAssertEqual(next.number, index + 2); XCTAssertNil(next.foulElapsed)
+        }
+        let finish = try XCTUnwrap(ManagerSpectatorPlayback.pitchFrame(of: sample.event, elapsed: 5.94))
+        XCTAssertNil(finish.foulElapsed)
+
+        // Terminal foul metadata is explicit. No unrelated strikeout is shown as contact.
+        let event = sample.event
+        var bunt = ManagerMatchEvent(number: event.number, half: event.half, batterID: event.batterID,
+            pitcherID: event.pitcherID, pitches: [.calledStrike, .calledStrike, .foul], outcome: .strikeout,
+            outsBefore: event.outsBefore, outsAdded: event.outsAdded, basesBefore: event.basesBefore,
+            basesAfter: event.basesAfter, scored: [], retired: event.retired, rbi: 0, fielderID: nil,
+            rngBefore: event.rngBefore, rngAfter: event.rngAfter, presentation: event.presentation)
+        XCTAssertNil(ManagerSpectatorPlayback.pitchFrame(of: bunt, elapsed: 4.31)?.foulElapsed)
+        bunt.tactics = ManagerEventTactics(battingTeamID: sample.game.away.teamID, pitchingTeamID: sample.game.home.teamID,
+                                          batting: .balanced, pitching: .balanced, attack: .bunt, batterID: event.batterID)
+        let terminal = try XCTUnwrap(ManagerSpectatorPlayback.pitchFrame(of: bunt, elapsed: 4.31))
+        XCTAssertEqual(terminal.caption, "파울 번트 · 삼진")
+        XCTAssertEqual(try XCTUnwrap(terminal.foulElapsed), 0.21, accuracy: 0.000001)
+        XCTAssertEqual(ManagerBatterPresentation.frame(pitch: terminal, result: .foul, reduced: true, bunt: true), 5)
+        XCTAssertEqual(sample.game, saved)
+    }
+
     func testWalkAndStrikeoutHaveOneDecidingCallWithoutFourBallsOrThreeStrikes() throws {
         let samples = [try sequence([.ball, .ball, .ball, .ball], outcome: .walk),
                        try sequence([.ball, .calledStrike, .ball, .calledStrike, .swingingStrike], outcome: .strikeout)]

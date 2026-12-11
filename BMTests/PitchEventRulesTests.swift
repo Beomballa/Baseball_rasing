@@ -553,6 +553,67 @@ import SpriteKit
         }
     }
 
+    func testFoulTraceUsesContactOriginShortBuntAndBoundedReducedStill() throws {
+        let contact = CGPoint(x: 0.5, y: 0.7)
+        let start = try XCTUnwrap(InplayFoulTrace.sample(at: 0, from: contact, towardRight: true))
+        let moving = try XCTUnwrap(InplayFoulTrace.sample(at: 0.28, from: contact, towardRight: true))
+        let otherSide = try XCTUnwrap(InplayFoulTrace.sample(at: 0.28, from: contact, towardRight: false))
+        let end = try XCTUnwrap(InplayFoulTrace.sample(at: 0.64, from: contact, towardRight: true))
+        let bunt = try XCTUnwrap(InplayFoulTrace.sample(at: 0.64, from: contact, towardRight: true, bunt: true))
+        let still = try XCTUnwrap(InplayFoulTrace.sample(at: 0.25, from: contact, towardRight: true, reduced: true))
+        XCTAssertEqual(start.ball, contact)
+        XCTAssertTrue(start.trail.isEmpty)
+        XCTAssertGreaterThan(moving.ball.x, contact.x)
+        XCTAssertLessThan(moving.ball.y, contact.y)
+        XCTAssertLessThan(otherSide.ball.x, contact.x)
+        XCTAssertLessThan(try XCTUnwrap(moving.trail.last).x, moving.ball.x)
+        XCTAssertLessThan(bunt.ball.x, end.ball.x)
+        XCTAssertEqual(still.ball, end.ball); XCTAssertTrue(still.trail.isEmpty)
+        XCTAssertNil(InplayFoulTrace.sample(at: 0.71, from: contact, towardRight: true))
+        XCTAssertNil(InplayFoulTrace.sample(at: .nan, from: contact, towardRight: true))
+    }
+
+    func testPlayerFoulMovesTheOriginalBallBeforeReceiptAndNeverTracesAWhiff() throws {
+        for role in PlayerRole.allCases {
+            for outcome in ["파울", "헛스윙"] {
+                let scene = BallparkScene(size: CGSize(width: 320, height: 320))
+                scene.configure(hand: "right", kit: 1, role: role)
+                let ball = try XCTUnwrap(scene.childNode(withName: "baseball"))
+                let trail = try XCTUnwrap(scene.childNode(withName: "foulBallTrail"))
+                var arrivals = 0, completions = 0
+                let arrive: @MainActor () -> Void = { arrivals += 1 }
+                let finish: @MainActor () -> Void = { completions += 1 }
+                if role == .pitcher {
+                    XCTAssertTrue(scene.demonstrate(reduceMotion: false, flightDuration: 0.2,
+                        outcome: outcome, preparedRelease: true, matchJudgment: true, onArrival: arrive, completion: finish))
+                } else {
+                    XCTAssertTrue(scene.demonstrate(reduceMotion: false, flightDuration: 0.2))
+                    scene.finishBat(action: "swing", outcome: outcome, reduced: false, matchJudgment: true,
+                                    onArrival: arrive, completion: finish)
+                }
+                let now = ProcessInfo.processInfo.systemUptime + 2
+                scene.advanceDelivery(at: now)
+                let contact = ball.position
+                scene.advanceDelivery(at: now + 0.3)
+                XCTAssertEqual(arrivals, 1); XCTAssertEqual(completions, 0)
+                if outcome == "파울" {
+                    XCTAssertFalse(ball.isHidden)
+                    XCTAssertFalse(trail.isHidden)
+                    XCTAssertNotEqual(ball.position, contact)
+                    XCTAssertTrue(try XCTUnwrap(scene.childNode(withName: "receivedBaseball")).isHidden)
+                } else {
+                    XCTAssertTrue(trail.isHidden)
+                }
+                scene.advanceDelivery(at: now + 0.75)
+                XCTAssertTrue(trail.isHidden); XCTAssertEqual(completions, 0)
+                scene.advanceDelivery(at: now + 2.3)
+                scene.advanceDelivery(at: now + 3)
+                XCTAssertEqual(completions, 1)
+                scene.cancelDelivery()
+            }
+        }
+    }
+
     func testSavedPitchReplayUsesItsBeforeAndAfterRatherThanLaterMatchState() throws {
         var match = plain(mask: 2)
         let original = match
