@@ -460,6 +460,23 @@ import XCTest
         XCTAssertEqual(cues.filter { $0.kind == .call(.strikeout) }.count, 1)
     }
 
+    func testClockNeverRewindsOrJumpsOverTheFoulAtFourTimesSpeed() throws {
+        let sample = try sequence([.foul, .ball, .inPlay], outcome: .homeRun)
+        for rate in [1.0, 2.0, 4.0] {
+            XCTAssertEqual(ManagerSpectatorPlayback.displayStep(from: 4, to: 4.016, rate: rate), 0.016 * rate, accuracy: 0.00001)
+            var t = 0.89
+            var samples = 0
+            for _ in 0..<5 {
+                t += ManagerSpectatorPlayback.displayStep(from: 4, to: 4.5, rate: rate)
+                if let at = ManagerSpectatorPlayback.pitchFrame(of: sample.event, elapsed: t)?.foulElapsed,
+                   at > 0, at < InplayFoulTrace.duration { samples += 1 }
+            }
+            XCTAssertGreaterThanOrEqual(samples, 2)
+            XCTAssertEqual(ManagerSpectatorPlayback.pitchFrame(of: sample.event, elapsed: t)?.number, 2)
+            XCTAssertEqual(ManagerSpectatorPlayback.displayStep(from: 4, to: 3.5, rate: rate), 0)
+        }
+    }
+
     func testFoulTraceUsesOnlySavedFoulCallAndResetsAtTheNextPitch() throws {
         let sample = try sequence([.foul, .foul, .foul, .swingingStrike], outcome: .strikeout)
         let saved = sample.game

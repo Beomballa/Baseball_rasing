@@ -2,13 +2,15 @@ import XCTest
 
 final class ManagerSpectatorFlowTests: XCTestCase {
     @MainActor private func launch(_ scenario: String, session: UUID, large: Bool = false,
-                                   profile: Bool = false, audio: Bool = false, phaseProfile: Bool = false) -> XCUIApplication {
+                                   profile: Bool = false, audio: Bool = false, phaseProfile: Bool = false,
+                                   foulReduced: Bool? = nil) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-app-entry-verification", "-entry-session", session.uuidString,
             "-entry-scenario", "empty", "-entry-manager-scenario", scenario,
             "-bm-music-enabled", audio ? "YES" : "NO", "-bm-sound-enabled", audio ? "YES" : "NO",
             "-bm-haptics-enabled", "NO", "-bm-umpire-voice-enabled", audio ? "YES" : "NO"]
+        if let foulReduced { app.launchArguments.append(foulReduced ? "-qa-foul-reduced" : "-qa-foul-full") }
         if profile { app.launchArguments += ["-manager-playback-profile"] }
         if phaseProfile { app.launchArguments += ["-manager-hitch-phase-profile"] }
         if audio {
@@ -453,22 +455,41 @@ final class ManagerSpectatorFlowTests: XCTestCase {
         XCTAssertEqual(spectator(app)["sceneKind"], "field")
         stadiumLayout(app, portrait: true)
         automaticScoreboardReplay(app, session: session)
-        // Return to a fresh paused saved scene for the existing playback/skip checks.
-        if !app.buttons["managerSpectatorPrevious"].isEnabled {
-            seekLatest(app)
-        }
-        tap(app.buttons["managerSpectatorPrevious"], app)
+        // Use a known long play. A second tap after a short replay ends starts it again.
+        seekLatest(app)
+        // Starting from the completed latest position, the first tap replays the last event.
+        tap(app.buttons["managerSpectatorPrevious"], app, content: false)
+        XCTAssertEqual(spectator(app)["displayedEvent"], "26")
+        let testScene = selectFivePitchReplay(app)
+        XCTAssertEqual(testScene["sceneKind"], "field")
         dockBounds(app)
         reveal(element("managerSpectatorField", app), app); shot(app, "manager-spectator-actual-saved-field")
         for value in [2, 4, 1] {
             tap(app.buttons["managerSpectatorSpeed-\(value)"], app)
             XCTAssertEqual(spectator(app)["speed"], String(value))
         }
-        tap(app.buttons["managerSpectatorPlayPause"], app)
-        wait("저장 장면 재생 중") { self.spectator(app)["playing"] == "true" }
-        tap(app.buttons["managerSpectatorPlayPause"], app)
-        XCTAssertEqual(spectator(app)["playing"], "false")
+        let play = app.buttons["managerSpectatorPlayPause"]
+        tap(play, app, content: false)
+        wait("저장 장면의 시계가 실제로 진행") {
+            let state = self.spectator(app)
+            return state["playing"] == "true" && (Double(state["elapsed"] ?? "") ?? 0) > 0.1
+        }
+        XCTAssertEqual(play.label, "일시정지")
+        play.tap()
+        let immediate = spectator(app)
+        wait("일시정지 입력 처리", seconds: 2) {
+            let state = self.spectator(app)
+            return state["playing"] == "false" && self.number("playbackTapCount", state) == self.number("playbackTapCount", testScene) + 2
+        }
         let pausedScene = spectator(app)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        let held = spectator(app)
+        attach(["scene": testScene, "immediate": immediate, "paused": pausedScene, "held": held], "manager-pause-clock")
+        XCTAssertEqual(pausedScene["finished"], "false")
+        XCTAssertEqual(pausedScene["displayedEvent"], testScene["displayedEvent"])
+        for key in ["playing", "elapsed", "pitchIndex", "cueLog", "displayedEvent"] {
+            XCTAssertEqual(held[key], pausedScene[key], key)
+        }
         reveal(element("managerSpectatorField", app), app)
         shot(app, "manager-spectator-real-field-paused-midplay")
         attach(["session": session.uuidString, "viewer": pausedScene, "official": official(app)], "spectator-paused-actual-event")
@@ -910,7 +931,15 @@ final class ManagerSpectatorFlowTests: XCTestCase {
     }
 
     @MainActor func testRecordedFoulsTraceInTheFieldBeforeTheNextPitchWithoutSaveWrites() {
-        let session = UUID(), app = launch("inplay", session: session)
+        checkFoulReplay(reduced: false)
+    }
+
+    @MainActor func testReducedFoulsHoldTheEndpointAndClearBeforeNextPitch() {
+        checkFoulReplay(reduced: true)
+    }
+
+    @MainActor private func checkFoulReplay(reduced: Bool) {
+        let session = UUID(), app = launch("inplay", session: session, foulReduced: reduced)
         defer { app.terminate() }
         let manager = open(app), officialBefore = official(app), ready = selectFivePitchReplay(app)
         let trace = element("managerFoulTrace", app)
@@ -944,11 +973,18 @@ final class ManagerSpectatorFlowTests: XCTestCase {
         attach(["session": session.uuidString, "manager": manager, "ready": ready, "fouls": seen.keys.sorted().compactMap { seen[$0] },
                 "next": next, "samples": samples, "cleared": cleared, "officialBefore": officialBefore, "officialAfter": after],
                 "manager-foul-trace-and-next-pitch")
+        XCTAssertEqual(ready["foulReduced"], String(reduced))
         XCTAssertEqual(seen.keys.sorted(), [0, 1, 2])
         XCTAssertEqual((0...2).compactMap { seen[$0]?["pitchStrikes"] }, ["1", "2", "2"])
         XCTAssertEqual(next["pitchStrikes"], "2")
         XCTAssertEqual(next["displayedEvent"], ready["displayedEvent"])
-        XCTAssertTrue(captured)
+        if reduced {
+            XCTAssertTrue(samples.allSatisfy { $0.hasSuffix("/0") })
+            XCTAssertEqual(Set(samples.map { $0.split(separator: "/").dropFirst().joined(separator: "/") }).count, 1)
+        } else {
+            XCTAssertTrue(captured)
+            XCTAssertGreaterThan(Set(samples.map { $0.split(separator: "/").dropFirst().prefix(2).joined(separator: "/") }).count, 1)
+        }
         XCTAssertTrue(cleared)
         XCTAssertEqual(after, officialBefore)
     }

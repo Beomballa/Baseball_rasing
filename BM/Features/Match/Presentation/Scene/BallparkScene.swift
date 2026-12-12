@@ -302,7 +302,7 @@ import SwiftUI
         ball.removeAllActions()
         receivedBall.isHidden = true
         // With no saved direction, use a consistent camera-relative presentation.
-        foulFlight = (now, origin, origin.x >= 0.5, bunt, reduced)
+        foulFlight = (now, origin, origin.x >= 0.5, bunt, InplayFoulTrace.reducedMotion(system: reduced))
         GameSound.shared.contact()
     }
 

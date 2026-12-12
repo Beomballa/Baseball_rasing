@@ -2459,6 +2459,20 @@ struct PitcherChangePanel: View {
 /// Short cosmetic flight for a saved foul without a recorded batted-ball path.
 /// All coordinates are screen-relative. This never generates a game event or changes a count.
 enum InplayFoulTrace {
+    // Test both presentation paths independently of the QA host's accessibility settings.
+    static func reducedMotion(system: Bool) -> Bool {
+        #if DEBUG
+        if Bundle.main.bundleIdentifier == "dev.bm.career.performanceqa" {
+            let args = ProcessInfo.processInfo.arguments
+            if args.contains("-qa-ordinary-foul") || args.contains("-app-entry-verification") {
+                if args.contains("-qa-foul-reduced") { return true }
+                if args.contains("-qa-foul-full") { return false }
+            }
+        }
+        #endif
+        return system
+    }
+
     static let duration = 0.60
     static let hold = 0.10
 

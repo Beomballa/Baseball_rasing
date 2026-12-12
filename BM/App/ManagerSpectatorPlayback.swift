@@ -2,6 +2,12 @@ import Foundation
 
 /// A read-only projection of the saved ledger at the displayed play. It is never committed.
 enum ManagerSpectatorPlayback {
+    /// A stalled frame must not consume an entire pitch or the 0.7s foul call at 4x.
+    static func displayStep(from previous: Double, to now: Double, rate: Double) -> Double {
+        let step = (now - previous) * rate
+        return step.isFinite ? min(0.2, max(0, step)) : 0
+    }
+
     /// The ledger stores pitch order, not pitch timestamps. Show the real count
     /// before the deciding pitch rather than dividing field animation time into pitches.
     static func countBeforeFinalPitch(_ pitches: [ManagerMatchPitch]) -> (balls: Int, strikes: Int) {

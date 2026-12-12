@@ -61,11 +61,12 @@ private enum ManagerFieldSubstitutionMode {
     @State private var scoreboardOverride: Bool?
     @State private var emittedCueIDs = Set<String>()
     @State private var preparedPitchEvent: Int?
-    @State private var terminalVoiceUntil = Date.distantPast
+    @State private var terminalVoiceUntil = 0.0
     @State private var cachedProjection: ManagerSpectatorPlayback.PreparedProjection?
     @State private var projectionRevision = -1
     @State private var projectionWorldID: UUID?
     #if DEBUG
+    @State private var playbackTapCount = 0
     @State private var cueLog: [[String: String]] = []
     @State private var informationMusicTrack = ""
     @State private var audioOutputProfile = ""
@@ -187,7 +188,7 @@ private enum ManagerFieldSubstitutionMode {
         .onChange(of: displayedEvent) { _, _ in scoreboardOverride = nil; resetCues(); prepareProjection() }
         .onChange(of: world.revision) { _, _ in prepareProjection() }
         .onChange(of: scenePhase) { _, phase in if phase != .active { pause() } }
-        .task(id: clockID) { await runClock() }
+        .task(id: clockID) { [clockID] in await runClock(id: clockID) }
         .task {
             #if DEBUG
             guard Bundle.main.bundleIdentifier == "dev.bm.career.performanceqa",
@@ -1858,6 +1859,9 @@ private enum ManagerFieldSubstitutionMode {
 
     private func togglePlayback() {
         guard !saving, !pitchingOpen, !informationOpen, pendingHalf == nil, pendingChange == nil, pendingTactics == nil, pendingBatter == nil, !tacticsOpen, let game else { return }
+        #if DEBUG
+        playbackTapCount += 1
+        #endif
         if playing { pause(); return }
         guard !game.complete || !sceneFinished || replaying else { return }
         if replaying && sceneFinished { elapsed = 0; resetCues() }
@@ -1898,7 +1902,7 @@ private enum ManagerFieldSubstitutionMode {
     private func skipScene() {
         guard !tacticsOpen, pendingTactics == nil, pendingBatter == nil, selectedEvent != nil, !sceneFinished else { return }
         GameSound.shared.stop()
-        terminalVoiceUntil = .distantPast
+        terminalVoiceUntil = 0
         scoreboardOverride = nil
         elapsed = max(sequenceDuration + 0.8, pitchOffset + (scoreboardAlert?.end ?? 0))
     }
@@ -1929,7 +1933,7 @@ private enum ManagerFieldSubstitutionMode {
 
     private func resetCues() {
         emittedCueIDs.removeAll()
-        terminalVoiceUntil = .distantPast
+        terminalVoiceUntil = 0
         GameSound.shared.stop()
         #if DEBUG
         cueLog.removeAll()
@@ -1954,7 +1958,7 @@ private enum ManagerFieldSubstitutionMode {
                 if call == .out || call == .strikeout || call == .walk {
                     // The existing longest call is 0.92s, queued 0.14s after its request.
                     // This wall-clock hold also applies at 4x before automatic PA teardown.
-                    terminalVoiceUntil = Date().addingTimeInterval(1.1)
+                    terminalVoiceUntil = ProcessInfo.processInfo.systemUptime + 1.1
                 }
             }
             #if DEBUG
@@ -1968,21 +1972,21 @@ private enum ManagerFieldSubstitutionMode {
         }
     }
 
-    private func runClock() async {
-        guard playing else { return }
+    private func runClock(id: UUID) async {
+        guard id == clockID, playing else { return }
         if selectedEvent != nil, elapsed == 0 {
             do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
         }
-        var previousTick = Date()
-        while !Task.isCancelled, playing, !pitchingOpen, !tacticsOpen, !informationOpen, scenePhase == .active {
+        var previousTick = ProcessInfo.processInfo.systemUptime
+        while !Task.isCancelled, id == clockID, playing, !pitchingOpen, !tacticsOpen, !informationOpen, scenePhase == .active {
             guard let game else { pause(); return }
             if let event = selectedEvent, elapsed < pitchOffset, preparedPitchEvent != event.number {
                 do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
-                previousTick = Date()
+                previousTick = ProcessInfo.processInfo.systemUptime
                 continue
             }
             if selectedEvent == nil || elapsed >= playbackEnd {
-                if Date() < terminalVoiceUntil {
+                if ProcessInfo.processInfo.systemUptime < terminalVoiceUntil {
                     do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
                     continue
                 }
@@ -1990,21 +1994,22 @@ private enum ManagerFieldSubstitutionMode {
                     pause(); return
                 }
                 await Task.yield()
-                guard !Task.isCancelled, playing, scenePhase == .active else { return }
+                guard !Task.isCancelled, id == clockID, playing, scenePhase == .active else { return }
+                guard selectedEvent == nil || elapsed >= playbackEnd else { continue }
                 advancePlateAppearance()
                 if !playing { return }
                 // The existing field renderer prepares assets asynchronously. This local pre-roll
                 // leaves the first native frame visible without advancing any official state.
                 do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
-                previousTick = Date()
+                previousTick = ProcessInfo.processInfo.systemUptime
             }
             // Follow the saved timetable at a finer display cadence; judging/saving stays per PA.
             do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
-            guard !Task.isCancelled, playing, scenePhase == .active else { return }
-            let now = Date()
+            guard !Task.isCancelled, id == clockID, playing, scenePhase == .active else { return }
+            let now = ProcessInfo.processInfo.systemUptime
             let previousElapsed = elapsed
             let rate = elapsed < pitchOffset ? Double(speed) : ManagerSpectatorPlayback.playbackRate(for: selectedEvent, selectedSpeed: speed)
-            elapsed += min(0.2, now.timeIntervalSince(previousTick)) * rate
+            elapsed += ManagerSpectatorPlayback.displayStep(from: previousTick, to: now, rate: rate)
             emitCues(previous: previousElapsed, current: elapsed)
             previousTick = now
         }
@@ -2082,6 +2087,9 @@ private enum ManagerFieldSubstitutionMode {
             "savedSceneCount": String(game.events.filter { $0.presentation != nil }.count)
         ]
         #if DEBUG
+        values["playbackTapCount"] = String(playbackTapCount)
+        values["systemReduceMotion"] = String(reduceMotion)
+        values["foulReduced"] = String(InplayFoulTrace.reducedMotion(system: reduceMotion))
         values["storageReadValidations"] = String(storageReadValidations)
         if !lastPAStageProfile.isEmpty { values["lastPAStageProfile"] = lastPAStageProfile }
         #endif

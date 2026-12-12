@@ -348,7 +348,7 @@ import SwiftUI
         guard let elapsed = pitch?.foulElapsed else { return nil }
         let point = pitchContact(in: size)
         return InplayFoulTrace.sample(at: elapsed, from: CGPoint(x: point.x / size.width, y: point.y / size.height),
-                                      towardRight: battingSide == .left, bunt: isBunt, reduced: reduceMotion)
+                                      towardRight: battingSide == .left, bunt: isBunt, reduced: InplayFoulTrace.reducedMotion(system: reduceMotion))
     }
 
     private func drawFoulBall(_ context: GraphicsContext, size: CGSize, sample: InplayFoulTrace.Sample) {

@@ -3151,9 +3151,17 @@ extension CareerFlowTests {
     }
 
     @MainActor func testPlayerOrdinaryFoulShowsMovingBallBeforeTheNextPitchAndReopens() throws {
+        try checkPlayerFoul(reduced: false)
+    }
+
+    @MainActor func testPlayerReducedFoulShowsEndpointBeforeNextInputAndReopens() throws {
+        try checkPlayerFoul(reduced: true)
+    }
+
+    @MainActor private func checkPlayerFoul(reduced: Bool) throws {
         continueAfterFailure = false
         let app = try launchIsolatedCareerQA(pitcher: true, arguments: [
-            "-qa-ordinary-foul", "-bm-music-enabled", "NO", "-bm-sound-enabled", "NO",
+            "-qa-ordinary-foul", reduced ? "-qa-foul-reduced" : "-qa-foul-full", "-bm-music-enabled", "NO", "-bm-sound-enabled", "NO",
             "-bm-umpire-voice-enabled", "NO", "-bm-haptics-enabled", "NO"])
         defer { app.terminate() }
         let pitch = app.buttons["gamePitch"]
@@ -3172,10 +3180,10 @@ extension CareerFlowTests {
         while ProcessInfo.processInfo.systemUptime < deadline {
             if trace.exists, let value = trace.value as? String, !value.isEmpty, value != samples.last {
                 samples.append(value)
-                if !captured, value.hasSuffix("/true") {
+                if !captured, value.hasSuffix(reduced ? "/false" : "/true") {
                     captured = true
                     let shot = XCTAttachment(screenshot: app.screenshot())
-                    shot.name = "player-foul-moving-ball"; shot.lifetime = .keepAlways; add(shot)
+                    shot.name = reduced ? "player-foul-endpoint" : "player-foul-moving-ball"; shot.lifetime = .keepAlways; add(shot)
                     XCTAssertFalse(course.exists, "파울 공이 움직이는 동안 투구 비교판이 구장을 가리지 않아야 합니다.")
                 }
             } else if captured, samples.count >= 2 { break }
@@ -3190,7 +3198,12 @@ extension CareerFlowTests {
         let proof = XCTAttachment(string: ([before] + samples + [after, reopened]).joined(separator: "\n"))
         proof.name = "player-foul-path-and-next-input"; proof.lifetime = .keepAlways; add(proof)
         XCTAssertTrue(captured)
-        XCTAssertGreaterThanOrEqual(Set(samples.map { $0.split(separator: "/").prefix(2).joined(separator: "/") }).count, 2)
+        if reduced {
+            XCTAssertEqual(Set(samples).count, 1)
+            XCTAssertTrue(samples.allSatisfy { $0.hasSuffix("/false") })
+        } else {
+            XCTAssertGreaterThanOrEqual(Set(samples.map { $0.split(separator: "/").prefix(2).joined(separator: "/") }).count, 2)
+        }
         XCTAssertTrue(before.contains("0스트라이크"), before)
         XCTAssertTrue(after.contains("1스트라이크"), after)
         XCTAssertEqual(after, reopened)
