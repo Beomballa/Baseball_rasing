@@ -1,0 +1,59 @@
+.starter{width:100%;position:relative;height:122px;overflow:hidden;background:repeating-linear-gradient(-55deg,transparent 0 17px,#ffeaba06 17px 19px),linear-gradient(110deg,#145366,#12354a);padding:0 14px 0 13px;gap:13px;text-align:left}
+.starter canvas{z-index:1;align-self:end}
+.backNum{position:absolute;right:5px;top:0;font-size:119px;opacity:.055;color:white}
+.pitcherInfo{flex:1;color:#c6dce9;font-size:15px}
+.pitcherInfo strong{margin:9px 0 8px;font-size:22px}
+.pitchStats{gap:8px;font:600 13px var(--nums),var(--sans)}
+.pitchStats b{font-size:17px;color:var(--gold);margin-right:5px}
+.chev{font:24px var(--nums);color:#90b0bf}
+.row{display:grid;grid-template-columns:31px 53px 1fr 37px 50px 40px 12px;text-align:center;width:100%;padding:0 10px;position:relative}
+.columns{height:27px;background:#132f41;color:#abc5d5;font:600 13px var(--sans)}
+.columns span:nth-child(3){text-align:left;padding-left:9px}
+.roster{height:53px;border-bottom:1px solid #274152}
+.roster:nth-child(odd){background:#0d283a}
+.row.chosen{background:#393929;border-bottom:1px solid #866731;box-shadow:inset 3px 0 var(--gold)}
+.ord{font-size:18px;color:#adc8d8}
+.chosen .ord{color:var(--gold)}
+.miniFace{align-self:end}
+.pname{text-align:left;font-size:16px;white-space:nowrap;padding-left:8px}
+.pname small{gap:6px;margin-top:3px;font:600 12px var(--nums);height:15px}
+.liveBat,.onBase{margin-left:2px;color:var(--gold);font:700 12px var(--sans)}
+.onBase{color:var(--mint);gap:5px}
+.onBase i{display:block;background:var(--mint);width:7px;height:7px;transform:rotate(45deg)}
+.pos{color:#bcd1dd;font:700 13px var(--nums)}
+.stat{font:700 16px/1 var(--nums);font-variant-numeric:tabular-nums}
+.stat.g{color:var(--gold)}
+.stat i,.traits span,.traits i{height:4px;display:block;background:#365363;border-radius:3px}
+.stat>i{margin:5px auto 0;width:32px}
+.stat i i,.traits i{background:var(--mint)}
+.stat.g i i{background:var(--gold)}
+.sheet{position:absolute;inset:0;background:#050f1dcc;z-index:4;display:flex;align-items:flex-end}
+.paper{width:100%;background:#0c2536;padding:0 17px 32px;max-height:818px;overflow:auto;border:1px solid #547284;border-radius:22px 22px 0 0}
+.modalHead{height:65px;border-bottom:1px solid var(--edge);font-size:21px}
+.modalHead>span{gap:8px}
+.x{width:47px;height:47px;color:#ccdee7;font:30px Arial!important}
+.cardTop{height:227px;background:linear-gradient(150deg,#184b60,#0d2c3f);position:relative;overflow:hidden;isolation:isolate}
+.cardTop.home{background:linear-gradient(150deg,#3e3467,#112c41)}
+.cardTop img{position:absolute;opacity:.13;right:0;z-index:-1}
+.cardTop canvas{position:absolute;bottom:0;left:70px}
+.cardNo{position:absolute;top:18px;left:14px;font-size:49px}
+.who{position:absolute;right:0;bottom:10px;background:#0a2334ed;padding:9px;border-radius:6px}
+.who small{display:block;margin-top:5px}
+.cardName{margin:19px 0 10px;justify-content:space-between}
+.cardName strong{font:24px var(--neo)}
+.cardName span{color:#c2d9df;font-size:15px}
+.context{gap:9px;color:var(--mint);height:35px;margin-bottom:12px}
+.context small{border:1px solid var(--edge);padding:3px 7px;border-radius:4px}
+.recordLine{display:flex;background:#153649;border-radius:8px;padding:14px}
+.recordLine div{flex:1;text-align:center;color:var(--quiet);font-size:14px}
+.recordLine strong{color:var(--gold);display:block;margin-top:6px;font:700 22px var(--nums)}
+.recordLine div+div{border-left:1px solid #385169}
+.traits>div{gap:12px;margin-top:19px}
+.traits span{flex:1;height:7px}
+.traits span i{height:100%}
+.traits strong{font:700 17px var(--nums)}
+.act{gap:9px;margin-top:24px}
+.pitchPose,.pitchScale{justify-content:space-evenly;padding-top:20px}
+.pitchScale{justify-content:center;gap:12px;margin:10px 0}
+.zoomrow{display:flex;align-items:end;justify-content:space-around;background:#12374a;border-radius:7px;padding:12px 0}
+.kit{flex-direction:column;gap:8px;color:#d4e6ec}
