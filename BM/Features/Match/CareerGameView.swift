@@ -58,6 +58,8 @@ struct CareerGameView: View {
     @State private var gameHistory: MatchGameHistory?
     @State private var substitutionJournal: MatchSubstitutionJournal?
     @State private var runnerDetails: MatchRunnerDetails?
+    @State private var runnerMarkersHidden = false
+    @State private var selectedRunner: InplayBaseRunner?
     @State private var showingResumeRoster = false
     @State private var showingBench = false
     @State private var lastPitchReceipt: ManualMatchResult?
@@ -300,9 +302,25 @@ struct CareerGameView: View {
         let team = match.isHome ? match.playerRecords?.home : match.playerRecords?.away
         return match.fieldStats?.position ?? team?.batting.first { $0.id == player.id.uuidString }?.position
     }
+    private var opponentID: String? {
+        (visualSnapshot ?? displaySnapshot.match).flatMap { liveOpponentID($0) }
+    }
+    private var teammateBatterID: String? {
+        (visualSnapshot ?? displaySnapshot.match).flatMap { InplayIdentity.teammateAtPlate(in: $0) }
+    }
     private func configureScene() {
-        scene.configure(hand: player.throwingHandRaw, kit: player.kit, role: player.role, appearance: renderAppearance,
-                        jerseyNumber: player.jerseyNumber, batterSide: opponentSide)
+        let look = renderAppearance
+        let snapshot = visualSnapshot ?? displaySnapshot.match
+        let teammate = teammateBatterID.map { InplayIdentity.teammate($0, wearing: look) }
+        let rival = teammate == nil ? opponentID : snapshot?.opponentPitcher?.id
+        let opponent = rival.map { InplayColors(InplayIdentity.career($0, teamID: look.opponentUniformTeamID ?? "").appearance) }
+        let cast = snapshot.map {
+            InplayCast.career($0, half: $0.half, order: $0.half.isMultiple(of: 2) ? $0.awayOrder : $0.homeOrder,
+                              runners: [], own: look, number: player.jerseyNumber, live: true)
+        } ?? InplayCast()
+        scene.configure(hand: player.throwingHandRaw, kit: player.kit, role: player.role, appearance: look,
+                        jerseyNumber: player.jerseyNumber, batterSide: opponentSide, opponent: opponent, cast: cast,
+                        teammateBatter: teammate)
         scene.setStadium(stadium)
         scene.setStadiumBoard(stadiumBoardContent)
         updateAutomaticRunner()
@@ -372,7 +390,7 @@ struct CareerGameView: View {
         return record.key + "/weather/" + String(stop.id)
     }
     private var weatherTimerKey: String? {
-        guard let key = weatherEntryKey, !weatherReadsOpen, !weatherSaving, fieldAssetsReady,
+        guard let key = weatherEntryKey, !weatherReadsOpen, selectedRunner == nil, !weatherSaving, fieldAssetsReady,
               displaySnapshot.match?.weather?.pending?.noticeSeen == true,
               displaySnapshot.match?.weatherSameDayEligible == true, !reduced, !runningVoiceOver else { return nil }
         return key
@@ -461,7 +479,7 @@ struct CareerGameView: View {
     }
     private var runningTimerToken: String? {
         guard historyRecordKey == nil, assessmentID == nil, scenePhase == .active, !runningVoiceOver,
-              !inputLocked, runnerDetails == nil, gameDetailsSnapshot == nil, gameHistory == nil,
+              !inputLocked, runnerDetails == nil, selectedRunner == nil, gameDetailsSnapshot == nil, gameHistory == nil,
               substitutionJournal == nil, catchComparison == nil, !showingResumeRoster, !showingBench, !showControlGuide, !confirmAutomatic,
               lastPitchReceipt == nil, activeHighlights == nil, displaySnapshot.match?.canPrepareRunning == true,
               let record else { return nil }
@@ -607,7 +625,8 @@ struct CareerGameView: View {
                     case .homeRun(let h):fielding=(h.half%2 == 0) == previous.isHome}
                     fieldPreparation=FieldReplayPreparation(replay:inplay,sprites:FieldReplaySprites(appearance:renderAppearance,
                         jerseyNumber:player.jerseyNumber,ownPosition:player.role == .pitcher ? "P":player.positionRaw,
-                        throwingHand:player.throwingHandRaw,ownTeamFielding:fielding),layout:commonFieldLayout)
+                        throwingHand:player.throwingHandRaw,ownTeamFielding:fielding,
+                        cast: .replay(inplay, in: updated, own: renderAppearance, number: player.jerseyNumber)),layout:commonFieldLayout)
                 }
                 if let result = updated.lastManual {
                     visualSnapshot = previous; presenting = true; judgment = nil; arrivedSnapshot = nil
@@ -1412,7 +1431,8 @@ struct CareerGameView: View {
         liveReplayStage(.field(play), match: match, identifier: "inplayFieldStage") { width in
             DetailedFieldReplayBoard(play: play, appearance: renderAppearance, jerseyNumber: player.jerseyNumber,
                 ownPosition: player.role == .pitcher ? "P" : player.positionRaw, throwingHand: player.throwingHandRaw,
-                ownTeamFielding: (play.half % 2 == 0) == match.isHome, stadium: stadium,
+                ownTeamFielding: (play.half % 2 == 0) == match.isHome,
+                cast: .replay(.field(play), in: displaySnapshot.match ?? match, own: renderAppearance, number: player.jerseyNumber), stadium: stadium,
                 scoreText: "H \((arrivedSnapshot ?? match).homeScore) : \((arrivedSnapshot ?? match).awayScore) A",
                 handoff: fieldHandoff, playbackMode: fieldPlaybackMode, preparesMotion: preparesFieldMotion,
                 preparation: fieldPreparation, canvasWidth: width, layout:commonFieldLayout, fillsAvailableHeight:!typeSize.isAccessibilitySize, showsHitReceipt: false, officialRecordLabel: displaySnapshot.match?.officialLabel(for:play),
@@ -1445,7 +1465,8 @@ struct CareerGameView: View {
         liveReplayStage(.homeRun(event), match: match, identifier: "homeRunStage") { width in
             HomeRunReplayBoard(event: event, appearance: renderAppearance, jerseyNumber: player.jerseyNumber,
                 ownPosition: player.role == .pitcher ? "P" : player.positionRaw, throwingHand: player.throwingHandRaw,
-                ownTeamFielding: (event.half % 2 == 0) == match.isHome, stadium: stadium,
+                ownTeamFielding: (event.half % 2 == 0) == match.isHome,
+                cast: .replay(.homeRun(event), in: displaySnapshot.match ?? match, own: renderAppearance, number: player.jerseyNumber), stadium: stadium,
                 scoreText: "H \((arrivedSnapshot ?? match).homeScore) : \((arrivedSnapshot ?? match).awayScore) A",
                 handoff: fieldHandoff, playbackMode: fieldPlaybackMode, preparesMotion: preparesFieldMotion,
                 preparation: fieldPreparation, playsSound: true, canvasWidth: width, layout:commonFieldLayout, fillsAvailableHeight:!typeSize.isAccessibilitySize,
@@ -1499,6 +1520,12 @@ struct CareerGameView: View {
                 .overlay(alignment: .topLeading) {
                     #if DEBUG
                     if Bundle.main.bundleIdentifier == "dev.bm.career.performanceqa",
+                       ProcessInfo.processInfo.arguments.contains("-qa-first-base-marker") {
+                        Color.clear.frame(width: 1, height: 1).accessibilityElement(children: .ignore)
+                            .accessibilityIdentifier("playerMarkerState").accessibilityValue(qaReopenReadValue)
+                            .allowsHitTesting(false)
+                    }
+                    if Bundle.main.bundleIdentifier == "dev.bm.career.performanceqa",
                        ProcessInfo.processInfo.arguments.contains("-qa-ordinary-foul") {
                         TimelineView(.periodic(from: .now, by: 0.08)) { _ in
                             Color.clear.frame(width: 1, height: 1).accessibilityElement(children: .ignore)
@@ -1525,6 +1552,14 @@ struct CareerGameView: View {
                             .allowsHitTesting(false)
                             .accessibilityHidden(true)
                             .accessibilityIdentifier("pitchingTargetZone")
+                    }
+                }
+                .overlay {
+                    if !inputLocked, !fieldCoversArena, !match.completed, !weatherReadsOpen, match.bases.contains(true) {
+                        let runners = InplayBaseRunner.career(match, own: renderAppearance, name: player.name, number: player.jerseyNumber)
+                        if !runners.isEmpty {
+                            InplayRunnerMarkers(runners: runners, overhead: false, hidden: $runnerMarkersHidden, selected: $selectedRunner, inspect: {})
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity).background(Color(hex: 0x102a3f))
@@ -1861,7 +1896,7 @@ struct CareerGameView: View {
             if let replay,let saved=displaySnapshot.match {inplayStage(replay,match:visualSnapshot ?? saved)}
             if let homeRunReplay,let saved=displaySnapshot.match {homeRunStage(homeRunReplay,match:visualSnapshot ?? saved)}
             if let activeHighlights, let saved = displaySnapshot.match {
-                MatchHighlightsView(highlights: activeHighlights, appearance: renderAppearance,
+                MatchHighlightsView(match: saved, highlights: activeHighlights, appearance: renderAppearance,
                                     jerseyNumber: player.jerseyNumber, ownPosition: highlightPosition(saved),
                                     throwingHand: player.throwingHandRaw, isHome: saved.isHome, stadium: stadium,
                                     playbackMode: fieldPlaybackMode) { self.activeHighlights = nil }
@@ -2084,9 +2119,9 @@ struct CareerGameView: View {
             runningVoiceOver = UIAccessibility.isVoiceOverRunning
             recordRunningLifecycle("voiceover-changed")
         }
-        .onChange(of: clock.running) { _, running in if running { runnerDetails = nil; gameDetailsSnapshot = nil; gameHistory = nil } }
-        .onChange(of: committing) { _, saving in if saving { runnerDetails = nil; gameDetailsSnapshot = nil; gameHistory = nil } }
-        .onChange(of: fieldResolved) { _, resolved in if !resolved { runnerDetails = nil } }
+        .onChange(of: clock.running) { _, running in if running { runnerDetails = nil; selectedRunner = nil; gameDetailsSnapshot = nil; gameHistory = nil } }
+        .onChange(of: committing) { _, saving in if saving { runnerDetails = nil; selectedRunner = nil; gameDetailsSnapshot = nil; gameHistory = nil } }
+        .onChange(of: fieldResolved) { _, resolved in if !resolved { runnerDetails = nil; selectedRunner = nil } }
 
         )
     }
@@ -2138,7 +2173,7 @@ struct CareerGameView: View {
     private var gameSceneLifecycle: AnyView {
         AnyView(
             gameEntryLifecycle
-        .onChange(of: opponentSide) { _, _ in
+        .onChange(of: "\(opponentSide):\(opponentID ?? ""):\(teammateBatterID ?? "")") { _, _ in
             if historyRecordKey == nil { configureScene() }
         }
         .onChange(of: stadiumBoardContent) { _, value in scene.setStadiumBoard(value) }
@@ -2220,6 +2255,7 @@ struct CareerGameView: View {
 }
 
 private struct MatchHighlightsView: View {
+    let match: CareerMatch
     let highlights: MatchHighlights
     let appearance: PlayerAppearance
     let jerseyNumber: Int
@@ -2288,7 +2324,7 @@ private struct MatchHighlightsView: View {
         .overlay {
             // Keep the filtered ScrollView mounted so closing a replay preserves its exact offset.
             if let row = selectedRow {
-                MatchHighlightReplayScreen(row: row, appearance: appearance, jerseyNumber: jerseyNumber,
+                MatchHighlightReplayScreen(match: match, row: row, appearance: appearance, jerseyNumber: jerseyNumber,
                                            ownPosition: ownPosition, throwingHand: throwingHand,
                                            ownTeamFielding: (row.half % 2 == 0) == isHome, stadium: stadium,
                                            playbackMode: playbackMode) {
@@ -2397,6 +2433,7 @@ private struct MatchHighlightTags: View {
 }
 
 private struct MatchHighlightReplayScreen: View {
+    let match: CareerMatch
     let row: MatchHighlights.Row
     let appearance: PlayerAppearance
     let jerseyNumber: Int
@@ -2445,11 +2482,13 @@ private struct MatchHighlightReplayScreen: View {
         case .homeRun(let event):
             HomeRunReplayBoard(event: event, appearance: appearance, jerseyNumber: jerseyNumber,
                                ownPosition: ownPosition, throwingHand: throwingHand, ownTeamFielding: ownTeamFielding,
+                               cast: .replay(.homeRun(event), in: match, own: appearance, number: jerseyNumber),
                                stadium: stadium, scoreText: "REPLAY", playbackMode: playbackMode,
                                complete: { finished = true })
         case .field(let play):
             DetailedFieldReplayBoard(play: play, appearance: appearance, jerseyNumber: jerseyNumber,
                                      ownPosition: ownPosition, throwingHand: throwingHand, ownTeamFielding: ownTeamFielding,
+                                     cast: .replay(.field(play), in: match, own: appearance, number: jerseyNumber),
                                      stadium: stadium, scoreText: "REPLAY", playbackMode: playbackMode,
                                      officialRecordLabel: row.officialRecordLabel, complete: { finished = true })
         }
@@ -2824,7 +2863,9 @@ struct MatchOpponentCenter:View {
                 ScrollView {
                     VStack(alignment:.leading,spacing:16) {
                         VStack(alignment:.leading,spacing:5) {
-                            Text("BM · MATCH CENTER").font(.caption2.monospaced().bold()).foregroundStyle(GameTheme.gold)
+                            if !typeSize.isAccessibilitySize {
+                                Text("BM · MATCH CENTER").font(.caption2.monospaced().bold()).foregroundStyle(GameTheme.gold)
+                            }
                             Text(tab.label).font(.title2.bold()).accessibilityIdentifier("opponentCenterTitle")
                             Text(teamName+" · "+ManagementDisplay.date(date)+(locked ? " · 저장된 경기 자료":" · 경기 시작 시 고정")).font(.caption).foregroundStyle(GameTheme.boardMuted).accessibilityIdentifier("oppositionTeam")
                         }.frame(maxWidth:.infinity,alignment:.leading).id("opponentTop")
@@ -2866,7 +2907,7 @@ struct MatchOpponentCenter:View {
         }.padding(.horizontal,8).padding(.bottom,8)
     }
     private func identity(title:String,eyebrow:String,detail:String,playerID:String?=nil) -> some View {
-        HStack(alignment:.center,spacing:12) {
+        HStack(alignment: typeSize.isAccessibilitySize ? .top : .center, spacing: 12) {
             VStack(alignment:.leading,spacing:10) {
                 Text(eyebrow).font(.caption2.monospaced().bold()).foregroundStyle(GameTheme.gold)
                 Text(title).font(.title2.bold()).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("opponentIdentity")
@@ -2874,10 +2915,14 @@ struct MatchOpponentCenter:View {
                 Text(detail).font(.subheadline).foregroundStyle(GameTheme.boardMuted)
                 Text(teamName).font(.caption).foregroundStyle(GameTheme.boardMuted)
             }.frame(maxWidth:.infinity,alignment:.leading)
-            VStack(spacing:4) {
-                if let image=MatchArt.opponentPortrait {Image(uiImage:image).resizable().interpolation(.none).scaledToFit().frame(width:typeSize.isAccessibilitySize ? 64:100,height:typeSize.isAccessibilitySize ? 84:124)}
-                Text("NPC 공용 도트").font(.caption2).foregroundStyle(GameTheme.boardMuted)
-            }.accessibilityElement(children:.ignore).accessibilityLabel("상대 선수 공용 도트 이미지").accessibilityIdentifier("opponentPortrait")
+            if let playerID {
+                ZStack {
+                    InplayHead(identity: .career(playerID, teamID: analysis.teamID),
+                               role: playerID == pitcher?.id ? .pitcher : .batter, size: typeSize.isAccessibilitySize ? 64 : 104)
+                }
+                .accessibilityElement(children: .ignore).accessibilityLabel(title + " 얼굴")
+                .accessibilityIdentifier("opponentPortrait")
+            }
         }.padding(16).frame(maxWidth:.infinity,alignment:.leading).background(Color(hex:0x203e52))
     }
     private var batterID: String? { batter.map { $0.position == "P" ? (pitcher?.id ?? $0.id) : $0.id } }
@@ -2911,7 +2956,10 @@ struct MatchOpponentCenter:View {
         if let pitcher {
             let shares=pitcher.selectionShares
             VStack(spacing:0) {
-                identity(title:pitcher.displayName,eyebrow:pitcher.id == team?.starter.id ? "STARTER · 선발 투수":"RELIEF · 구원 투수",detail:String(format:"포심 %.0f km/h · 제구 %.1f",pitcher.fastball,pitcher.control),playerID:pitcher.id)
+                let starter = pitcher.id == team?.starter.id
+                let role = typeSize.isAccessibilitySize ? (starter ? "선발 투수" : "구원 투수")
+                    : (starter ? "STARTER · 선발 투수" : "RELIEF · 구원 투수")
+                identity(title:pitcher.displayName,eyebrow:role,detail:String(format:"포심 %.0f km/h · 제구 %.1f",pitcher.fastball,pitcher.control),playerID:pitcher.id)
                 statisticStrip(["ERA","ER","WHIP","K/9"], id: pitcher.id)
             }.overlay(Rectangle().strokeBorder(GameTheme.boardLine,lineWidth:1))
             GamePanel(title:"무엇을 던지는 투수인가",onBoard:true,contentSpacing:14) {
@@ -2938,7 +2986,14 @@ struct MatchOpponentCenter:View {
                     Text(String(format:"구종 간 최대 속도 차이 %.0f km/h",pitcher.fastball-slow)).font(.subheadline.bold()).foregroundStyle(GameTheme.gold)
                 }
                 if let relief=team?.relief,pitcher.id != relief.id {
-                    Text(String(format:"구원 대비 · 포심 %.0f km/h / 제구 %.1f",relief.fastball,relief.control)).font(.caption).foregroundStyle(GameTheme.boardMuted)
+                    HStack(spacing: 10) {
+                        InplayHead(identity: .career(relief.id, teamID: analysis.teamID), role: .pitcher, size: 44)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("구원 투수 · " + relief.displayName).font(.subheadline.bold())
+                            Text(String(format: "포심 %.0f km/h · 제구 %.1f", relief.fastball, relief.control))
+                                .font(.caption).foregroundStyle(GameTheme.boardMuted)
+                        }.fixedSize(horizontal: false, vertical: true)
+                    }.accessibilityElement(children: .combine).accessibilityIdentifier("opponentReliefPreview")
                 }
             }
             GamePanel(title:"투구 능력",onBoard:true,contentSpacing:14) {
@@ -2985,9 +3040,13 @@ struct MatchOpponentCenter:View {
                     Button("시즌 성적") {showSeason=true}.buttonStyle(MatchPixelButtonStyle(selected:showSeason)).accessibilityIdentifier("opponentLineupSeason")
                 }
                 HStack(spacing:8) {
-                    Text(showSeason ? "경기 전 확정 성적":"타순별 기량 · 파워와 성향").font(.subheadline.bold())
-                    Spacer(minLength:4)
-                    Text("선택하면 상세 ›").font(.caption).foregroundStyle(GameTheme.gold)
+                    if typeSize.isAccessibilitySize {
+                        Text(showSeason ? "확정 성적" : "타순별 기량").font(.subheadline.bold())
+                    } else {
+                        Text(showSeason ? "경기 전 확정 성적":"타순별 기량 · 파워와 성향").font(.subheadline.bold())
+                        Spacer(minLength:4)
+                        Text("선택하면 상세 ›").font(.caption).foregroundStyle(GameTheme.gold)
+                    }
                 }.foregroundStyle(ink)
                 LazyVStack(spacing:10) {
                     ForEach(Array(team.ordered.enumerated()),id:\.element.id) {index,player in
@@ -2995,7 +3054,7 @@ struct MatchOpponentCenter:View {
                         let seasonRow=season?.player(seasonID)
                         let values=seasonValues(seasonID,["AVG","OPS"])
                         Button {selected=index;tab = .batter} label: {
-                            OpponentLineupTile(order:index+1,name:player.position == "P" ? pitcher?.displayName ?? player.displayName : player.displayName,honors:season?.honors?.filter { $0.playerID == seasonID } ?? [],position:player.position,positionLabel:positionName(player.position),
+                            OpponentLineupTile(athlete: .career(seasonID, teamID: analysis.teamID), order:index+1,name:player.position == "P" ? pitcher?.displayName ?? player.displayName : player.displayName,honors:season?.honors?.filter { $0.playerID == seasonID } ?? [],position:player.position,positionLabel:positionName(player.position),
                                                contact:player.contact,power:player.power,discipline:player.discipline,
                                                onBase:player.onBase,slugging:player.slugging,selected:index == selected,
                                                seasonMode:showSeason,average:values[0],ops:values[1],
@@ -3008,7 +3067,7 @@ struct MatchOpponentCenter:View {
                             .accessibilityIdentifier("opponentBatter-\(index+1)")
                     }
                 }
-                Text(showSeason ? "경기 전날까지 완료된 원장만 표시합니다. 없는 성적은 미집계이며 WAR과 표본 범위는 타자 상세에서 확인합니다.":"초상화는 NPC 공용 도트입니다. 타순·포지션·능력은 경기 시작 자료를 사용합니다.")
+                Text(showSeason ? "경기 전날까지 완료된 원장만 표시합니다. 없는 성적은 미집계이며 WAR과 표본 범위는 타자 상세에서 확인합니다.":"타순과 능력은 경기 시작 시점 기준입니다.")
                     .font(.caption).foregroundStyle(GameTheme.boardMuted)
             }
         } else {legacyMissing}
@@ -3139,6 +3198,7 @@ private struct OpponentLineupTileStyle:ButtonStyle {
 }
 
 private struct OpponentLineupTile:View {
+    let athlete: InplayIdentity
     let order:Int
     let name:String
     let honors:[LeagueHonor]
@@ -3198,9 +3258,7 @@ private struct OpponentLineupTile:View {
         return layout {
             Text(String(order)).font(.title2.monospaced().bold()).foregroundStyle(GameTheme.navy)
                 .frame(minWidth:44,minHeight:32).background(GameTheme.gold,in:ManagementStepFrame())
-            if let image=MatchArt.opponentPortrait {
-                Image(uiImage:image).resizable().interpolation(.none).scaledToFit().frame(width:44,height:54).accessibilityHidden(true)
-            }
+            InplayHead(identity: athlete, role: position == "P" ? .pitcher : .batter, size: 52)
             Text(position).font(.caption.monospaced().bold()).foregroundStyle(GameTheme.boardMuted)
         }
     }

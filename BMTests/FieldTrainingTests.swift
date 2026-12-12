@@ -2957,6 +2957,13 @@ import CryptoKit
         let stopped=await aborted.images(for:play.eventID);XCTAssertNil(stopped)
     }
     func testPreparationCoversActualPosesAndPreservesReplayData() async throws {
+        // Projection changes direction. Prepare and sample the same camera for both aspect ratios.
+        for layout in [InplayFieldLayout.portrait, .wide] {
+            try await checkPoseCoverage(layout)
+        }
+    }
+
+    private func checkPoseCoverage(_ layout: InplayFieldLayout) async throws {
         let encoder=JSONEncoder();encoder.outputFormatting=[.sortedKeys]
         for pitcher in [false,true] {
             let fixtures=try MatchReplayFixture.make(pitcher:pitcher)
@@ -2968,7 +2975,7 @@ import CryptoKit
                     if let play=fixture.field {return sprites.actors(play,time:time,reduced:false,finished:time>=play.duration,backupRoutes:backupRoutes)}
                     return sprites.actors(fixture.homeRun!,time:time,reduced:false)
                 }
-                let planned=await sprites.requests(duration:fixture.duration,reduced:false,actorsAt:actors)
+                let planned=await sprites.requests(duration:fixture.duration,reduced:false,layout:layout,actorsAt:actors)
                 let requests=try XCTUnwrap(planned)
                 let generated=await FieldRasterArt.prepare(requests)
                 let prepared=try XCTUnwrap(generated)
@@ -2976,11 +2983,11 @@ import CryptoKit
                 XCTAssertLessThan(prepared.bytes,48*1024*1024,"Per-play pinned pixels must fit the existing cache budget")
                 for step in 0...Int(fixture.duration*59) {
                     for actor in actors(min(fixture.duration,(Double(step)+0.37)/59)) {
-                        let motion=InplayFieldProjection.motion(actor.motion,at:actor.point,size:CGSize(width:390,height:585))
+                        let motion=InplayFieldProjection.motion(actor.motion,at:actor.point,size:layout.sceneSize)
                         let ownKit=PlayerAppearance.kitColors[2]
                         for sample in FieldRasterArt.samples(motion,kind:actor.kind,left:actor.own && pitcher) {
                             let request=FieldRasterArt.Request(sample:sample,kit:actor.teamOwn ? ownKit:FieldReplayPresentation.opponentKit(ownKit),skin:actor.own ? PlayerAppearance.skinColors[0]:0xefbe91,hair:actor.own ? PlayerAppearance.hairColors[0]:0x263b48,number:actor.number,back:motion.facing.back && actor.kind != "catcher")
-                            XCTAssertNotNil(prepared.images[request.key],"Missing \(fixture.name) \(actor.kind) \(step)")
+                            XCTAssertNotNil(prepared.images[request.key],"Missing \(layout.rawValue) \(fixture.name) \(actor.kind) \(step)")
                         }
                     }
                 }

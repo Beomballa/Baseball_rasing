@@ -25,6 +25,32 @@ import XCTest
         XCTAssertEqual(first.balls, 0); XCTAssertEqual(first.strikes, 0)
     }
 
+    func testRosterIdentityFollowsThePlayerAcrossTeamsAndPreservesTheGame() throws {
+        let game = try preparedGame()
+        let before = game
+        let original = try XCTUnwrap(game.away.players.first)
+        var moved = original
+        moved.teamID = game.home.teamID
+        moved.number = 99
+        let a = InplayIdentity.manager(original, away: true)
+        let b = InplayIdentity.manager(moved)
+        XCTAssertEqual(a.id, b.id)
+        XCTAssertEqual(InplayColors(a.appearance), InplayColors(b.appearance))
+        XCTAssertEqual(a.appearance.eyeShape, b.appearance.eyeShape)
+        XCTAssertEqual(b.appearance, ManagerRosterPortrait.appearance(moved))
+        XCTAssertEqual(b.number, 99)
+        XCTAssertNotEqual(a.appearance.uniformTeamID, b.appearance.uniformTeamID)
+        let cast = InplayCast.manager(game: game, event: nil, batting: game.away, defending: game.home)
+        XCTAssertEqual(cast.defense.count, 9)
+        for (position, id) in game.home.lineup.defense {
+            guard position != "P" else { continue }
+            let player = try XCTUnwrap(game.home.player(id))
+            XCTAssertEqual(cast.defense[position]?.appearance, ManagerRosterPortrait.appearance(player))
+            XCTAssertEqual(cast.defense[position]?.number, player.number)
+        }
+        XCTAssertEqual(game, before)
+    }
+
     private func preparedGame() throws -> ManagerMatchGame {
         let career = ManagerCareer(id: UUID(uuidString: "A3610000-0000-4000-8000-000000000001")!, name: "표시 검증",
             teamID: "pro-stars", leagueID: "domestic-first", startDate: "2026-04-01", gameDate: "2026-04-01")

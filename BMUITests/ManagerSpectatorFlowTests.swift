@@ -930,6 +930,43 @@ final class ManagerSpectatorFlowTests: XCTestCase {
         return value
     }
 
+    @MainActor func testSavedRunnerMarkerUsesDisplayedBaseAndClosesWithoutWriting() throws {
+        let app = launch("inplay", session: UUID())
+        defer { app.terminate() }
+        open(app)
+        let before = official(app)
+        let scene = selectFivePitchReplay(app)
+        let bases = try XCTUnwrap(scene["displayedBases"]).components(separatedBy: ",")
+        let base = try XCTUnwrap(bases.firstIndex { !$0.isEmpty }) + 1
+        let marker = app.buttons["inplayRunner-\(base)"]
+        reveal(marker, app)
+        let name = marker.label
+        XCTAssertTrue(name.hasPrefix("\(base)루 · #"))
+        XCTAssertGreaterThanOrEqual(marker.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(marker.frame.height, 44)
+        let occupancy = element("managerSpectatorBases", app)
+        let occupied = bases.indices.filter { !bases[$0].isEmpty }.map { "\($0 + 1)루" }.joined(separator: ", ")
+        XCTAssertEqual(occupancy.value as? String, occupied)
+        shot(app, "runner-marker-field")
+        marker.tap()
+        let close = app.buttons["inplayRunnerClose"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts[name].exists)
+        shot(app, "runner-marker-detail")
+        close.tap()
+        wait("주자 상세 닫힘") { !close.exists }
+        let toggle = app.buttons["inplayRunnerToggle"]
+        tap(toggle, app)
+        XCTAssertFalse(marker.exists)
+        XCTAssertEqual(occupancy.value as? String, occupied)
+        shot(app, "runner-marker-hidden-diamond-visible")
+        tap(toggle, app)
+        XCTAssertTrue(marker.waitForExistence(timeout: 5))
+        XCTAssertEqual(marker.label, name)
+        XCTAssertEqual(spectator(app)["displayedBases"], scene["displayedBases"])
+        XCTAssertEqual(official(app), before)
+    }
+
     @MainActor func testRecordedFoulsTraceInTheFieldBeforeTheNextPitchWithoutSaveWrites() {
         checkFoulReplay(reduced: false)
     }
@@ -1457,6 +1494,58 @@ final class ManagerSpectatorFlowTests: XCTestCase {
                     "homeSideCount", "awaySideCount", "battingSideCount", "tacticsChangeCount"] {
             XCTAssertEqual(after[key], before[key], "대타는 이미 저장된 경기·투수·전술을 바꾸지 않습니다: " + key)
         }
+    }
+
+    @MainActor func testIncomingBatterFaceAppearsBeforeNewPlateAndReplaysFromSavedLineup() {
+        let session = UUID(), app = launch("batting-change", session: session)
+        defer { app.terminate() }
+        let manager = open(app), before = official(app)
+        let state = openBatterChange(app)
+        let candidate = firstBatterOption(app)
+        let incoming = String(candidate.identifier.dropFirst("managerBatterChangeOption-".count))
+        XCTAssertNotNil(UUID(uuidString: incoming))
+        XCTAssertNotEqual(incoming, state["nextBatterID"])
+        tap(candidate, app)
+        tap(app.buttons["managerBatterChangeConfirm"], app, content: false)
+        wait("대타 저장 후 인플레이 복귀") { !app.scrollViews["managerBatterChangeScroll"].exists }
+        let saved = official(app)
+        assertBatterChangeKeepsPA(before, saved)
+        XCTAssertEqual(saved["lastBattingChangeIncoming"], incoming)
+        XCTAssertEqual(saved["lastBattingChangeOutgoing"], state["nextBatterID"])
+        XCTAssertEqual(number("receiptCount", saved), number("receiptCount", before) + 1)
+        wait("교체 직후, 다음 타석을 저장하기 전의 새 타자") {
+            let preview = self.read("managerBatterPresentation", app)
+            return preview["eventNumber"] == "-1" && preview["batterID"] == incoming
+                && preview["preparedKey"] == preview["preparationKey"]
+        }
+        reveal(element("managerBatterSpriteBounds", app), app)
+        shot(app, "manager-pinch-hitter-preview-before-next-PA")
+        XCTAssertEqual(official(app), saved)
+        tap(app.buttons["managerSpectatorPlayPause"], app, content: false)
+        wait("투입 선수의 실제 다음 타석 저장", seconds: 30) { self.number("events", self.official(app)) > self.number("events", saved) }
+        if spectator(app)["playing"] == "true" { tap(app.buttons["managerSpectatorPlayPause"], app, content: false) }
+        let advanced = official(app)
+        XCTAssertEqual(advanced["lastEventBatterID"], incoming)
+        XCTAssertEqual(number("battingChangeCount", advanced), 1)
+        wait("실제 대타 선수의 원화 준비") {
+            let value = self.read("managerBatterPresentation", app)
+            return value["batterID"] == incoming && value["preparedKey"] == value["preparationKey"]
+        }
+        reveal(element("managerBatterSpriteBounds", app), app)
+        shot(app, "manager-incoming-batter-live")
+        tap(app.buttons["managerSpectatorPrevious"], app, content: false)
+        let previous = spectator(app)
+        wait("직전 타석은 교체 전 선수의 모습") {
+            let view = self.read("managerBatterPresentation", app)
+            return view["eventNumber"] == previous["displayedEvent"] && view["preparedKey"] == view["preparationKey"]
+                && view["batterID"] == saved["lastEventBatterID"]
+        }
+        XCTAssertNotEqual(saved["lastEventBatterID"], incoming)
+        XCTAssertEqual(official(app), advanced)
+        app.terminate(); app.launch(); _ = open(app, manager: manager)
+        XCTAssertEqual(official(app), advanced)
+        attach(["session": session.uuidString, "before": before, "saved": saved, "actualPA": advanced,
+                "previous": previous, "reopened": official(app)], "incoming-batter-appearance")
     }
 
     @MainActor func testPinchHitterFinishesDisplayThenCancelCommitActualPAReplayAndReopen() {

@@ -372,7 +372,8 @@ import SwiftUI
     /// 기존 연출을 취소하고 현재 선수·투타 시점의 배경과 도트 자산을 구성한다.
     func configure(
         hand: String, kit: Int, role: PlayerRole = .pitcher, appearance: PlayerAppearance? = nil, jerseyNumber: Int = 1,
-        batterSide: OpponentBatterSide = .left
+        batterSide: OpponentBatterSide = .left, opponent: InplayColors? = nil, cast: InplayCast = InplayCast(),
+        teammateBatter: InplayIdentity? = nil
     ) {
         cancelDelivery()
         self.hand = hand
@@ -398,22 +399,23 @@ import SwiftUI
         addChild(field)
         let style = appearance ?? PlayerAppearance(kit: kit)
         if role == .batter {
-            addBackgroundFielders(appearance: style)
+            addBackgroundFielders(appearance: style, cast: cast)
         }
         _ = BatterPlantMotion.geometry(progress: 0)
-        let nativePitcher = FullBodyPitcherNode(role:role,appearance:style,number:jerseyNumber,hand:hand)
+        let nativePitcher = FullBodyPitcherNode(role:role,appearance:style,number:jerseyNumber,hand:hand,opponent:role == .batter ? opponent : nil)
         pitcherFrames = nativePitcher != nil ? [] :
             role == .pitcher
             ? PlayerMotionArt.textures(role: role, appearance: style, number: jerseyNumber, hand: hand)
             : OpponentMotionArt.textures(
                 "opponent-pitcher-v52", columns: 4, rows: 2, ownKit: style.uniformColor,
-                teamColor: style.opponentUniformColor, style: style.opponentUniformStyle)
+                teamColor: style.opponentUniformColor, style: style.opponentUniformStyle, colors: opponent)
         batterFrames =
             role == .batter
-            ? PlayerMotionArt.textures(role: role, appearance: style, number: jerseyNumber, hand: hand)
+            ? PlayerMotionArt.textures(role: role, appearance: teammateBatter?.appearance ?? style,
+                                       number: teammateBatter == nil ? jerseyNumber : teammateBatter?.number, hand: hand)
             : OpponentMotionArt.textures(
                 "opponent-batter-v116", columns: 3, rows: 2, ownKit: style.uniformColor,
-                teamColor: style.opponentUniformColor, style: style.opponentUniformStyle, mirrored: batterSide == .right)
+                teamColor: style.opponentUniformColor, style: style.opponentUniformStyle, mirrored: batterSide == .right, colors: opponent)
         catcherFrames = OpponentMotionArt.textures(
             "catcher-parts", columns: 2, rows: 2, ownKit: style.uniformColor, opponent: false,
             teamColor: role == .pitcher ? style.uniformColor : style.opponentUniformColor,
@@ -544,11 +546,14 @@ import SwiftUI
     }
     func setAutomaticRunner(_ profile: FieldRunnerProfile?, battingOwn: Bool, appearance: PlayerAppearance, number: Int) {
         childNode(withName: "automaticRunner-2")?.removeFromParent()
+        let look = profile.flatMap { runner in
+            runner.own ? appearance : runner.id.map { InplayIdentity.career($0, teamID: "").appearance }
+        }
+        let colors = InplayColors(look)
         guard ready, let profile, let sample = FieldRasterArt.samples(FieldSpriteMotion(facing: .south, stage: .ready), kind: "runner", left: false).first,
               let image = FieldRasterArt.image(sample,
                 kit: battingOwn ? appearance.uniformColor : appearance.opponentUniformColor,
-                skin: profile.own ? PlayerAppearance.skinColors[appearance.skin] : 0xefbe91,
-                hair: profile.own ? PlayerAppearance.hairColors[appearance.hair] : 0x263b48,
+                skin: colors.skin, hair: colors.hair,
                 number: profile.own ? number : 0, back: false,
                 style: battingOwn ? appearance.uniformStyle : appearance.opponentUniformStyle) else { return }
         let texture = SKTexture(image: image); texture.filteringMode = .nearest
@@ -562,16 +567,15 @@ import SwiftUI
     }
 
 
-    private func addBackgroundFielders(appearance: PlayerAppearance) {
+    private func addBackgroundFielders(appearance: PlayerAppearance, cast: InplayCast) {
         let motion = FieldSpriteMotion(facing: .south, stage: .ready)
-        guard let sample = FieldRasterArt.samples(motion, kind: "fielder", left: false).first,
-            let image = FieldRasterArt.image(
-                sample, kit: appearance.opponentUniformColor, skin: 0xefbe91, hair: 0x263b48, number: 0, back: false,
-                style: appearance.opponentUniformStyle)
-        else { return }
-        let texture = SKTexture(image: image)
-        texture.filteringMode = .nearest
+        guard let sample = FieldRasterArt.samples(motion, kind: "fielder", left: false).first else { return }
         for (index, placement) in [(0.105, 0.295, 0.075), (0.637, 0.245, 0.045), (0.925, 0.295, 0.075)].enumerated() {
+            let colors = InplayColors(cast.defense[["LF", "CF", "RF"][index]]?.appearance)
+            guard let image = FieldRasterArt.image(sample, kit: appearance.opponentUniformColor,
+                skin: colors.skin, hair: colors.hair, number: 0, back: false, style: appearance.opponentUniformStyle) else { continue }
+            let texture = SKTexture(image: image)
+            texture.filteringMode = .nearest
             let height = size.width * placement.2
             let frame = sample.frame
             let node = SKSpriteNode(texture: texture)

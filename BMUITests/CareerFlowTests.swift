@@ -4225,6 +4225,121 @@ extension CareerFlowTests {
 }
 
 extension CareerFlowTests {
+    @MainActor func testFirstBaseMarkerSuspendsAutomaticPitchUntilDismissal() throws {
+        continueAfterFailure = false
+        let app = try launchIsolatedCareerQA(pitcher: false, arguments: [
+            "-qa-first-base-marker", "-qa-running-lifecycle", "-qa-reopen-audit", "-bm-music-enabled", "NO",
+            "-bm-sound-enabled", "NO", "-bm-haptics-enabled", "NO", "-bm-umpire-voice-enabled", "NO"
+        ])
+        defer { app.terminate() }
+        typealias S = V161CareerIntegrationScenario
+        let marker = app.buttons["inplayRunner-1"]
+        XCTAssertTrue(marker.waitForExistence(timeout: 35))
+        let state = S.element(app, "playerMarkerState")
+        func current() throws -> [String: String] {
+            let json = try XCTUnwrap(state.value as? String)
+            return try XCTUnwrap(JSONDecoder().decode([String: [String: String]].self, from: Data(json.utf8))["current"])
+        }
+        let before = try current()
+        let revision = try XCTUnwrap(before["revision"].flatMap(Int.init))
+        let who = marker.label
+        XCTAssertTrue(who.contains("ProfileQA"))
+        S.capture(app, name: "player-first-base-marker", test: self)
+        marker.tap()
+        let close = app.buttons["inplayRunnerClose"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts[who].exists)
+        S.capture(app, name: "player-first-base-details", test: self)
+        RunLoop.current.run(until: Date().addingTimeInterval(6))
+        XCTAssertTrue(close.isHittable)
+        close.tap()
+        XCTAssertTrue(marker.waitForExistence(timeout: 3))
+        XCTAssertEqual(marker.label, who)
+        let held = try current()
+        XCTAssertEqual(held, before)
+        XCTAssertTrue(app.buttons["runningNextPitch"].exists)
+        let until = Date().addingTimeInterval(12)
+        var advanced = held
+        while Date() < until, advanced == held {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+            if state.exists { advanced = try current() }
+        }
+        XCTAssertEqual(advanced["revision"], String(revision + 1))
+        let evidence = XCTAttachment(data: try JSONEncoder().encode(["before": before, "held": held, "next": advanced]),
+                                     uniformTypeIdentifier: "public.json")
+        evidence.name = "player-marker-clock"
+        evidence.lifetime = .keepAlways
+        add(evidence)
+    }
+
+    @MainActor func testOpponentFacesFollowLineupAndSelectedPlayerIntoGame() throws {
+        try checkOpponentPortraits(large: false)
+    }
+
+    @MainActor func testOpponentFacesWithLargestTextKeepTheLineupAndIdentityVisible() throws {
+        try checkOpponentPortraits(large: true)
+    }
+
+    @MainActor private func checkOpponentPortraits(large: Bool) throws {
+        continueAfterFailure = false
+        var arguments = ["-qa-full-career-root", "-bm-music-enabled", "NO", "-bm-sound-enabled", "NO",
+                         "-bm-haptics-enabled", "NO", "-bm-umpire-voice-enabled", "NO"]
+        if large { arguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] }
+        let app = try launchIsolatedCareerQA(pitcher: large, arguments: arguments)
+        defer { app.terminate() }
+        func capture(_ key: String) {
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = "opponent-faces-\(large ? "large" : "normal")-\(key)"
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+        func press(_ id: String) {
+            V161CareerIntegrationScenario.tap(app, id, timeout: 30)
+        }
+        XCTAssertTrue(app.buttons["homeTodayAction"].waitForExistence(timeout: 60))
+        press("homeTodayAction")
+        press("openCareerGame")
+        let portrait = app.descendants(matching: .any)["opponentPortrait"].firstMatch
+        XCTAssertTrue(portrait.waitForExistence(timeout: 15))
+        XCTAssertTrue(app.frame.contains(portrait.frame))
+        XCTAssertGreaterThan(portrait.frame.height, 40)
+        XCTAssertLessThanOrEqual(portrait.frame.maxY, app.buttons["reviewOpponentPlan"].frame.minY)
+        capture("pitcher")
+        if !large {
+            let relief = V161CareerIntegrationScenario.element(app, "opponentReliefPreview")
+            XCTAssertTrue(relief.waitForExistence(timeout: 10))
+            V161CareerIntegrationScenario.reveal(relief, app: app)
+            capture("relief")
+        }
+        press("opponentTab-lineup")
+        let row = V161CareerIntegrationScenario.element(app, "opponentBatter-1")
+        for _ in 0..<8 where !row.exists { app.swipeUp() }
+        XCTAssertTrue(row.exists)
+        V161CareerIntegrationScenario.reveal(row, app: app)
+        capture("lineup")
+        let title = try XCTUnwrap(row.label.components(separatedBy: " · ").first)
+        XCTAssertTrue(row.label.contains("컨택"))
+        if !large {
+            press("opponentLineupSeason")
+            V161CareerIntegrationScenario.reveal(row, app: app)
+            XCTAssertTrue(row.label.hasPrefix(title + " · "))
+            XCTAssertTrue(row.label.contains("타율"))
+            capture("season")
+        }
+        row.tap()
+        let selected = app.staticTexts["opponentIdentity"]
+        XCTAssertTrue(selected.waitForExistence(timeout: 10))
+        XCTAssertEqual(selected.label, title)
+        XCTAssertEqual(portrait.label, title + " 얼굴")
+        capture("selected")
+        press("opponentTab-plan")
+        press(large ? "planChoice-control" : "planChoice-power")
+        press("confirmGamePlan")
+        let input = app.buttons[large ? "gamePitch" : "battingTouchSurface"]
+        V161CareerIntegrationScenario.waitEnabled(input, app: app, timeout: 40)
+        capture("live")
+    }
+
     @MainActor func testOpponentAttackBothRolesPreviewLivePitchResumeAndResult() throws {
         let app=XCUIApplication();app.launchArguments=["-career-path-verification"];app.launch()
         XCTAssertTrue(app.buttons["homeRole-batter"].waitForExistence(timeout:90))

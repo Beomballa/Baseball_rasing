@@ -672,6 +672,28 @@ enum LiveCareerQA {
         throw MatchError.noFixture
     }
 
+    /// The isolated QA session enters the normal five-second running window via a real swing.
+    @MainActor static func prepareFirstBase(player: CareerPlayer, calendar: CareerCalendarState,
+                                            in context: ModelContext) throws {
+        let record = try CareerMatchStore.start(player: player, state: calendar, in: context)
+        var ready = try record.snapshot()
+        guard player.role == .batter, record.revision == 0, ready.ownAtBat else { throw MatchError.noFixture }
+        for _ in 0..<512 {
+            var sample = ready
+            let control = sample.automaticControl(.swing, pitchCode: nil)
+            try sample.advance(.swing, control: control)
+            if sample.canPrepareRunning {
+                record.payload = try JSONEncoder().encode(ready)
+                try context.save()
+                try CareerMatchStore.advance(player: player, state: calendar, record: record, revision: record.revision,
+                                             input: .swing, control: control, in: context)
+                return
+            }
+            ready.random = nextSeed(ready.random)
+        }
+        throw MatchError.noFixture
+    }
+
     @MainActor static func prepareOrdinaryFoul(player: CareerPlayer, calendar: CareerCalendarState,
                                               in context: ModelContext) throws {
         try prepareOpeningPitch(player: player, calendar: calendar, in: context) { sample in
@@ -907,6 +929,9 @@ private struct LiveCareerPerformanceRun:View {
                 if state.actionDate != p.gameDate && !pending {try CalendarProgression.rest(player:p,state:state,revision:state.revision,in:c.mainContext)}
                 if let opponentHomeRun {
                     try LiveCareerQA.prepareOpponentHomeRun(opponentHomeRun, player: p, calendar: state, in: c.mainContext)
+                }
+                if freshSession, args.contains("-qa-first-base-marker") {
+                    try LiveCareerQA.prepareFirstBase(player: p, calendar: state, in: c.mainContext)
                 }
                 if freshSession, args.contains("-qa-ordinary-foul") {
                     try LiveCareerQA.prepareOrdinaryFoul(player: p, calendar: state, in: c.mainContext)

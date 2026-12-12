@@ -2,6 +2,24 @@ import SwiftUI
 import QuartzCore
 import UIKit
 
+enum ManagerPinchHitterRecommendation {
+    static func candidates(in game: ManagerMatchGame?, teamID: String, atCurrentPosition: Bool) -> [ManagerWorldPlayer] {
+        guard atCurrentPosition, let game, game.canChangeBatter(teamID: teamID) else { return [] }
+        return promotingBest(in: game.availablePinchHitters(teamID: teamID))
+    }
+
+    // 추천 한 명만 맨 앞으로 옮겨 나머지 후보는 기존 명단 순서로 비교할 수 있게 한다.
+    static func promotingBest(in candidates: [ManagerWorldPlayer]) -> [ManagerWorldPlayer] {
+        guard let best = candidates.min(by: {
+            if $0.abilities.contact != $1.abilities.contact { return $0.abilities.contact > $1.abilities.contact }
+            if $0.fatigue != $1.fatigue { return $0.fatigue < $1.fatigue }
+            if $0.abilities.power != $1.abilities.power { return $0.abilities.power > $1.abilities.power }
+            return $0.id.uuidString < $1.id.uuidString
+        }), candidates.first?.id != best.id else { return candidates }
+        return [best] + candidates.filter { $0.id != best.id }
+    }
+}
+
 private enum ManagerFieldSubstitutionMode {
     case runner, defense
     var title: String { self == .runner ? "대주자" : "수비 교체" }
@@ -51,6 +69,8 @@ private enum ManagerFieldSubstitutionMode {
     @State private var informationOpen = false
     @State private var displayedEvent: Int?
     @State private var elapsed = 0.0
+    @State private var runnerMarkersHidden = false
+    @State private var selectedRunner: InplayBaseRunner?
     @State private var playing = false
     @State private var replaying = false
     @State private var speed = 1
@@ -241,12 +261,24 @@ private enum ManagerFieldSubstitutionMode {
         return "\(frame.number)구 · " + frame.caption
     }
 
+    @ViewBuilder private func occupiedBases(_ shown: ManagerMatchGame) -> some View {
+        if !shown.complete {
+            let bases = shown.bases.map { $0 != nil }
+            let occupied = bases.indices.filter { bases[$0] }.map { "\($0 + 1)루" }
+            MatchBaseDiamondGraphic(bases: bases)
+                .accessibilityElement(children: .ignore).accessibilityLabel("주자 위치")
+                .accessibilityValue(occupied.isEmpty ? "주자 없음" : occupied.joined(separator: ", "))
+                .accessibilityIdentifier("managerSpectatorBases")
+        }
+    }
+
     private func countBar(_ shown: ManagerMatchGame) -> some View {
         Group {
             if typeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
                         Text(shown.complete ? "경기 종료" : halfLabel(shown.half)).foregroundStyle(gold)
+                        occupiedBases(shown)
                         Spacer(minLength: 0)
                         Text(countContext).font(.caption2).foregroundStyle(ManagerInfoPalette.muted)
                             .accessibilityIdentifier("managerSpectatorCountContext")
@@ -260,6 +292,7 @@ private enum ManagerFieldSubstitutionMode {
                         Text(countContext).font(.caption2).foregroundStyle(ManagerInfoPalette.muted)
                             .accessibilityIdentifier("managerSpectatorCountContext")
                     }
+                    occupiedBases(shown)
                     Spacer(minLength: 0)
                     countLights(shown)
                 }
@@ -305,13 +338,31 @@ private enum ManagerFieldSubstitutionMode {
             automatic: scoreboardAutomatic, manual: $scoreboardOverride, identifiers: .manager)
     }
 
+    private var showsChangedLineup: Bool {
+        guard let game else { return false }
+        return ManagerSpectatorPlayback.showsChangedLineup(game, atLatestBoundary: atCurrentPosition)
+    }
+
+    private func showsStationaryRunners(_ shown: ManagerMatchGame) -> Bool {
+        guard !shown.complete, !scoreboardExpanded, !saving, shown.bases.contains(where: { $0 != nil }) else { return false }
+        if selectedEvent == nil || showsChangedLineup { return true }
+        if let frame = pitchFrame, [.ready, .flight, .call].contains(frame.phase) { return frame.foulElapsed == nil }
+        return !playing && sceneFinished && selectedEvent?.half == shown.half
+    }
+
     private func spectatorScene(_ official: ManagerMatchGame, shown: ManagerMatchGame, width: CGFloat) -> some View {
         VStack(spacing: 0) {
-            ManagerInplaySceneView(game: official, event: selectedEvent, elapsed: min(sceneElapsed, sceneDuration),
+            ManagerInplaySceneView(game: official, event: showsChangedLineup ? nil : selectedEvent, elapsed: min(sceneElapsed, sceneDuration),
                                    width: width, managedTeamID: world.controlledClubID,
-                                   stadiumOverlay: AnyView(stadiumScoreboard(shown, fieldWidth: width)), pitch: pitchFrame,
+                                   stadiumOverlay: AnyView(stadiumScoreboard(shown, fieldWidth: width)), pitch: showsChangedLineup ? nil : pitchFrame,
                                    onPitchPreparationCompleted: { preparedPitchEvent = $0 },
                                    stillFrameTime: terminalStill && !replaying ? min(sceneElapsed, sceneDuration) : nil)
+                .overlay {
+                    if showsStationaryRunners(shown) {
+                        InplayRunnerMarkers(runners: InplayBaseRunner.manager(shown), overhead: true,
+                                            hidden: $runnerMarkersHidden, selected: $selectedRunner, inspect: pause)
+                    }
+                }
                 .overlay(alignment: .bottomTrailing) {
                     if selectedEvent != nil {
                         compactNavigation("스킵", action: skipScene).disabled(sceneFinished)
@@ -324,7 +375,15 @@ private enum ManagerFieldSubstitutionMode {
 
     private func sceneFooter(_ official: ManagerMatchGame, shown: ManagerMatchGame) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            if let event = selectedEvent {
+            if showsChangedLineup, let next = official.nextBatterID {
+                let pitcher = official.currentPitcherID(for: official.defendingTeam)
+                let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
+                layout {
+                    Text("다음 타자 · " + playerName(next, game: official))
+                    if !typeSize.isAccessibilitySize { Spacer(minLength: 6) }
+                    Text("투수 · " + playerName(pitcher, game: official))
+                }
+            } else if let event = selectedEvent {
                 if typeSize.isAccessibilitySize {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("타자 · " + playerName(event.batterID, game: official))
@@ -339,7 +398,7 @@ private enum ManagerFieldSubstitutionMode {
                 }
             }
             HStack(alignment: .top, spacing: 6) {
-                if let event = selectedEvent, sceneFinished {
+                if let event = selectedEvent, sceneFinished, !showsChangedLineup {
                     Text(event.outcome.label + (event.scored.isEmpty ? "" : " · \(event.scored.count)득점"))
                         .foregroundStyle(gold).accessibilityIdentifier("managerSpectatorOutcome")
                 } else {
@@ -1217,10 +1276,13 @@ private enum ManagerFieldSubstitutionMode {
     }
 
     private func pinchHitterBody(width: CGFloat) -> some View {
-        ScrollView {
+        let candidates = ManagerPinchHitterRecommendation.candidates(
+            in: game, teamID: world.controlledClubID, atCurrentPosition: atCurrentPosition)
+        let recommendation = candidates.first?.id
+        return ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 Text("대타 계획").managementFont(.label).foregroundStyle(gold)
-                    .accessibilityIdentifier("managerBatterChangeState").accessibilityValue(qaValue(batterChangeMetadata()))
+                    .accessibilityIdentifier("managerBatterChangeState").accessibilityValue(qaValue(batterChangeMetadata(recommended: recommendation)))
                 Text("다음 타석 직전에만 교체합니다. 현재 저장한 타석은 바뀌지 않습니다.")
                     .managementFont(.helper).fixedSize(horizontal: false, vertical: true)
                 if let batterChangeFailure {
@@ -1248,27 +1310,33 @@ private enum ManagerFieldSubstitutionMode {
                         ManagerInfoPlayerIdentity(player: current, gameDate: world.gameDate)
                             .accessibilityIdentifier("managerBatterChangeOutgoing")
                         batterComparison(current)
-                        let candidates = game.availablePinchHitters(teamID: world.controlledClubID)
                         Text("교체 후보 \(candidates.count)명").managementFont(.label).foregroundStyle(gold)
                         if candidates.isEmpty {
                             Text("투입할 수 있는 미사용 야수가 없습니다.").managementFont(.helper)
                         }
                         ForEach(candidates) { player in
+                            let recommended = player.id == recommendation
+                            let selected = selectedBatterID == player.id
                             Button { selectedBatterID = player.id } label: {
                                 VStack(alignment: .leading, spacing: 8) {
                                     HStack(spacing: 8) {
                                         Text("#\(player.number)").managementFont(.label).foregroundStyle(gold)
                                         Text(player.name).managementFont(.label).fixedSize(horizontal: false, vertical: true)
                                         Spacer(minLength: 0)
-                                        if selectedBatterID == player.id { Image(systemName: "checkmark.circle.fill").accessibilityHidden(true) }
+                                        if selected { Image(systemName: "checkmark.circle.fill").foregroundStyle(gold).accessibilityHidden(true) }
+                                    }
+                                    if recommended {
+                                        Text("추천 · 컨택 우선").managementFont(.helper).foregroundStyle(gold)
+                                            .fixedSize(horizontal: false, vertical: true)
                                     }
                                     batterComparison(player)
                                 }.padding(12).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                                     .foregroundStyle(ink).background(panel)
-                                    .overlay(Rectangle().strokeBorder(selectedBatterID == player.id ? gold : ManagerInfoPalette.rule, lineWidth: 1))
+                                    .overlay(Rectangle().strokeBorder(selected ? gold : recommended ? gold.opacity(0.55) : ManagerInfoPalette.rule,
+                                                                      lineWidth: selected ? 2 : 1))
                                     .contentShape(Rectangle())
                             }.buttonStyle(.plain).disabled(saving || pendingBatter != nil)
-                                .accessibilityAddTraits(selectedBatterID == player.id ? .isSelected : [])
+                                .accessibilityAddTraits(selected ? .isSelected : [])
                                 .accessibilityIdentifier("managerBatterChangeOption-" + player.id.uuidString)
                         }
                     }
@@ -1607,10 +1675,11 @@ private enum ManagerFieldSubstitutionMode {
         }
     }
 
-    private func batterChangeMetadata() -> String {
+    private func batterChangeMetadata(recommended: UUID?) -> String {
         let values = ["revision": String(world.revision), "events": String(game?.events.count ?? 0),
                       "pendingCommandID": pendingBatter?.id.uuidString ?? "", "selected": selectedBatterID?.uuidString ?? "",
                       "nextBatterID": atCurrentPosition ? game?.nextBatterID?.uuidString ?? "" : "",
+                      "recommended": recommended?.uuidString ?? "",
                       "changeCount": String(game?.battingChanges?.changes.count ?? 0)]
         guard let data = try? JSONSerialization.data(withJSONObject: values, options: [.sortedKeys]) else { return "" }
         return String(data: data, encoding: .utf8) ?? ""
@@ -1785,13 +1854,19 @@ private enum ManagerFieldSubstitutionMode {
                 Text("선수").managementFont(.label).foregroundStyle(gold)
                     .frame(height: recordRowHeight).frame(maxWidth: .infinity, alignment: .leading)
                 ForEach(rows) { row in
-                    Text(recordPlayerTitle(row.title)).managementFont(.label).fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 4) {
+                        if !typeSize.isAccessibilitySize, let game,
+                           let player = game.home.player(row.id) ?? game.away.player(row.id) {
+                            InplayHead(identity: .manager(player, away: player.teamID == game.away.teamID), role: player.role, size: 28)
+                        }
+                        Text(recordPlayerTitle(row.title)).managementFont(.label).fixedSize(horizontal: false, vertical: true)
+                    }.accessibilityElement(children: .ignore)
                         .frame(height: recordRowHeight).frame(maxWidth: .infinity, alignment: .leading)
                         .overlay(alignment: .bottom) { Rectangle().fill(ManagerInfoPalette.rule).frame(height: 1) }
                         .accessibilityLabel(row.title + ", " + row.spoken)
                         .accessibilityIdentifier(row.identifier)
                 }
-            }.padding(.leading, 8).padding(.trailing, 8).frame(width: typeSize.isAccessibilitySize ? 150 : 126)
+            }.padding(.leading, 8).padding(.trailing, 8).frame(width: 150)
                 .background(ManagerInfoPalette.canvas)
             ScrollView(.horizontal) {
                 VStack(spacing: 0) {

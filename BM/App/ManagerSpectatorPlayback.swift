@@ -235,6 +235,13 @@ enum ManagerSpectatorPlayback {
             defenderSpeeds: speeds, ownDefender: ownFielding ? 0 : nil, scoreBefore: .init(home: home, away: away))
     }
 
+    /// Once a change is official the live idle field has a new cast. Replays still use the recorded event.
+    static func showsChangedLineup(_ game: ManagerMatchGame, atLatestBoundary: Bool) -> Bool {
+        guard atLatestBoundary, !game.complete else { return false }
+        let count = game.events.count
+        return game.battingChanges?.changes.last?.eventCount == count || game.pitching?.changes.last?.eventCount == count
+    }
+
     /// Use the official lineup and bases only at the latest completed display boundary. A different
     /// order saved after the field replacement at the same event count must not hide that replacement.
     static func currentFieldProjection(_ game: ManagerMatchGame, atLatestBoundary: Bool) -> ManagerMatchGame? {

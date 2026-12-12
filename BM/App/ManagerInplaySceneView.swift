@@ -66,6 +66,9 @@ import SwiftUI
         let initial = half.isMultiple(of: 2) ? game.home : game.away
         return game.effectiveTeam(teamID: initial.teamID, atEventCount: event?.number ?? game.events.count) ?? initial
     }
+    private var cast: InplayCast {
+        .manager(game: game, event: event, batting: batting, defending: defending)
+    }
     private var defensiveAlignment: ManagerDefensiveAlignment {
         if let event { return event.tactics?.defense ?? .standard }
         return game.currentTactics(for: defending.teamID).alignment
@@ -133,6 +136,8 @@ import SwiftUI
     }
     #endif
 
+    private var showsBatter: Bool { preparingPitch || (event == nil && !game.complete) }
+
     private var preparingPitch: Bool {
         pitch.map { [.ready, .flight, .call].contains($0.phase) } ?? false
     }
@@ -142,7 +147,7 @@ import SwiftUI
             if let event, let scene = event.presentation, let play = scene.play {
                 DetailedFieldReplayBoard(
                     play: play, appearance: appearance, animated: false, jerseyNumber: number,
-                    ownPosition: ownFielding ? "P" : nil, ownTeamFielding: ownFielding,
+                    ownPosition: ownFielding ? "P" : nil, ownTeamFielding: ownFielding, cast: cast,
                     stadium: stadium, scoreText: "IN PLAY", previewTime: min(max(0, elapsed), scene.stopAt),
                     canvasWidth: max(1, width), layout: fieldLayout, showsHitReceipt: false,
                     showsPhase: false, contentPadding: 0, canvasIdentifier: "managerSpectatorCanvas",
@@ -216,7 +221,7 @@ import SwiftUI
 
     private var preparedField: some View {
         Canvas { context, size in
-            let batting = self.batting, defending = self.defending
+            let batting = self.batting, defending = self.defending, cast = self.cast
             let board = InplayStadiumArt.draw(in: context, size: size, stadium: stadium)
             InplayStadiumArt.drawScore("PLAY BALL", in: context, size: size, board: board, homeRun: false)
             let positions = fielderPositions
@@ -225,13 +230,15 @@ import SwiftUI
                 let id = position == "P" ? (event?.pitcherID ?? game.currentPitcherID(for: defending)) : defending.lineup.defense[position]
                 drawPreparedActor(context, point: positions[index], motion: preparationMotion(index),
                           size: size, teamOwn: ownFielding, own: ownFielding && index == 0,
-                          number: id.flatMap { defending.player($0)?.number } ?? index + 1, kind: index == 1 ? "catcher" : "fielder")
+                          number: id.flatMap { defending.player($0)?.number } ?? index + 1, kind: index == 1 ? "catcher" : "fielder",
+                          colors: InplayColors(cast.defense[position]?.appearance))
             }
             let bases = event.map { progress >= 1 && $0.presentation != nil ? $0.basesAfter : $0.basesBefore } ?? game.bases
             for (index, id) in bases.enumerated() where id != nil {
                 drawPreparedActor(context, point: DetailedFieldRules.bases[index + 1], motion: .init(facing: .north, stage: .ready),
                           size: size, teamOwn: !ownFielding, own: false,
-                          number: id.flatMap { batting.player($0)?.number } ?? index + 10, kind: "runner")
+                          number: id.flatMap { batting.player($0)?.number } ?? index + 10, kind: "runner",
+                          colors: InplayColors(id.flatMap { cast.runners[$0.uuidString]?.appearance }))
             }
             drawPreparedBatter(context, size: size)
             if let pitch, pitch.phase == .flight { drawPitchBall(context, size: size, progress: pitch.localProgress) }
@@ -249,7 +256,12 @@ import SwiftUI
     }
 
     private var batterAppearance: PlayerAppearance {
-        PlayerAppearance().wearing(teamID: batting.teamID, away: batting.teamID == game.away.teamID)
+        let id = event?.batterID ?? game.nextBatterID ?? batting.lineup.battingOrder[game.nextOrder]
+        let away = batting.teamID == game.away.teamID
+        guard let player = batting.player(id) else { return PlayerAppearance().wearing(teamID: batting.teamID, away: away) }
+        var look = InplayIdentity.manager(player, away: away).appearance
+        look.creationVersion = 1
+        return look
     }
 
     private var battingSide: ManagerBattingSide? { ManagerBatterPresentation.side(in: game, event: event) }
@@ -276,7 +288,9 @@ import SwiftUI
             (position == "P" ? (event?.pitcherID ?? game.currentPitcherID(for: defending)) : defending.lineup.defense[position])?.uuidString ?? ""
         }.joined(separator: ",")
         let individual = shownFielderOrder.map { ":\($0.playerID):\($0.position.rawValue):\($0.alignment.rawValue)" } ?? ""
-        return "\(game.fixture.id):\(event?.number ?? -1):\(managedTeamID):\(batterKey):\(fielders):\(defensiveAlignment.rawValue)" + individual
+        let bases = (event?.basesBefore ?? game.bases) + (event?.basesAfter ?? [])
+        let runners = bases.map { $0?.uuidString ?? "" }.joined(separator: ",")
+        return "\(game.fixture.id):\(event?.number ?? -1):\(managedTeamID):\(batterKey):\(fielders):\(runners):\(defensiveAlignment.rawValue)" + individual
     }
 
     private func preparationMotion(_ index: Int) -> FieldSpriteMotion {
@@ -312,7 +326,7 @@ import SwiftUI
         #if DEBUG
         if Bundle.main.bundleIdentifier == "dev.bm.career.performanceqa",
            ProcessInfo.processInfo.arguments.contains("-app-entry-verification"),
-           preparingPitch, preparedKey == preparationKey, batterFrames.indices.contains(batterFrame) {
+           showsBatter, preparedKey == preparationKey, batterFrames.indices.contains(batterFrame) {
             // Match the prepared Canvas size and the enclosing ZStack's bottom-leading alignment, outside its AX leaf.
             GeometryReader { area in
                 let rect = batterRect(in: area.size)
@@ -361,40 +375,40 @@ import SwiftUI
     }
 
     private func fieldRequest(_ sample: FieldRasterArt.Sample, motion: FieldSpriteMotion,
-                              teamOwn: Bool, own: Bool, number: Int, kind: String) -> FieldRasterArt.Request {
+                              teamOwn: Bool, own: Bool, number: Int, kind: String, colors: InplayColors) -> FieldRasterArt.Request {
         FieldRasterArt.Request(sample: sample, kit: teamOwn ? appearance.uniformColor : appearance.opponentUniformColor,
-            skin: own ? PlayerAppearance.skinColors[appearance.skin] : 0xefbe91,
-            hair: own ? PlayerAppearance.hairColors[appearance.hair] : 0x263b48,
+            skin: colors.skin,
+            hair: colors.hair,
             number: number, back: motion.facing.back && kind != "catcher",
-            style: teamOwn ? appearance.uniformStyle : appearance.opponentUniformStyle)
+            style: teamOwn ? appearance.uniformStyle : appearance.opponentUniformStyle, cut: colors.cut)
     }
 
     private func drawPreparedActor(_ context: GraphicsContext, point: FieldPoint, motion: FieldSpriteMotion, size: CGSize,
-                                   teamOwn: Bool, own: Bool, number: Int, kind: String) {
+                                   teamOwn: Bool, own: Bool, number: Int, kind: String, colors: InplayColors) {
         guard preparedKey == preparationKey, let preparedFieldArt else { return }
         let shownMotion = InplayFieldProjection.motion(motion, at: point, size: size)
         let samples = FieldRasterArt.samples(shownMotion, kind: kind, left: false)
         guard samples.allSatisfy({ preparedFieldArt.images[fieldRequest($0, motion: shownMotion,
-            teamOwn: teamOwn, own: own, number: number, kind: kind).key] != nil }) else { return }
+            teamOwn: teamOwn, own: own, number: number, kind: kind, colors: colors).key] != nil }) else { return }
         _ = FieldRasterArt.draw(in: context, at: InplayFieldProjection.point(point, size: size),
             scale: InplayFieldProjection.actorScale(point, size: size), motion: shownMotion, kind: kind,
             kit: teamOwn ? appearance.uniformColor : appearance.opponentUniformColor,
-            skin: own ? PlayerAppearance.skinColors[appearance.skin] : 0xefbe91,
-            hair: own ? PlayerAppearance.hairColors[appearance.hair] : 0x263b48, number: number,
+            skin: colors.skin,
+            hair: colors.hair, number: number,
             left: false, selected: own, out: false,
-            style: teamOwn ? appearance.uniformStyle : appearance.opponentUniformStyle, prepared: preparedFieldArt)
+            style: teamOwn ? appearance.uniformStyle : appearance.opponentUniformStyle, prepared: preparedFieldArt, cut: colors.cut)
     }
 
     private func preparePitchArt() async {
         let key = preparationKey
         let includesBunt = isBunt
-        let batting = self.batting, defending = self.defending
+        let batting = self.batting, defending = self.defending, cast = self.cast
         let size = CGSize(width: max(1, width), height: max(1, width) / fieldLayout.aspectRatio)
         var requests: [String: FieldRasterArt.Request] = [:]
-        func collect(point: FieldPoint, motion: FieldSpriteMotion, teamOwn: Bool, own: Bool, number: Int, kind: String) {
+        func collect(point: FieldPoint, motion: FieldSpriteMotion, teamOwn: Bool, own: Bool, number: Int, kind: String, colors: InplayColors) {
             let shown = InplayFieldProjection.motion(motion, at: point, size: size)
             for sample in FieldRasterArt.samples(shown, kind: kind, left: false) {
-                let request = fieldRequest(sample, motion: shown, teamOwn: teamOwn, own: own, number: number, kind: kind)
+                let request = fieldRequest(sample, motion: shown, teamOwn: teamOwn, own: own, number: number, kind: kind, colors: colors)
                 requests[request.key] = request
             }
         }
@@ -413,13 +427,15 @@ import SwiftUI
                 : [.init(facing: .south, stage: .ready)]
             for motion in motions {
                 collect(point: positions[index], motion: motion, teamOwn: ownFielding,
-                        own: ownFielding && index == 0, number: number, kind: kind)
+                        own: ownFielding && index == 0, number: number, kind: kind,
+                        colors: InplayColors(cast.defense[position]?.appearance))
             }
         }
         for bases in [event?.basesBefore ?? game.bases, event?.basesAfter ?? game.bases] {
             for (index, id) in bases.enumerated() where id != nil {
                 collect(point: DetailedFieldRules.bases[index + 1], motion: .init(facing: .north, stage: .ready),
-                        teamOwn: !ownFielding, own: false, number: id.flatMap { batting.player($0)?.number } ?? index + 10, kind: "runner")
+                        teamOwn: !ownFielding, own: false, number: id.flatMap { batting.player($0)?.number } ?? index + 10, kind: "runner",
+                          colors: InplayColors(id.flatMap { cast.runners[$0.uuidString]?.appearance }))
             }
         }
         let art = await FieldRasterArt.prepare(requests)
@@ -460,13 +476,13 @@ import SwiftUI
     private var batterMetadata: String {
         let stance = ManagerBatterPresentation.stance(for: battingSide)
         let values = ["fixtureID": game.fixture.id.uuidString, "eventNumber": String(event?.number ?? -1),
-                      "half": String(half), "batterID": event?.batterID.uuidString ?? "",
+                      "half": String(half), "batterID": (event?.batterID ?? game.nextBatterID)?.uuidString ?? "",
                       "jerseyNumber": String(batterNumber),
                       "side": battingSide?.rawValue ?? "unrecorded", "visualHand": batterHand,
                       "stanceX": String(stance.x), "stanceY": String(stance.y), "frame": String(batterFrame),
                       "preparedKey": preparedKey, "preparationKey": preparationKey,
                       "mirrored": String(battingSide == .left), "pitchPhase": pitch?.phase.rawValue ?? "none",
-                      "battingVisible": String(preparingPitch)]
+                      "battingVisible": String(showsBatter)]
         guard let data = try? JSONSerialization.data(withJSONObject: values, options: [.sortedKeys]) else { return "" }
         return String(data: data, encoding: .utf8) ?? ""
     }
@@ -477,13 +493,13 @@ import SwiftUI
         let visual = ManagerSpectatorPlayback.homeRunVisual(in: game, event: event, managedTeamID: managedTeamID)
         let time = progress * visual.duration
         let sprites = FieldReplaySprites(appearance: appearance, jerseyNumber: number,
-                                        ownPosition: ownFielding ? "P" : nil, throwingHand: "right", ownTeamFielding: ownFielding)
+                                        ownPosition: ownFielding ? "P" : nil, throwingHand: "right", ownTeamFielding: ownFielding, cast: cast)
         return Canvas { context, size in
                 let board = InplayStadiumArt.draw(in: context, size: size, stadium: stadium)
                 let actors = sprites.actors(visual, time: time, reduced: reduceMotion)
                 for actor in actors.sorted(by: { $0.point.y > $1.point.y }) {
                     drawActor(context, point: actor.point, motion: actor.motion, size: size, teamOwn: actor.teamOwn,
-                              own: actor.own, number: actor.number, kind: actor.kind)
+                              own: actor.own, number: actor.number, kind: actor.kind, colors: actor.colors)
                 }
                 InplayStadiumArt.drawScore(time < visual.flight ? "IN PLAY" : "HOME RUN", in: context, size: size, board: board, homeRun: true)
                 if time <= visual.flight {
@@ -544,14 +560,14 @@ import SwiftUI
     }
 
     private func drawActor(_ context: GraphicsContext, point: FieldPoint, motion: FieldSpriteMotion, size: CGSize,
-                           teamOwn: Bool, own: Bool, number: Int, kind: String) {
+                           teamOwn: Bool, own: Bool, number: Int, kind: String, colors: InplayColors) {
         _ = FieldRasterArt.draw(in: context, at: InplayFieldProjection.point(point, size: size),
                                 scale: InplayFieldProjection.actorScale(point, size: size),
                                 motion: InplayFieldProjection.motion(motion, at: point, size: size), kind: kind,
                                 kit: teamOwn ? appearance.uniformColor : appearance.opponentUniformColor,
-                                skin: own ? PlayerAppearance.skinColors[appearance.skin] : 0xefbe91,
-                                hair: own ? PlayerAppearance.hairColors[appearance.hair] : 0x263b48,
+                                skin: colors.skin,
+                                hair: colors.hair,
                                 number: number, left: false, selected: own, out: false,
-                                style: teamOwn ? appearance.uniformStyle : appearance.opponentUniformStyle)
+                                style: teamOwn ? appearance.uniformStyle : appearance.opponentUniformStyle, cut: colors.cut)
     }
 }

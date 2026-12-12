@@ -173,8 +173,9 @@ private struct UniformTrouserRows {
         return mirroredBatter ? base + ":mirrored-batter" : base
     }
     /// 6개 자세가 모두 준비됐을 때만 임시 보관해 다음 요청에서 재사용한다.
-    static func textures(role: PlayerRole, appearance: PlayerAppearance, number: Int, hand: String) -> [SKTexture] {
-        let key = cacheKey(role: role, appearance: appearance, number: number, hand: hand) as NSString
+    static func textures(role: PlayerRole, appearance: PlayerAppearance, number: Int?, hand: String) -> [SKTexture] {
+        if let number, !(0...99).contains(number) { return [] }
+        let key = cacheKey(role: role, appearance: appearance, number: number ?? -1, hand: hand) as NSString
         if let cached = cache.object(forKey: key) as? [SKTexture] { return cached }
         let result = (0..<6).compactMap { frame -> SKTexture? in
             guard let image = image(role: role, frame: frame, appearance: appearance, number: number, hand: hand) else {
@@ -188,7 +189,7 @@ private struct UniformTrouserRows {
         return result
     }
     // 이 시점에서는 헬멧 아래 목덜미만 보여 원화의 전체 머리 윤곽은 유지한다.
-    static func napeDepth(style: Int, x: Double) -> Double {
+    nonisolated static func napeDepth(style: Int, x: Double) -> Double {
         let x = min(1, max(0, x))
         switch style {
         case 1: return 0.56 + x * 0.28
@@ -203,10 +204,10 @@ private struct UniformTrouserRows {
     }
     // 의상 마스크와 등번호 위치는 원화의 512px 자세 셀 기준이다.
     /// 원화 픽셀의 음영·투명도를 유지하며 외형과 복장을 합성한다. 유효하지 않으면 결과 없음(nil)을 반환한다.
-    static func image(role: PlayerRole, frame: Int, appearance: PlayerAppearance, number: Int, hand: String,
+    static func image(role: PlayerRole, frame: Int, appearance: PlayerAppearance, number: Int?, hand: String,
                       mirroredBatter: Bool = false) -> UIImage?
     {
-        guard (0..<6).contains(frame), appearance.isValid, (0...99).contains(number),
+        guard (0..<6).contains(frame), appearance.isValid, (0...99).contains(number ?? 0),
             let original = MatchArt.cell(
                 sourceName(role: role), column: frame % 3, row: frame / 3, columns: 3, rows: 2)?.cgImage,
             original.width == 512, original.height == 512
@@ -227,6 +228,11 @@ private struct UniformTrouserRows {
         }
         guard decoded else { return nil }
         let pose = pose(role: role, frame: frame)
+        // 머리 마스크에는 방망이와 옷깃도 겹친다. 헬멧 아래로 머리카락이 드러나는 범위만 자세별로 사용한다.
+        let exposedHair = role == .batter && appearance.creationVersion == 1 ? [
+            rect(269, 168, 33, 14), rect(209, 181, 54, 15), rect(178, 191, 36, 18),
+            rect(257, 148, 64, 14), rect(215, 177, 52, 12), rect(210, 179, 31, 13),
+        ][frame] : pose.hair
         let shirt = CGMutablePath()
         if let first = pose.shirt.first {
             shirt.move(to: first)
@@ -327,10 +333,10 @@ private struct UniformTrouserRows {
                     let leg = trouserRows.position(x: x, y: y)
                     let base = leg.map { style.leg(base: style.pants, x: $0.x, y: $0.y, back: true, mirrored: mirrored) } ?? style.pants
                     color = rgb(base, max(0.35, min(1.1, Double(r + g + b) / 735)))
-                } else if pose.hair.contains(point) && high > 22 && high - low < 34 {
+                } else if exposedHair.contains(point) && high > 22 && high - low < 34 {
                     if appearance.creationVersion == 1 {
-                        let hx = (Double(x) - pose.hair.minX) / pose.hair.width
-                        let hy = (Double(y) - pose.hair.minY) / pose.hair.height
+                        let hx = (Double(x) - exposedHair.minX) / exposedHair.width
+                        let hy = (Double(y) - exposedHair.minY) / exposedHair.height
                         let cropped = hy > napeDepth(style: appearance.hairStyle, x: hx)
                         color = rgb(cropped ? skin : hair, cropped ? 0.68 : max(0.35, min(1.15, Double(high) / 52)))
                     } else {
@@ -371,10 +377,12 @@ private struct UniformTrouserRows {
         // 무늬 위에서도 번호를 읽을 수 있게 대비되는 1픽셀 테두리를 넣는다.
         let ink = style?.ink ?? 0xf4f0db
         let outline = GameUniformStyle.outline(for: ink)
-        drawNumber(
-            number, at: pose.number, angle: pose.angle, mirrored: mirrored,
-            unit: pose.numberUnit, ink: ink, outline: outline, clip: pose.numberClip,
-            bytes: &bytes, width: width, height: height)
+        if let number {
+            drawNumber(
+                number, at: pose.number, angle: pose.angle, mirrored: mirrored,
+                unit: pose.numberUnit, ink: ink, outline: outline, clip: pose.numberClip,
+                bytes: &bytes, width: width, height: height)
+        }
         // Counter-mirror the number above, then flip the actor so the left batter's digits stay readable.
         if flipBatter {
             for y in 0..<height {
@@ -846,17 +854,17 @@ private struct UniformTrouserRows {
                                      provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent) else { return nil }
         return UIImage(cgImage: rendered)
     }
-    static func prepare(role: PlayerRole, appearance: PlayerAppearance, number: Int, hand: String) -> Prepared? {
+    static func prepare(role: PlayerRole, appearance: PlayerAppearance, number: Int, hand: String, opponent: InplayColors? = nil) -> Prepared? {
         guard let manifest else { return nil }
         let camera = role == .pitcher ? manifest.back : manifest.front
         let style = role == .pitcher ? appearance.uniformStyle : appearance.opponentUniformStyle
         let kit = role == .pitcher ? appearance.uniformColor : appearance.opponentUniformColor
         let key = (PlayerMotionArt.cacheKey(role: role, appearance: appearance, number: number, hand: hand)
-            + ":whole-v124:\(kit):\(style?.id ?? "legacy")") as NSString
+            + ":whole-v124:\(kit):\(style?.id ?? "legacy")" + (opponent?.key ?? "")) as NSString
         if let value = cache.object(forKey: key) { return value }
         let images = camera.frames.compactMap {
             image(frame: $0, file: camera.file, kit: kit, style: style, appearance: appearance,
-                  number: role == .pitcher ? number : nil, mirrored: hand == "left")
+                  number: role == .pitcher ? number : nil, mirrored: hand == "left", opponent: opponent)
         }
         guard images.count == camera.frames.count else { return nil }
         let textures = images.map { image in
@@ -892,7 +900,7 @@ private struct UniformTrouserRows {
 
     /// 원화의 재질 색만 바꾸며 전신 윤곽이나 관절을 변형하지 않는다.
     static func image(frame: Frame, file: String, kit: Int, style: GameUniformStyle?,
-                              appearance: PlayerAppearance, number: Int?, mirrored: Bool) -> UIImage? {
+                              appearance: PlayerAppearance, number: Int?, mirrored: Bool, opponent: InplayColors? = nil) -> UIImage? {
         guard let source = sources[file], frame.rect.count == 4,
               let original = source.cropping(to: CGRect(x: frame.rect[0], y: frame.rect[1],
                                                        width: frame.rect[2], height: frame.rect[3])) else { return nil }
@@ -916,8 +924,8 @@ private struct UniformTrouserRows {
         func tone(_ value:Double)->Double {
             value<0.535 ? 0.42:value<0.735 ? 0.65:value<0.91 ? 0.82:value<1.065 ? 1.0:1.13
         }
-        let skin = number == nil ? 0xefbe91 : PlayerAppearance.skinColors[appearance.skin]
-        let hair = number == nil ? 0x263b48 : PlayerAppearance.hairColors[appearance.hair]
+        let skin = number == nil ? (opponent?.skin ?? 0xefbe91) : PlayerAppearance.skinColors[appearance.skin]
+        let hair = number == nil ? (opponent?.hair ?? 0x263b48) : PlayerAppearance.hairColors[appearance.hair]
         let proStyle = style.flatMap { $0.pro == nil ? nil : $0 }
         let back = file == "pitcher-depth-back-v124"
         let angleCosine = cos(frame.numberAngle), angleSine = sin(frame.numberAngle)
@@ -993,8 +1001,9 @@ private struct UniformTrouserRows {
                     } else if py < frame.shirt[1]+0.03 && high < 0.43 {
                         let hx = (px-frame.cap[0])/max(0.01,frame.cap[2])
                         let hy = (py-frame.cap[1]-frame.cap[3]*0.75)/max(0.01,frame.cap[3]*0.45)
-                        let depth = PlayerMotionArt.napeDepth(style:appearance.hairStyle,x:hx)
-                        color = number != nil && appearance.creationVersion == 1 && hy > depth ? skin : hair
+                        let depth = PlayerMotionArt.napeDepth(style: opponent?.cut ?? appearance.hairStyle, x: hx)
+                        let trim = number == nil ? opponent?.cut != nil && (hx < 0.22 || hx > 0.78) : appearance.creationVersion == 1
+                        color = trim && hy > depth ? skin : hair
                         shade = min(1.5,max(0.5,high/0.28))
                     }
                 }

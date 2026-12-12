@@ -239,8 +239,8 @@ enum MatchArt {
                            y:point.y+(a[1]-f.pivot[1])*sample.unit*sample.weight)
         }
     }
-    static func image(_ sample:Sample,kit:Int,skin:Int,hair:Int,number:Int,back:Bool,style:GameUniformStyle?=nil,prepared:Prepared?=nil) -> UIImage? {
-        let request=Request(sample:sample,kit:kit,skin:skin,hair:hair,number:number,back:back,style:style)
+    static func image(_ sample:Sample,kit:Int,skin:Int,hair:Int,number:Int,back:Bool,style:GameUniformStyle?=nil,prepared:Prepared?=nil,cut:Int?=nil) -> UIImage? {
+        let request=Request(sample:sample,kit:kit,skin:skin,hair:hair,number:number,back:back,style:style,cut:cut)
         let key=request.key as NSString
         if let result=prepared?.images[request.key] {
             #if DEBUG
@@ -272,9 +272,11 @@ enum MatchArt {
         let kit:Int,skin:Int,hair:Int,number:Int
         let back:Bool,mirrored:Bool
         let style:GameUniformStyle?
+        let cut: Int?
         let garmentBack: Bool
         let garmentMirrored: Bool
-        init(sample:Sample,kit:Int,skin:Int,hair:Int,number:Int,back:Bool,style:GameUniformStyle?=nil) {
+        init(sample:Sample,kit:Int,skin:Int,hair:Int,number:Int,back:Bool,style:GameUniformStyle?=nil,cut:Int?=nil) {
+            self.cut=cut
             frame=sample.frame;self.style=style;self.kit=kit;self.skin=skin;self.hair=hair
             self.number=back && sample.rearFacing ? number:0;self.back=back && sample.rearFacing;mirrored=self.back && sample.mirrored
             garmentBack = style?.pro != nil && back
@@ -282,7 +284,8 @@ enum MatchArt {
         }
         var key:String {
             let legacy = "\(frame.file):\(frame.rect):\(kit):\(skin):\(hair):\(number):\(back):\(mirrored):\(style?.id ?? "legacy")"
-            return style?.pro == nil ? legacy : "\(legacy):\(garmentBack):\(garmentMirrored)"
+            let legacyKey = legacy + (cut.map { ":cut\($0)" } ?? "")
+            return style?.pro == nil ? legacyKey : "\(legacyKey):\(garmentBack):\(garmentMirrored)"
         }
     }
     // Immutable images cross the worker boundary, then live only for this replay.
@@ -402,7 +405,16 @@ enum MatchArt {
             }
             // Keep the glove's brown leather independent from skin recoloring.
             else if (runner || abs(Double(x)-gloveX)>gloveRadiusX || abs(Double(y)-gloveY)>gloveRadiusY) && r>185 && r>g*1.13 && g>b*1.12 && g>95 {color=skin;shade=max(0.45,min(1.2,r/240))}
-            else if Double(y)>hairTop && Double(y)<hairBottom && Double(x)>hairLeft && Double(x)<hairRight && r<65 && abs(r-g)<22 && abs(g-b)<22 {color=hair;shade=max(0.5,(r+g+b)/100)}
+            else if Double(y)>hairTop && Double(y)<hairBottom && Double(x)>hairLeft && Double(x)<hairRight && r<65 && abs(r-g)<22 && abs(g-b)<22 {
+                if back, let cut = request.cut,
+                   (Double(y)-hairTop)/(hairBottom-hairTop) > PlayerMotionArt.napeDepth(style: cut, x: (Double(x)-hairLeft)/(hairRight-hairLeft)) {
+                    color=skin
+                    shade=0.86
+                } else {
+                    color=hair
+                    shade=max(0.5,(r+g+b)/100)
+                }
+            }
             if let color {
                 pixels[i]=UInt8(min(255,Double((color>>16)&255)*shade)*Double(a)/255)
                 pixels[i+1]=UInt8(min(255,Double((color>>8)&255)*shade)*Double(a)/255)
@@ -413,7 +425,7 @@ enum MatchArt {
             request.style?.drawMark(at: CGPoint(x: Double(w) * (request.garmentMirrored ? 0.65 : 0.35), y: Double(h) * 0.40), unit: 1,
                                     mirrored: request.garmentMirrored, eligible: pro ? backCloth : nil, bytes: &bytes, width: w, height: h)
         }
-        if back, clothCount > 0 {
+        if back, number >= 0, clothCount > 0 {
             let center=CGPoint(x:f.numberCenter?[0] ?? sumX/clothCount,y:f.numberCenter?[1] ?? sumY/clothCount)
             let ink=request.style?.ink ?? 0xf4f0db
             PlayerMotionArt.drawNumber(number,at:center,angle:0,mirrored:request.mirrored,unit:max(2,w/70),
@@ -423,7 +435,7 @@ enum MatchArt {
         return UIImage(cgImage:cg)
     }
     @discardableResult static func draw(in context:GraphicsContext,at point:CGPoint,scale:Double,motion:FieldSpriteMotion,
-            kind:String,kit:Int,skin:Int,hair:Int,number:Int,left:Bool,selected:Bool,out:Bool,style:GameUniformStyle?=nil,prepared:Prepared?=nil) -> Bool {
+            kind:String,kit:Int,skin:Int,hair:Int,number:Int,left:Bool,selected:Bool,out:Bool,style:GameUniformStyle?=nil,prepared:Prepared?=nil,cut:Int?=nil) -> Bool {
         let frames=samples(motion,kind:kind,left:left);guard !frames.isEmpty else {return false}
         var c=context
         c.opacity=out ? 0.38:1
@@ -437,7 +449,7 @@ enum MatchArt {
             }
         }
         for sample in frames {
-            guard let image=image(sample,kit:kit,skin:skin,hair:hair,number:number,back:motion.facing.back && kind != "catcher",style:style,prepared:prepared) else {return false}
+            guard let image=image(sample,kit:kit,skin:skin,hair:hair,number:number,back:motion.facing.back && kind != "catcher",style:style,prepared:prepared,cut:cut) else {return false}
             let f=sample.frame,u=sample.unit*scale
             let offset=sample.bodyOffset(for:motion)
             var layer=c;layer.opacity *= sample.weight
@@ -1546,7 +1558,7 @@ enum FieldMisplayAnimation {
         box(-width/2+2,-8,width-4,1,kitLight)
         box(-width/2,-7,width,2,outline);box(-1,-7,2,1,0xd6bf88)
         if !side {
-            context.draw(Text("\(number)").font(.system(size:7*u,weight:.black,design:.monospaced)).foregroundStyle(Color(hex:kit == 0xf0ead9 ? outline:0xf6f2d8).opacity(out ? 0.38:1)),at:CGPoint(x:c.x+lean*u,y:c.y+(-12+bob)*u))
+            if number >= 0 { context.draw(Text("\(number)").font(.system(size:7*u,weight:.black,design:.monospaced)).foregroundStyle(Color(hex:kit == 0xf0ead9 ? outline:0xf6f2d8).opacity(out ? 0.38:1)),at:CGPoint(x:c.x+lean*u,y:c.y+(-12+bob)*u)) }
         } else {box(-1,-18,1,9,pants)}
         let hand=motion.throwingHand(left:left),glove=motion.glove(left:left)
         let anatomical=(left ? -1.0:1)*(motion.facing.back ? 1:-1)
@@ -1904,12 +1916,19 @@ private struct InplayGraphicOverlay<Content:View>:View {
 }
 
 @MainActor struct FieldReplaySprites {
-    typealias Actor=(point:FieldPoint,motion:FieldSpriteMotion,own:Bool,teamOwn:Bool,number:Int,out:Bool,kind:String)
+    typealias Actor=(point:FieldPoint,motion:FieldSpriteMotion,own:Bool,teamOwn:Bool,number:Int,out:Bool,kind:String,colors:InplayColors)
     let appearance:PlayerAppearance
     let jerseyNumber:Int
     let ownPosition:String?
     let throwingHand:String
     let ownTeamFielding:Bool?
+    var cast = InplayCast()
+
+    private func uniform(_ player: InplayIdentity?, own: Bool, fallback: Int) -> (number: Int, colors: InplayColors) {
+        if let player { return (player.number ?? -1, InplayColors(player.appearance)) }
+        return (own ? jerseyNumber : fallback, InplayColors(own ? appearance : nil, includeCut: false))
+    }
+
     func actors(_ play:MatchDetailedPlay,time:Double,reduced:Bool,finished:Bool,backupRoutes:[Int:FieldBackupRoutes.Route]? = nil) -> [Actor] {
         let defenseOwn=ownTeamFielding ?? !play.ownBatter
         let routes = backupRoutes ?? FieldBackupRoutes.make(play)
@@ -1919,11 +1938,13 @@ private struct InplayGraphicOverlay<Content:View>:View {
             let backup = routes[index]
             let point = FieldNode.sample(backup?.nodes ?? play.fielders[index], at: time)
             let motion = backup?.motion(at: time) ?? FieldSpriteAnimation.motion(play,index:index,time:time)
-            actors.append((point,motion,own,defenseOwn,own ? jerseyNumber:index+1,false,index == 1 ? "catcher":"fielder"))
+            let kit = uniform(cast.defense[DetailedFieldRules.names[index]], own: own, fallback: index + 1)
+            actors.append((point,motion,own,defenseOwn,kit.number,false,index == 1 ? "catcher":"fielder",kit.colors))
         }
         for runner in play.runners {
             let display=FieldSpriteAnimation.runner(runner,play:play,time:time,reduced:reduced)
-            actors.append((display.point,display.motion,runner.profile.own,!defenseOwn,runner.profile.own ? jerseyNumber:runner.from+10,FieldReplayPresentation.retired(runner,finished:finished),"runner"))
+            let kit = uniform(runner.profile.id.flatMap { cast.runners[$0] }, own: runner.profile.own, fallback: runner.from + 10)
+            actors.append((display.point,display.motion,runner.profile.own,!defenseOwn,kit.number,FieldReplayPresentation.retired(runner,finished:finished),"runner",kit.colors))
         }
         return actors
     }
@@ -1935,11 +1956,13 @@ private struct InplayGraphicOverlay<Content:View>:View {
             let moving=index>=6 && time<event.flight && p.distance(to:next)>0.001
             let motion=FieldSpriteMotion(facing:.direction(dx:next.x-previous.x,dy:next.y-previous.y),stage:moving && !reduced ? .run:.ready,gait:time*12)
             let own=ownTeamFielding && event.ownDefender == index
-            actors.append((p,motion,own,ownTeamFielding,own ? jerseyNumber:index+1,false,index == 1 ? "catcher":"fielder"))
+            let kit = uniform(cast.defense[DetailedFieldRules.names[index]], own: own, fallback: index + 1)
+            actors.append((p,motion,own,ownTeamFielding,kit.number,false,index == 1 ? "catcher":"fielder",kit.colors))
         }
         for runner in event.runners where time<=runner.arrival+0.6 || runner.from == 0 {
             let (p,motion)=HomeRunPresentation.runner(runner,time:time,reduced:reduced)
-            actors.append((p,motion,runner.profile.own,!ownTeamFielding,runner.profile.own ? jerseyNumber:runner.from+10,false,"runner"))
+            let kit = uniform(runner.profile.id.flatMap { cast.runners[$0] }, own: runner.profile.own, fallback: runner.from + 10)
+            actors.append((p,motion,runner.profile.own,!ownTeamFielding,kit.number,false,"runner",kit.colors))
         }
         return actors
     }
@@ -1948,6 +1971,7 @@ private struct InplayGraphicOverlay<Content:View>:View {
         let rect:[Double]
         let own:Bool,teamOwn:Bool,back:Bool,mirrored:Bool,garmentBack:Bool,garmentMirrored:Bool
         let number:Int
+        let colors:InplayColors
     }
     func requests(duration:Double,reduced:Bool,layout:InplayFieldLayout = .wide,actorsAt:(Double)->[Actor]) async -> [String:FieldRasterArt.Request]? {
         var result:[String:FieldRasterArt.Request]=[:],seen=Set<Selection>()
@@ -1995,11 +2019,11 @@ private struct InplayGraphicOverlay<Content:View>:View {
                         let back=motion.facing.back && actor.kind != "catcher"
                         let selection=Selection(file:sample.frame.file,rect:sample.frame.rect,own:actor.own,teamOwn:actor.teamOwn,
                             back:back,mirrored:back && sample.mirrored,garmentBack:style?.pro != nil && back,
-                            garmentMirrored:style?.pro != nil && sample.mirrored,number:back ? actor.number:0)
+                            garmentMirrored:style?.pro != nil && sample.mirrored,number:back ? actor.number:0,colors:actor.colors)
                         guard seen.insert(selection).inserted else {continue}
                         let r=FieldRasterArt.Request(sample:sample,kit:actor.teamOwn ? ownKit:opponent,
-                            skin:actor.own ? PlayerAppearance.skinColors[appearance.skin]:0xefbe91,
-                            hair:actor.own ? PlayerAppearance.hairColors[appearance.hair]:0x263b48,number:actor.number,back:back,style:style)
+                            skin:actor.colors.skin,
+                            hair:actor.colors.hair,number:actor.number,back:back,style:style,cut:actor.colors.cut)
                         result[r.key]=r
                     }
                 }
@@ -2073,6 +2097,7 @@ struct DetailedFieldReplayBoard:View {
     var ownPosition:String?=nil
     var throwingHand="right"
     var ownTeamFielding:Bool?=nil
+    var cast = InplayCast()
     var stadium:StadiumIdentity = .legacy
     var scoreText="IN PLAY"
     var previewTime:Double?=nil
@@ -2116,7 +2141,7 @@ struct DetailedFieldReplayBoard:View {
     @State private var start:Double?
     @State private var resolved=false
     @State private var scoreboardOverride: Bool?
-    private var sprites:FieldReplaySprites {FieldReplaySprites(appearance:appearance,jerseyNumber:jerseyNumber,ownPosition:ownPosition,throwingHand:throwingHand,ownTeamFielding:ownTeamFielding)}
+    private var sprites:FieldReplaySprites {FieldReplaySprites(appearance:appearance,jerseyNumber:jerseyNumber,ownPosition:ownPosition,throwingHand:throwingHand,ownTeamFielding:ownTeamFielding,cast:cast)}
     private var usesSpriteKit:Bool {
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("-field-canvas-comparison") {return false}
@@ -2325,12 +2350,12 @@ struct DetailedFieldReplayBoard:View {
                     let actors=sprites.actors(play,time:time,reduced:reduced,finished:finished,backupRoutes:backupRoutes)
                     for actor in actors.sorted(by:{$0.point.y>$1.point.y}) {
                         let raster=FieldRasterArt.draw(in:context,at:point(actor.point),scale:InplayFieldProjection.actorScale(actor.point,size:size),motion:InplayFieldProjection.motion(actor.motion,at:actor.point,size:size),kind:actor.kind,
-                            kit:actor.teamOwn ? ownKit:opponent,skin:actor.own ? PlayerAppearance.skinColors[appearance.skin]:0xefbe91,
-                            hair:actor.own ? PlayerAppearance.hairColors[appearance.hair]:0x263b48,number:actor.number,
-                            left:actor.own && throwingHand == "left",selected:actor.own,out:actor.out,style:actor.teamOwn ? appearance.uniformStyle:appearance.opponentUniformStyle,prepared:prepared)
+                            kit:actor.teamOwn ? ownKit:opponent,skin:actor.colors.skin,
+                            hair:actor.colors.hair,number:actor.number,
+                            left:actor.own && throwingHand == "left",selected:actor.own,out:actor.out,style:actor.teamOwn ? appearance.uniformStyle:appearance.opponentUniformStyle,prepared:prepared,cut:actor.colors.cut)
                         if !raster {FieldActorArt.draw(in:context,at:point(actor.point),scale:InplayFieldProjection.actorScale(actor.point,size:size),motion:InplayFieldProjection.motion(actor.motion,at:actor.point,size:size),
-                            kit:actor.teamOwn ? ownKit:opponent,skin:actor.own ? PlayerAppearance.skinColors[appearance.skin]:0xefbe91,
-                            hair:actor.own ? PlayerAppearance.hairColors[appearance.hair]:0x263b48,number:actor.number,
+                            kit:actor.teamOwn ? ownKit:opponent,skin:actor.colors.skin,
+                            hair:actor.colors.hair,number:actor.number,
                             left:actor.own && throwingHand == "left",selected:actor.own,out:actor.out)}
                     }
                     let ownIndex=defenseOwn ? play.fielders.indices.first {index in ownPosition.map {DetailedFieldRules.names[index] == $0} ?? (play.ownDefense && index == play.fielder)}:nil
@@ -2646,6 +2671,7 @@ struct HomeRunReplayBoard:View {
     var ownPosition:String?=nil
     var throwingHand="right"
     var ownTeamFielding=false
+    var cast = InplayCast()
     var stadium:StadiumIdentity = .legacy
     var scoreText="IN PLAY"
     var handoff:FieldContactHandoff?=nil
@@ -2675,7 +2701,7 @@ struct HomeRunReplayBoard:View {
     @State private var start:Double?
     @State private var resolved=false
     @State private var scoreboardOverride: Bool?
-    private var sprites:FieldReplaySprites {FieldReplaySprites(appearance:appearance,jerseyNumber:jerseyNumber,ownPosition:ownPosition,throwingHand:throwingHand,ownTeamFielding:ownTeamFielding)}
+    private var sprites:FieldReplaySprites {FieldReplaySprites(appearance:appearance,jerseyNumber:jerseyNumber,ownPosition:ownPosition,throwingHand:throwingHand,ownTeamFielding:ownTeamFielding,cast:cast)}
     private var usesSpriteKit:Bool {
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("-field-canvas-comparison") {return false}
@@ -2876,8 +2902,8 @@ struct HomeRunReplayBoard:View {
                         for actor in actors.sorted(by:{$0.point.y>$1.point.y}) {
                             let (p,motion,own,teamOwn,number,kind)=(actor.point,actor.motion,actor.own,actor.teamOwn,actor.number,actor.kind)
                             _=FieldRasterArt.draw(in:context,at:InplayFieldProjection.point(p,size:size),scale:InplayFieldProjection.actorScale(p,size:size),motion:InplayFieldProjection.motion(motion,at:p,size:size),kind:kind,
-                                kit:teamOwn ? ownKit:opponent,skin:own ? PlayerAppearance.skinColors[appearance.skin]:0xefbe91,
-                                hair:own ? PlayerAppearance.hairColors[appearance.hair]:0x263b48,number:number,left:own && throwingHand == "left",selected:own,out:false,style:teamOwn ? appearance.uniformStyle:appearance.opponentUniformStyle,prepared:prepared)
+                                kit:teamOwn ? ownKit:opponent,skin:actor.colors.skin,
+                                hair:actor.colors.hair,number:number,left:own && throwingHand == "left",selected:own,out:false,style:teamOwn ? appearance.uniformStyle:appearance.opponentUniformStyle,prepared:prepared,cut:actor.colors.cut)
                         }
                         InplayStadiumArt.drawScore(scoreText,in:context,size:size,board:board,homeRun:true)
                         if time<=event.flight {
@@ -3399,9 +3425,9 @@ struct InplayStartupReadiness {
             let left=actor.own && sprites.throwingHand == "left"
             if let sample=FieldRasterArt.samples(motion,kind:actor.kind,left:left).first {
                 let back=motion.facing.back && actor.kind != "catcher"
-                let request=FieldRasterArt.Request(sample:sample,kit:actor.teamOwn ? ownKit:opponentKit,skin:actor.own ? PlayerAppearance.skinColors[sprites.appearance.skin]:0xefbe91,hair:actor.own ? PlayerAppearance.hairColors[sprites.appearance.hair]:0x263b48,number:actor.number,back:back,style:actor.teamOwn ? ownStyle:opponentStyle)
+                let request=FieldRasterArt.Request(sample:sample,kit:actor.teamOwn ? ownKit:opponentKit,skin:actor.colors.skin,hair:actor.colors.hair,number:actor.number,back:back,style:actor.teamOwn ? ownStyle:opponentStyle,cut:actor.colors.cut)
                 if node.textureKey != request.key {
-                    if textures[request.key] == nil,let image=FieldRasterArt.image(sample,kit:request.kit,skin:request.skin,hair:request.hair,number:actor.number,back:back,style:request.style) {let texture=SKTexture(image:image);texture.filteringMode = .nearest;textures[request.key]=texture;fallbackTextures+=1}
+                    if textures[request.key] == nil,let image=FieldRasterArt.image(sample,kit:request.kit,skin:request.skin,hair:request.hair,number:actor.number,back:back,style:request.style,cut:request.cut) {let texture=SKTexture(image:image);texture.filteringMode = .nearest;textures[request.key]=texture;fallbackTextures+=1}
                     node.body.texture=textures[request.key];node.textureKey=request.key;textureChanges+=1
                     #if DEBUG
                     if MatchRenderMetrics.enabled {MatchRenderMetrics.spriteTextureSwaps+=1;MatchRenderMetrics.spriteFallbacks=fallbackTextures}
@@ -3536,7 +3562,7 @@ extension InplayReplay {
         let r=rects[min(frame,rects.count-1)]
         return CGRect(x:r[0],y:r[1],width:r[2],height:r[3])
     }
-    static func image(_ name:String, frame:Int, columns:Int, rows:Int, kit:Int, style:GameUniformStyle?, mirrored: Bool = false) -> UIImage? {
+    static func image(_ name:String, frame:Int, columns:Int, rows:Int, kit:Int, style:GameUniformStyle?, mirrored: Bool = false, colors: InplayColors? = nil) -> UIImage? {
         guard let source=MatchArt.cell(name,column:frame%columns,row:frame/columns,columns:columns,rows:rows)?.cgImage else {return nil}
         let w=source.width,h=source.height,format=CGBitmapInfo.byteOrder32Big.rawValue|CGImageAlphaInfo.premultipliedLast.rawValue
         var data=[UInt8](repeating:0,count:w*h*4),fabric=[Bool](repeating:false,count:w*h)
@@ -3547,6 +3573,7 @@ extension InplayReplay {
         guard decoded else {return nil}
         let shirt=torso(name,frame:frame), catcher=name == "catcher-parts", batter=name.hasPrefix("opponent-batter-")
         let helmet=batterHelmet(frame:frame)
+        let head = batter ? helmet : CGRect(x: shirt.midX - 0.13, y: shirt.minY - 0.26, width: 0.26, height: 0.26)
         let pro = style?.pro != nil
         let garmentMirrored = pro && mirrored
         let legs = shirt.insetBy(dx: -0.12, dy: 0)
@@ -3573,6 +3600,14 @@ extension InplayReplay {
                     else {color = p.y >= 0.81 ? style.gear ?? style.sleeves : style.sleeves}
                 } else {color=kit}
                 shade=max(0.25,min(1.45,b/135))
+            } else if let colors, !catcher, head.insetBy(dx: 0, dy: -0.03).contains(p),
+                      r > 150, g > 72, r > g*1.10, g > b*1.08 {
+                color = colors.skin
+                shade = min(1.1, max(0.5, r/235))
+            } else if let colors, !catcher, head.contains(p), r < 68, abs(r-g) < 25, abs(g-b) < 25,
+                      abs(p.x - head.midX) > head.width * 0.30, p.y > head.midY {
+                let depth = PlayerMotionArt.napeDepth(style: colors.cut ?? 0, x: (p.x - head.minX)/head.width)
+                if (p.y - head.midY)/head.height < depth * 0.5 { color = colors.hair }
             } else if let style, white {
                 if pro && catcher && frame < 2 {
                     let sleeve = (0.47...0.66).contains(p.y) && ((0.22...0.33).contains(p.x) || (0.67...0.78).contains(p.x))
@@ -3604,14 +3639,14 @@ extension InplayReplay {
         guard let provider=CGDataProvider(data:Data(data) as CFData),let image=CGImage(width:w,height:h,bitsPerComponent:8,bitsPerPixel:32,bytesPerRow:w*4,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGBitmapInfo(rawValue:format),provider:provider,decode:nil,shouldInterpolate:false,intent:.defaultIntent) else {return nil}
         return UIImage(cgImage:image)
     }
-    static func textures(_ name:String,columns:Int,rows:Int,ownKit:Int,opponent:Bool = true,teamColor:Int? = nil,style:GameUniformStyle? = nil,mirrored: Bool = false) -> [SKTexture] {
+    static func textures(_ name:String,columns:Int,rows:Int,ownKit:Int,opponent:Bool = true,teamColor:Int? = nil,style:GameUniformStyle? = nil,mirrored: Bool = false,colors: InplayColors? = nil) -> [SKTexture] {
         let kit=teamColor ?? (opponent ? FieldReplayPresentation.opponentKit(ownKit):ownKit)
         let garmentMirrored = style?.pro != nil && mirrored
         let orientation = garmentMirrored ? ":mirrored-garment" : ""
-        let key="\(name):\(kit):\(style?.id ?? "legacy")\(orientation)" as NSString
+        let key="\(name):\(kit):\(style?.id ?? "legacy")\(orientation)\(colors?.key ?? "")" as NSString
         if let result=cache.object(forKey:key) as? [SKTexture] {return result}
         let result=(0..<(columns*rows)).compactMap { frame -> SKTexture? in
-            guard let image=image(name,frame:frame,columns:columns,rows:rows,kit:kit,style:style,mirrored:garmentMirrored) else {return nil}
+            guard let image=image(name,frame:frame,columns:columns,rows:rows,kit:kit,style:style,mirrored:garmentMirrored,colors:colors) else {return nil}
             let texture=SKTexture(image:image);texture.filteringMode = .nearest;return texture
         }
         cache.totalCostLimit=24*1024*1024

@@ -52,6 +52,45 @@ import XCTest
         try XCTUnwrap(game.availablePinchHitters(teamID: game.away.teamID).first)
     }
 
+    func testManualPinchHitterRecommendationPromotesOnlyOneByContactFatiguePowerAndID() throws {
+        let sample = try game()
+        var bench = sample.availablePinchHitters(teamID: sample.away.teamID).sorted { $0.id.uuidString > $1.id.uuidString }
+        guard bench.count >= 3 else { return XCTFail("지명타자 교체 후보가 3명 이상 필요합니다.") }
+        for index in bench.indices {
+            bench[index].abilities.contact = 50
+            bench[index].fatigue = 20
+            bench[index].abilities.power = 50
+        }
+        let original = bench.map(\.id)
+        let tied = ManagerPinchHitterRecommendation.promotingBest(in: bench)
+        XCTAssertEqual(tied.map(\.id), [try XCTUnwrap(original.last)] + Array(original.dropLast()))
+        bench[1].abilities.power = 80
+        XCTAssertEqual(ManagerPinchHitterRecommendation.promotingBest(in: bench).first?.id, original[1])
+        bench[0].fatigue = 10
+        XCTAssertEqual(ManagerPinchHitterRecommendation.promotingBest(in: bench), bench)
+        bench[2].abilities.contact = 51
+        let ranked = ManagerPinchHitterRecommendation.promotingBest(in: bench)
+        XCTAssertEqual(ranked.first?.id, original[2])
+        XCTAssertEqual(ranked.dropFirst().map(\.id), original.filter { $0 != original[2] })
+        XCTAssertEqual(bench.map(\.id), original)
+        XCTAssertTrue(ManagerPinchHitterRecommendation.promotingBest(in: []).isEmpty)
+    }
+
+    func testManualRecommendationRequiresCurrentLegalPlateWithoutMutatingTheGame() throws {
+        let sample = try game(position: "C", fieldPolicy: true)
+        let original = sample
+        let teamID = sample.away.teamID
+        let options = ManagerPinchHitterRecommendation.candidates
+        XCTAssertTrue(options(sample, teamID, false).isEmpty)
+        XCTAssertTrue(options(sample, sample.home.teamID, true).isEmpty)
+        XCTAssertTrue(options(try game(policy: false), teamID, true).isEmpty)
+        let candidates = options(sample, teamID, true)
+        XCTAssertFalse(candidates.isEmpty)
+        XCTAssertTrue(candidates.allSatisfy { $0.position == "C" })
+        XCTAssertEqual(Set(candidates.map(\.id)), Set(sample.availablePinchHitters(teamID: teamID).map(\.id)))
+        XCTAssertEqual(sample, original)
+    }
+
     func testNewPolicyRequiresStateAndLegacyFourRemainsNil() throws {
         let legacy = try game(policy: false)
         XCTAssertNil(legacy.battingChanges); XCTAssertNil(legacy.appearedBatterIDs(teamID: legacy.away.teamID))
@@ -222,6 +261,12 @@ import XCTest
         let command = try fieldCommand(sample, target, incoming: incoming.id)
         let origin = try XCTUnwrap(sample.events.last { $0.half == sample.half && $0.batterID == slot.player.id && $0.basesAfter.contains(slot.player.id) })
         try ManagerMatchEngine.applyFieldSubstitution(&sample, command: command, teamID: sample.away.teamID, target: target)
+        let marks = InplayBaseRunner.manager(sample)
+        XCTAssertEqual(marks.map(\.base), [1, 2, 3])
+        XCTAssertEqual(marks.last?.athlete.id, incoming.id.uuidString)
+        XCTAssertEqual(marks.last?.athlete.number, incoming.number)
+        let replay = ManagerSpectatorPlayback.displayedGame(sample, eventNumber: before.events.last?.number, finished: true)
+        XCTAssertEqual(InplayBaseRunner.manager(replay).last?.athlete.id, slot.player.id.uuidString)
         XCTAssertEqual(sample.bases[base - 1], incoming.id); XCTAssertEqual(sample.nextBatterID, before.nextBatterID)
         XCTAssertEqual(sample.events, before.events); XCTAssertEqual(sample.rngState, before.rngState)
         XCTAssertEqual(sample.battingChanges?.changes.last?.responsiblePitcherID, origin.pitcherID)
@@ -280,6 +325,11 @@ import XCTest
         let nextBatter = try XCTUnwrap(current.availablePinchHitters(teamID: team).first)
         try ManagerMatchEngine.applyBatterChange(&current, commandID: UUID(), incomingID: nextBatter.id)
         XCTAssertNil(current.battingChanges?.changes.last?.target)
+        XCTAssertFalse(ManagerSpectatorPlayback.showsChangedLineup(current, atLatestBoundary: false))
+        XCTAssertTrue(ManagerSpectatorPlayback.showsChangedLineup(current, atLatestBoundary: true))
+        let cast = InplayCast.manager(game: current, event: nil, batting: current.battingTeam, defending: current.defendingTeam)
+        XCTAssertEqual(cast.runners[substitute.id.uuidString]?.number, substitute.number)
+        XCTAssertNil(cast.runners[original.bases[0]!.uuidString])
         XCTAssertNil(ManagerSpectatorPlayback.currentFieldProjection(current, atLatestBoundary: false))
         XCTAssertEqual(ManagerSpectatorPlayback.currentFieldProjection(current, atLatestBoundary: true), current)
         XCTAssertEqual(current.bases[base - 1], substitute.id)
