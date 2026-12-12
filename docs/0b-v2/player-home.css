@@ -1,0 +1,30 @@
+.salon{height:238px}
+.salon .bg{object-position:50% 46%}
+.salon:before,.trainArt:before{content:'';position:absolute;inset:0;z-index:-1;background:linear-gradient(90deg,#031724ed 0,#031923b5 37%,transparent 69%),linear-gradient(0deg,#03212dc2,transparent 26%)}
+.heroPlayer{position:absolute;inset:0;text-align:left;padding:0 0 105px 21px;background:#0000}
+.heroPlayer canvas{position:absolute;left:35px;bottom:0}
+.heroPlayer canvas:last-child{left:auto;right:59px;bottom:16px;filter:drop-shadow(3px 5px 2px #24170977)}
+.heroPlayer strong,.trCopy strong{display:block;font:26px var(--neo);color:#ffedc6;margin:10px 0}
+.heroPlayer span,.trCopy span{font:600 14px var(--sans);color:#e3f3fa}
+.heroPlayer span:first-child,.trCopy span:first-child{color:#ffdf90}
+.myStats{border-radius:0;background:#153748;height:84px;padding:17px 6px}
+.myStats strong{font-size:21px}
+.condition{font:700 16px var(--nums);white-space:nowrap;display:inline-flex;align-items:center;gap:4px;justify-content:center}
+.condition b{font:900 18px var(--nums);line-height:1}
+.great{color:#77edb7}
+.good{color:#9acfff}
+.rest{color:#ffd172}
+.myStats .condition{font-size:21px}
+#home .line{height:53px}
+.foeBar{margin:0 14px;background:linear-gradient(120deg,#14384b,#252850);width:374px;height:81px;border:1px solid #3c5e72;border-radius:8px;gap:9px;padding:0 7px}
+.foeBar strong,.coach strong,.todaySP strong,.spCard strong{display:block;font:18px var(--neo);margin-top:7px}
+.foeBar span,.todaySP span,.coach span,.spCard span{text-align:left}
+.foeBar .foe{margin-left:auto;text-align:right}
+.foeBar canvas,.coach canvas,.todaySP canvas{align-self:flex-end}
+.foeBar .foe strong{color:#f9e0a1}
+.myActions{margin:12px 15px 0}
+.strip{height:54px;width:100%;justify-content:space-between;border-bottom:1px solid #365262}
+.strip span+span{font:600 15px var(--sans);color:#bcd6e1;gap:12px}
+.strip i{font:24px var(--nums);color:var(--gold)}
+.heroPlayer strong,.heroPlayer span,.trCopy{color:#fffae7;text-shadow:1px 1px 1px #122331,0 0 6px #122331}
+.heroPlayer:before{content:'';position:absolute;width:102px;height:16px;right:65px;bottom:14px;border-radius:50%;background:#180e0ccc}
