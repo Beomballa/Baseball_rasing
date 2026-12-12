@@ -1,0 +1,27 @@
+.locker{position:relative;width:402px;height:237px;background:var(--locker) center top/100% auto;display:block;overflow:hidden}
+.mirror{position:absolute;left:44px;top:48px;overflow:hidden}
+.stand{position:absolute;left:204px;width:192px;top:33px;display:grid;place-items:center}
+.stand:before{content:'';bottom:-3px;width:110px;height:14px;border-radius:50%;background:#180f0dc7;position:absolute}
+.stand canvas{z-index:1}
+.identity{padding:0 15px;height:69px;background:#153e4e;border-top:2px solid #b98042;border-bottom:1px solid var(--edge);gap:12px}
+.jersey,.cardNo,.backNum{font:italic 1000 38px/1 var(--nums);color:var(--gold);letter-spacing:-2px}
+.identity .jersey{min-width:49px;text-align:center}
+.identity strong,.pitcherInfo strong{display:block;font-size:21px;font-weight:400;color:#fff6df}
+.identity small{display:flex;align-items:center;gap:6px;margin-top:6px;color:#d3e1e6}
+.identity .linkBtn{margin-left:auto}
+.poseTabs,.teamTabs{height:49px;border-bottom:1px solid var(--rule);padding:0 14px;gap:12px}
+.poseTabs button,.teamTabs button,.seg button{flex:1;display:flex;align-items:center;justify-content:center;gap:7px;height:100%;font-size:17px;color:#b9ced9;border-bottom:3px solid transparent}
+.poseTabs [aria-pressed=true],.teamTabs [aria-pressed=true],.seg [aria-pressed=true]{color:var(--gold);border-color:var(--gold)}
+.looks{height:153px;padding:12px 14px 9px;gap:9px}
+.pick{flex:1;height:100%;background:#123246;border-radius:8px;border:1px solid #375c73;position:relative;overflow:hidden;font-size:16px}
+.portrait{display:grid;justify-content:center;position:relative;background:linear-gradient(150deg,#0c2534,#225366);border-bottom:1px solid #38576a;height:92px;align-content:end}
+.portrait em{position:absolute;right:4px;bottom:3px;font:italic 900 15px var(--nums);color:white;background:#091b2eee;padding:2px 5px;border-radius:3px}
+.pick>span+span{display:grid;place-content:center;height:36px}
+.pick[aria-pressed=true]{border-color:var(--gold);color:var(--gold);background:#493b23}
+.pick[aria-pressed=true] .portrait{border-color:#b48a46;background:linear-gradient(145deg,#42514c,#856335)}
+.pick[aria-pressed=true] em{background:#ffce64;color:#1c1a11}
+.line{padding:0 15px;height:44px}
+.line strong{font-weight:400;font-size:17px}
+.allSizes{margin:0 14px;gap:8px}
+.sizeCell{height:105px;flex:1}
+.scaleArt{height:100%;align-items:flex-end;justify-content:center;gap:9px;padding-bottom:23px;background:linear-gradient(0deg,#213f3a 9%,#32584b 10%,#32584b 20%,#8db784 21%,#113a41 22%,#0e2b3b 100%);border-radius:6px}
