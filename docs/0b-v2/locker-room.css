@@ -1,0 +1,26 @@
+.boardRoom{height:248px}
+.boardRoom .bg{top:-59px;height:auto}
+.blackboard{position:absolute;top:55px;left:112px;width:178px;text-align:center;color:#fff0cb}
+.blackboard small{font:15px var(--neo);color:#ffcf75}
+.blackboard div{display:flex;align-items:center;justify-content:center;gap:8px;margin:3px 0}
+.blackboard i,.versus>b{font:italic 900 16px var(--nums);color:#98afc3}
+.blackboard span{display:block;letter-spacing:3px;font-size:16px;margin-top:5px}
+.todaySP{width:100%;height:89px;background:#16354b;padding:0 18px 0 14px;gap:13px;border-bottom:1px solid var(--edge)}
+.todaySP strong{font-size:21px}
+.todaySP i{font:italic 800 15px var(--nums);color:var(--gold)}
+.todaySP .last{margin-left:auto;text-align:right}
+.todaySP b{display:block;margin-top:6px;font:17px var(--neo)}
+.chalk{background:#103438;border:1px solid #3f6865;border-radius:8px;margin:14px 14px 0;height:118px}
+.chalk .line{height:43px;border-bottom:1px dashed #3f6564}
+.chalk .line small{color:var(--mint)}
+.tactics{width:100%;height:73px;justify-content:space-evenly;gap:3px}
+.tactics span{min-width:61px;font-size:16px}
+.tactics small{display:block;margin-bottom:7px}
+.tactics b{display:block;padding:13px 7px;color:#ffdb8c;font:16px var(--neo);border:1px solid #92764c;border-radius:6px}
+#manager .myActions{margin-top:7px}
+#manager .strip{height:50px}
+.blackboard{top:76px}
+.blackboard small{font-size:14px}
+.blackboard div{margin:0}
+.blackboard img{width:47px;height:47px}
+.blackboard span{margin-top:1px}
