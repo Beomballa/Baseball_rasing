@@ -1,0 +1,35 @@
+.score{height:58px;justify-content:space-between;padding:0 11px;background:#0b2233;font-size:18px}
+.score>div{gap:6px;justify-content:space-between;min-width:132px}
+.score b{font:italic 900 33px var(--nums);color:#fff7df}
+.score>div:first-child b,.score em{color:var(--gold)}
+.score>span{font-size:18px}
+.score em{font-style:normal;font-size:15px}
+.scoreline{height:47px;background:#103449;justify-content:space-between;padding:0 14px 0 16px;border-block:1px solid #345970}
+.count{gap:14px}
+.count span{gap:4px;font:700 14px var(--nums)}
+.count i{background:#071e2c;box-shadow:0 1px #416171;border-radius:50%;width:10px;height:10px}
+.count .lit{background:#70efaf}
+.count span:nth-child(2) .lit{background:#ffce57}
+.count span:nth-child(3) .lit{background:#ff8470}
+.markBtn{height:45px;color:var(--quiet);font-size:14px;text-align:right}
+.markBtn[aria-pressed=true]{color:var(--mint)}
+.markBtn:disabled{visibility:hidden}
+.park{position:relative;height:528px;background:#071825}
+#field{width:352px;height:528px;margin:auto}
+.matchup{height:99px;justify-content:space-between;background:#102e40;padding:0 14px;border-top:1px solid #507081}
+.duelist{gap:8px;flex:1;text-align:left;height:80px}
+.duelist:last-child{flex-direction:row-reverse;text-align:right}
+.duelist strong{display:block;font:19px var(--neo);margin:3px 0}
+.duelist small{display:block;font-size:13px}
+.duelist:first-child strong{color:var(--gold)}
+.matchup em{font:italic 900 16px var(--nums);color:#8aa7b7}
+.hot{position:absolute;z-index:1;width:var(--hit,48px);height:var(--hit,48px);transform:translate(-50%,-50%);display:grid;place-items:center}
+.pin{position:relative;display:block;width:48px;height:48px;pointer-events:none;filter:drop-shadow(0 1.3px .5px #051d26bb)}
+.cameo,.digits,.pin i,.pin:before,.pin:after{display:block;position:absolute}
+.cameo{display:grid;place-items:end center}
+.digits{display:grid;place-items:center;font:italic 900 15px/1 Arial,sans-serif;letter-spacing:-.65px;font-variant-numeric:tabular-nums;padding-right:1px}
+.pin i{bottom:0;left:18px;width:12px;height:6px;clip-path:polygon(0 0,100% 0,50% 100%);background:#ffd375}
+.pinA:before{content:"";inset:8px auto auto 0;width:32px;height:32px;border-radius:50%;background:linear-gradient(145deg,#fff6cb 8%,#ffcc68 57%,#cd9139);border:1.5px solid #102938}
+.pinA .cameo{left:2.5px;top:10.5px;height:29px;width:29px;border-radius:50%;overflow:hidden;background:linear-gradient(155deg,#255776,#071d32 76%)}
+.pinA .digits{left:25px;top:25px;width:22px;height:17px;font-size:13px;background:#ffcf66;color:#081e30;border:1.5px solid #081e30;border-radius:4px;box-shadow:inset 0 1px #fff2c1}
+.pinA i{height:5px;width:10px;left:19px}
