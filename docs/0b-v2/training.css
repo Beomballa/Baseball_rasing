@@ -1,0 +1,22 @@
+.trainArt{height:159px}
+.trainArt img{object-position:50% 48%}
+.trainArt canvas{position:absolute;bottom:0;right:25px}
+.trCopy{position:absolute;top:30px;left:22px}
+.trCopy strong{font-size:28px}
+.options{height:76px;gap:6px;padding:0 14px}
+.options button{flex:1;height:47px;border-radius:7px;border:1px solid #395d72;color:#d5e3ec;font-size:16px;background:#102f41}
+.options [aria-pressed=true]{border-color:#ffd067;color:#ffd067;background:#363525}
+.options button:disabled:not([aria-pressed=true]){opacity:.5;cursor:default}
+.trainingCard{margin:0 14px;padding:0 14px 11px;background:#103043;border:1px solid var(--edge);border-radius:10px}
+.coach{height:90px;gap:12px;margin-bottom:9px;border-bottom:1px solid #36576a}
+.coach canvas{width:81px!important;height:81px!important}
+.coach .tag{margin-left:auto}
+.tag{display:inline-flex;padding:5px 7px;font:700 13px var(--sans);background:#403726;color:#ffdb85;border-radius:5px}
+.tag.ok{color:#8deec4;background:#174339}
+.meter{height:40px;display:grid;grid-template-columns:58px 35px auto 44px;align-items:center;gap:5px;font-size:16px}
+.meter b{font:700 17px var(--nums)}
+.meter>i,.meter i i{display:block;height:9px;background:#071d2a;border-radius:2px}
+.meter em{text-align:right;font-style:normal;font-size:15px;color:var(--quiet)}
+.hint{display:flex;flex-direction:column;gap:8px;padding:16px 20px 0}
+.hint strong{font:17px var(--neo);color:var(--mint)}
+.hint span{font:500 14px/1.45 var(--sans);color:#c1d6df;word-break:keep-all}
