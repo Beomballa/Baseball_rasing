@@ -38,6 +38,9 @@ ART_HASHES.update({
     'BM/Resources/MatchArt/pitcher-delivery-back-v171.png': 'f25b8363d5a17c30adc854a27a3d789b3997e8a4549c56ea91fbcd112f503e36',
     'BM/Resources/MatchArt/pitcher-delivery-back-v171-prep-midpoints.json': '5fe3a92f993125cb245e6da9642bf810c1dbaf26edcbb50d708029afb8d1fc18',
     'BM/Resources/MatchArt/pitcher-delivery-back-v171-prep-midpoints.png': '01a979cdb9bcba17095c7bb88e5b1fef1d7431a750e1a809957ba3a813e4a8f1',
+    'BM/Resources/MatchArt/pitcher-inplay-v7-back.png': 'd9967950dba56affbac8662e218a4983ee39709cfc329682bf932b3ab132c2f4',
+    'BM/Resources/MatchArt/pitcher-inplay-v7-front.png': 'ccc558aa1453b89e8a06a88d86c4d76a0376c7be0745ca4623e66fcbe9163d8c',
+    'BM/Resources/MatchArt/pitcher-inplay-v7.json': '410a9b46a20b0281f6121ac3e0f0e16ce1e9d3519324f4e4f3cfafeada5a6344',
 })
 ART_HASHES.update({'BM/Resources/MatchArt/pitcher-fullbody-back-v120.png': 'e93eb19dec38889f77b63cc23042601964adb0205ce3b617b8a15f360d2489a3', 'BM/Resources/MatchArt/pitcher-fullbody-front-v120.png': '71c264acda0c3062e5923476c63968f96c1abdb9270a8ec646ebfc82ea6e086d', 'BM/Resources/MatchArt/pitcher-fullbody-v120.json': 'ae2eec9caa0a00b2d0a871950f78579bda03f26044c74257e76b5c49524ff294'})
 

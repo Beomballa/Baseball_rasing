@@ -41,6 +41,7 @@ import SwiftUI
     var stillFrameTime: Double? = nil
     var showsPitchReceipt = true
     var previewFieldingPositions: [FieldPoint]? = nil
+    @State private var preparedPitcher: FullBodyPitcherArt.FieldDelivery?
     @State private var preparedFieldArt: FieldRasterArt.Prepared?
     @State private var batterFrames: [UIImage] = []
     @State private var preparedKey = ""
@@ -225,7 +226,12 @@ import SwiftUI
             let board = InplayStadiumArt.draw(in: context, size: size, stadium: stadium)
             InplayStadiumArt.drawScore("PLAY BALL", in: context, size: size, board: board, homeRun: false)
             let positions = fielderPositions
+            var releasePoint: CGPoint?
             for index in positions.indices {
+                if index == 0, let pitch, preparingPitch, preparedKey == preparationKey, let preparedPitcher {
+                    releasePoint = drawPitcher(context, point: positions[index], size: size, pitch: pitch, art: preparedPitcher)
+                    continue
+                }
                 let position = DetailedFieldRules.names[index]
                 let id = position == "P" ? (event?.pitcherID ?? game.currentPitcherID(for: defending)) : defending.lineup.defense[position]
                 drawPreparedActor(context, point: positions[index], motion: preparationMotion(index),
@@ -241,7 +247,7 @@ import SwiftUI
                           colors: InplayColors(id.flatMap { cast.runners[$0.uuidString]?.appearance }))
             }
             drawPreparedBatter(context, size: size)
-            if let pitch, pitch.phase == .flight { drawPitchBall(context, size: size, progress: pitch.localProgress) }
+            if let pitch, pitch.phase == .flight { drawPitchBall(context, size: size, progress: pitch.localProgress, releasePoint: releasePoint) }
             if let sample = foulSample(in: size) { drawFoulBall(context, size: size, sample: sample) }
         }
         .frame(height: max(1, width) / fieldLayout.aspectRatio)
@@ -341,11 +347,34 @@ import SwiftUI
     }
 
     /// Only the display path is interpolated; recorded pitch type/course are not available here.
-    private func drawPitchBall(_ context: GraphicsContext, size: CGSize, progress: Double) {
+    // Manager snapshots have no throwing-hand field. Retain the existing right-handed view.
+    private func drawPitcher(_ context: GraphicsContext, point: FieldPoint, size: CGSize,
+                             pitch: ManagerSpectatorPlayback.PitchFrame, art: FullBodyPitcherArt.FieldDelivery) -> CGPoint {
+        let mound = InplayFieldProjection.point(point, size: size)
+        let scale = InplayFieldProjection.actorScale(point, size: size)
+        let rect = art.bounds(at: mound, scale: scale)
+        let phase: Double
+        switch pitch.phase {
+        case .ready: phase = reduceMotion ? 0 : pitch.localProgress
+        case .flight: phase = reduceMotion ? 1 : 1 + pitch.localProgress
+        default: phase = 2
+        }
+        var layer = context
+        layer.fill(Path(ellipseIn: CGRect(x: mound.x - 7 * scale, y: mound.y - scale, width: 14 * scale, height: 3 * scale)),
+                   with: .color(.black.opacity(0.25)))
+        if ownFielding {
+            layer.stroke(Path(ellipseIn: CGRect(x: mound.x - 8 * scale, y: mound.y - 2 * scale, width: 16 * scale, height: 4 * scale)),
+                         with: .color(GameTheme.gold), lineWidth: 1)
+        }
+        layer.draw(Image(uiImage: art.image(at: phase)).interpolation(.none), in: rect)
+        return art.origin(in: rect)
+    }
+
+    private func drawPitchBall(_ context: GraphicsContext, size: CGSize, progress: Double, releasePoint: CGPoint?) {
         let p = min(1, max(0, progress))
         let mound = DetailedFieldRules.positions[0]
         let release = InplayFieldProjection.point(mound, size: size)
-        let origin = CGPoint(x: release.x, y: release.y - 16 * InplayFieldProjection.actorScale(mound, size: size))
+        let origin = releasePoint ?? CGPoint(x: release.x, y: release.y - 16 * InplayFieldProjection.actorScale(mound, size: size))
         let finish = pitchContact(in: size)
         let point = CGPoint(x: origin.x + (finish.x - origin.x) * p,
                             y: origin.y + (finish.y - origin.y) * p)
@@ -404,6 +433,13 @@ import SwiftUI
         let includesBunt = isBunt
         let batting = self.batting, defending = self.defending, cast = self.cast
         let size = CGSize(width: max(1, width), height: max(1, width) / fieldLayout.aspectRatio)
+        let pitcherArt: FullBodyPitcherArt.FieldDelivery?
+        if let event, event.presentation != nil, !event.pitches.isEmpty, let pitcher = cast.defense["P"] {
+            pitcherArt = await FullBodyPitcherArt.prepareField(appearance: pitcher.appearance)
+        } else {
+            pitcherArt = nil
+        }
+        guard !Task.isCancelled else { return }
         var requests: [String: FieldRasterArt.Request] = [:]
         func collect(point: FieldPoint, motion: FieldSpriteMotion, teamOwn: Bool, own: Bool, number: Int, kind: String, colors: InplayColors) {
             let shown = InplayFieldProjection.motion(motion, at: point, size: size)
@@ -418,7 +454,7 @@ import SwiftUI
             let id = position == "P" ? (event?.pitcherID ?? game.currentPitcherID(for: defending)) : defending.lineup.defense[position]
             let number = id.flatMap { defending.player($0)?.number } ?? index + 1
             let kind = index == 1 ? "catcher" : "fielder"
-            let motions: [FieldSpriteMotion] = index == 0
+            let motions: [FieldSpriteMotion] = index == 0 && pitcherArt == nil
                 ? [FieldSpriteMotion(facing: .south, stage: .ready)] + [0.0, 0.25, 0.5, 0.75, 1].flatMap { progress -> [FieldSpriteMotion] in
                     [FieldSpriteMotion(facing: .south, stage: .windup, progress: progress),
                      FieldSpriteMotion(facing: .south, stage: .followThrough, progress: progress)]
@@ -456,6 +492,7 @@ import SwiftUI
             if images.count == 4 { Self.batterCache.setObject(images as NSArray, forKey: batterKey as NSString, cost: 4 * 512 * 512 * 4) }
         }
         guard !Task.isCancelled else { return }
+        preparedPitcher = pitcherArt
         preparedFieldArt = art; batterFrames = images; preparedKey = key
         if let event { onPitchPreparationCompleted(event.number) }
     }

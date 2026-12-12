@@ -373,7 +373,7 @@ import SwiftUI
     func configure(
         hand: String, kit: Int, role: PlayerRole = .pitcher, appearance: PlayerAppearance? = nil, jerseyNumber: Int = 1,
         batterSide: OpponentBatterSide = .left, opponent: InplayColors? = nil, cast: InplayCast = InplayCast(),
-        teammateBatter: InplayIdentity? = nil
+        teammateBatter: InplayIdentity? = nil, delivery: FullBodyPitcherNode.Usage = .game
     ) {
         cancelDelivery()
         self.hand = hand
@@ -402,7 +402,8 @@ import SwiftUI
             addBackgroundFielders(appearance: style, cast: cast)
         }
         _ = BatterPlantMotion.geometry(progress: 0)
-        let nativePitcher = FullBodyPitcherNode(role:role,appearance:style,number:jerseyNumber,hand:hand,opponent:role == .batter ? opponent : nil)
+        let nativePitcher = FullBodyPitcherNode(role: role, appearance: style, number: jerseyNumber, hand: hand,
+            opponent: role == .batter ? opponent : nil, usage: delivery)
         pitcherFrames = nativePitcher != nil ? [] :
             role == .pitcher
             ? PlayerMotionArt.textures(role: role, appearance: style, number: jerseyNumber, hand: hand)

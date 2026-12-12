@@ -186,7 +186,7 @@ struct CareerTrainingView: View {
         }
         if selectedKind == .discipline {
             judging = true; deliveryArrived = false
-            scene.configure(hand: player.throwingHandRaw, kit: player.appearance.kit, role: player.role, appearance: renderAppearance, jerseyNumber: player.jerseyNumber)
+            scene.configure(hand: player.throwingHandRaw, kit: player.appearance.kit, role: player.role, appearance: renderAppearance, jerseyNumber: player.jerseyNumber, delivery: .practice)
             scene.usePracticeSetting()
             scene.demonstrate(reduceMotion: reduced, flightDuration: 0.9, x: training.targets[training.scores.count].x,
                               y: training.targets[training.scores.count].y, pitchCode: "four-seam",
@@ -194,7 +194,7 @@ struct CareerTrainingView: View {
                               inputTimeline: MatchInputTimeline(windup: MatchDelivery.windup, duration: 0.9))
             return
         }
-        scene.configure(hand: player.throwingHandRaw, kit: player.appearance.kit, role: player.role, appearance: renderAppearance, jerseyNumber: player.jerseyNumber)
+        scene.configure(hand: player.throwingHandRaw, kit: player.appearance.kit, role: player.role, appearance: renderAppearance, jerseyNumber: player.jerseyNumber, delivery: .practice)
             scene.usePracticeSetting()
         let timeline = MatchInputTimeline(windup: selectedKind == .pitch ? 0 : MatchDelivery.windup, duration: 1.6)
         if selectedKind == .pitch { scene.preparePitch(timeline: timeline) }
@@ -427,7 +427,7 @@ struct CareerTrainingView: View {
         .toolbarColorScheme(.dark, for: .navigationBar)
         .toolbarBackground(GameTheme.boardPanel, for: .navigationBar).toolbarBackground(.visible, for: .navigationBar)
         .onAppear {
-            scene.configure(hand: player.throwingHandRaw, kit: player.appearance.kit, role: player.role, appearance: renderAppearance, jerseyNumber: player.jerseyNumber)
+            scene.configure(hand: player.throwingHandRaw, kit: player.appearance.kit, role: player.role, appearance: renderAppearance, jerseyNumber: player.jerseyNumber, delivery: .practice)
             scene.usePracticeSetting()
             load(); if dynamicTypeSize.isAccessibilitySize { buttonInput = true }
         }
