@@ -1,0 +1,44 @@
+#announcer{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.current h2{color:var(--gold)}
+.phone .btn:not(.gold){font-size:16px}
+@media(max-width:720px){body.focused .tools{position:static;display:none}
+body.focused .studio{display:none}
+body.focused footer{margin:13px 0 0;gap:5px}
+footer button{min-height:44px;padding:0 14px;border:1px solid var(--rule);font-size:14px;border-radius:6px} }
+@media(min-width:721px){footer button{display:none}}
+
+
+.phone .back,.phone .x{width:48px;height:48px}
+.topBtn,.linkBtn,.markBtn,.options button,.seg,.poseTabs,.teamTabs{height:48px}
+@media(max-width:720px){.phone .topBtn,.phone .linkBtn{min-width:63px}}
+.narrow .phone .back,.narrow .phone .x{width:56px;height:56px}
+.narrow :is(.bar,.seg,.poseTabs,.teamTabs,.topBtn,.linkBtn,.options button,.markBtn,.scoreline,.strip,.btn,.roster,.prepRow:not(.col),.infoLine){height:56px}
+.narrow .locker{height:229px}
+.narrow .looks{height:147px}
+.narrow .starter{height:85px}
+.narrow .starter canvas{width:85px!important;height:85px!important}
+.narrow .starter .pitcherInfo strong{font-size:20px;margin:4px 0}
+.narrow .backNum{font-size:85px}
+.narrow .matchup{height:90px}
+.narrow .score{height:56px}
+.narrow .versus{height:58px}
+.narrow .spCard canvas{width:57px!important;height:57px!important}
+.narrow .spCard strong{font-size:15px;margin:0}
+.narrow .spCard small{font-size:11px}
+.narrow .readyTitle{height:42px}
+.narrow .prepRow.col,.narrow .prepRow.col span:nth-child(3){height:25px;line-height:25px}
+.narrow #manager .strip{height:56px}
+.narrow .chalk{margin-top:8px}
+.narrow .seg button,.narrow .poseTabs button,.narrow .teamTabs button{min-height:56px}
+.defense .placed span{letter-spacing:-.2px}
+.defense .placed:first-of-type{z-index:1}
+
+
+.narrow .foot{height:83px;padding:0 14px 24px}
+.narrow .phone .inner .heading{font-size:20px}
+.narrow .readyTitle{height:40px}
+.narrow .phone .act .btn{height:56px}
+.narrow #train .hint{padding-top:10px}
+
+
+body:not(.narrow) :is(.seg,.poseTabs,.teamTabs){height:49px}

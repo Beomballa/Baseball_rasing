@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="ko"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#061821">
+<title>베이스볼 로드 · 0B · 선수와 경기</title>
+<style>
+@font-face{font-family:Neo;src:url("../../BM/Resources/Assets.xcassets/ManagementPixelFontV59.dataset/neodgm.ttf") format("truetype");font-display:swap}
+</style>
+<link rel="stylesheet" href="shared.css">
+<link rel="stylesheet" href="appearance.css">
+<link rel="stylesheet" href="lineup.css">
+<link rel="stylesheet" href="inplay.css">
+<link rel="stylesheet" href="player-home.css">
+<link rel="stylesheet" href="locker-room.css">
+<link rel="stylesheet" href="training.css">
+<link rel="stylesheet" href="preparation.css">
+<link rel="stylesheet" href="responsive.css"></head>
+<body><main>
+<header class="studio">
+ <div><div class="brand"><i class="stitch"></i> BASEBALL ROAD <small>0B　/　V2</small></div><h1>라커룸에서 그라운드까지</h1></div>
+ <div class="tools"><label>화면 폭<select id="size"><option value="auto">맞춤</option><option value="375">375 pt</option><option value="390">390 pt</option><option value="402" selected>402 pt</option><option value="430">430 pt</option></select></label>
+ <button id="switch">한 화면씩</button><button id="reset">초기화</button></div>
+</header>
+<nav id="steps" aria-label="화면 이동"><button>외형 비교</button><button>상대 라인업</button><button>인플레이</button><button>선수 홈</button><button>라커룸</button><button>훈련</button><button>경기 준비</button></nav>
+<div id="frames">
+ <article><h2><span>01</span>선수 외형 비교</h2><div class="slot"><section id="look" class="phone" aria-label="선수 외형"></section></div><p>선수와 자세를 바꿔 보세요. 거울 속 얼굴과 헬멧 아래 머리 모양을 비교할 수 있습니다.</p></article>
+ <article><h2><span>02</span>상대 라인업</h2><div class="slot"><section id="team" class="phone" aria-label="상대 라인업"></section></div><p>타순표에서 현재 타자와 주자를 찾아보세요. 선수 행을 누르면 상세 기록이 열립니다.</p></article>
+ <article><h2><span>03</span>인플레이</h2><div class="slot"><section id="game" class="phone" aria-label="경기 관전"></section></div><p>루상의 얼굴을 눌러 주자를 확인하세요. 타석을 확대해도 상단 다이아몬드에 점유 상태가 남습니다.</p></article>
+<article><h2><span>04</span>선수 홈</h2><div class="slot"><section id="home" class="phone" aria-label="선수 홈"></section></div><p>레예스의 오늘 일정을 확인하고 훈련을 열어 보세요. 하단 다섯 메뉴로도 이동할 수 있습니다.</p></article>
+<article><h2><span>05</span>감독 라커룸</h2><div class="slot"><section id="manager" class="phone" aria-label="감독 라커룸"></section></div><p>오늘 대진과 선발을 확인하고 전술을 바꿔 보세요. 하단 네 메뉴는 그대로입니다.</p></article>
+<article><h2><span>06</span>훈련</h2><div class="slot"><section id="train" class="phone" aria-label="훈련"></section></div><p>개인 훈련과 팀 훈련을 바꿔 보세요. 저장한 뒤 바로 경기 준비로 이어집니다.</p></article>
+<article><h2><span>07</span>경기 준비</h2><div class="slot"><section id="prep" class="phone" aria-label="경기 준비"></section></div><p>타순과 수비 위치를 대조해 보세요. 편성을 확정한 다음 경기를 시작하면 관전 예시로 연결됩니다.</p></article></div>
+<footer><span id="ruler"></span><span>가상 선수와 경기로 구성한 화면 시안입니다. 앱의 저장 기록에 영향을 주지 않습니다.</span><button id="resetMobile">시안 초기화</button></footer><div id="announcer" role="status"></div></main>
+<script src="art.js"></script>
+<script src="shared.js"></script>
+<script src="appearance.js"></script>
+<script src="lineup.js"></script>
+<script src="inplay.js"></script>
+<script src="player-home.js"></script>
+<script src="locker-room.js"></script>
+<script src="training.js"></script>
+<script src="preparation.js"></script>
+<script src="navigation.js"></script></body></html>
