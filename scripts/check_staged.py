@@ -736,5 +736,39 @@ ART_HASHES.update({
     "BM/Resources/MatchArt/PortraitStadiums/venues/mlb-14.jpg": "66934a170571b0619fb560818df6c034bc5704b8087aa5bf3641b6a97a511ede"
 })
 
+# 0B v2 offline prototype. Keep exports, screenshots and QA material local.
+EXACT_PATHS.update({
+    "docs/0b-v2/README.md",
+    "docs/0b-v2/appearance.css",
+    "docs/0b-v2/appearance.js",
+    "docs/0b-v2/art.js",
+    "docs/0b-v2/export.cjs",
+    "docs/0b-v2/index.html",
+    "docs/0b-v2/inplay.css",
+    "docs/0b-v2/inplay.js",
+    "docs/0b-v2/lineup.css",
+    "docs/0b-v2/lineup.js",
+    "docs/0b-v2/locker-room.css",
+    "docs/0b-v2/locker-room.js",
+    "docs/0b-v2/navigation.js",
+    "docs/0b-v2/player-home.css",
+    "docs/0b-v2/player-home.js",
+    "docs/0b-v2/preparation.css",
+    "docs/0b-v2/preparation.js",
+    "docs/0b-v2/responsive.css",
+    "docs/0b-v2/shared.css",
+    "docs/0b-v2/shared.js",
+    "docs/0b-v2/training.css",
+    "docs/0b-v2/training.js",
+})
+ART_HASHES.update({
+    "docs/0b-v2/control.png": "3adc79c0f8ced9fa9f37c9ea97041774a4b1e793a676512de9b2732602411bcd",
+    "docs/0b-v2/field.png": "c43bd86a9cc70bba83f55088cf6882922ec7e249373a3b08e678a18db100ba7e",
+    "docs/0b-v2/international.png": "40becc1f5bd17548bda5f4518ceab520010d53c43e6e4330c9857e29f55ef96f",
+    "docs/0b-v2/players.png": "f5a40ef8d913e2a63f0d0f42750e198f571b14182d452504ddf38c582ebbb2ae",
+    "docs/0b-v2/seoul-nine.png": "c504b6fa1dcacc571f3b89dff438004dfa7de46d82bc3264183590fd45bfbdb9",
+    "docs/0b-v2/seoul.png": "2898a2faf62c9ce672d50578938e2872eeefbc406a42c81d432db896f168fee8",
+})
+
 if __name__ == "__main__":
     raise SystemExit(main())
