@@ -1077,6 +1077,7 @@ struct FieldSpriteMotion {
     var errorPose:FieldErrorPose = .none
     var relayTransfer=false
     var runnerStride:FieldRunnerStride? = nil
+    var hitRun: HitRunFrame?
     var ballInThrowingHand:Bool {
         [.windup,.release].contains(stage) || (relayTransfer && stage == .gather && progress>=0.5)
     }
@@ -1942,7 +1943,12 @@ private struct InplayGraphicOverlay<Content:View>:View {
             actors.append((point,motion,own,defenseOwn,kit.number,false,index == 1 ? "catcher":"fielder",kit.colors))
         }
         for runner in play.runners {
-            let display=FieldSpriteAnimation.runner(runner,play:play,time:time,reduced:reduced)
+            var display=FieldSpriteAnimation.runner(runner,play:play,time:time,reduced:reduced)
+            if let left = cast.batterLeft, play.hitBases > 0, play.pitchEvent == nil, play.runningEvent == nil,
+               play.battedBall?.kind != .bunt, play.battedBall?.kind != .buntPop {
+                display.motion.hitRun = HitRunFrame.field(runner, left: left, homeRun: false,
+                                                          time: time, motion: display.motion, reduced: reduced)
+            }
             let kit = uniform(runner.profile.id.flatMap { cast.runners[$0] }, own: runner.profile.own, fallback: runner.from + 10)
             actors.append((display.point,display.motion,runner.profile.own,!defenseOwn,kit.number,FieldReplayPresentation.retired(runner,finished:finished),"runner",kit.colors))
         }
@@ -1960,12 +1966,44 @@ private struct InplayGraphicOverlay<Content:View>:View {
             actors.append((p,motion,own,ownTeamFielding,kit.number,false,index == 1 ? "catcher":"fielder",kit.colors))
         }
         for runner in event.runners where time<=runner.arrival+0.6 || runner.from == 0 {
-            let (p,motion)=HomeRunPresentation.runner(runner,time:time,reduced:reduced)
+            var (p,motion)=HomeRunPresentation.runner(runner,time:time,reduced:reduced)
+            if let left = cast.batterLeft {
+                motion.hitRun = HitRunFrame.field(runner, left: left, homeRun: true, time: time,
+                                                  motion: motion, reduced: reduced)
+            }
             let kit = uniform(runner.profile.id.flatMap { cast.runners[$0] }, own: runner.profile.own, fallback: runner.from + 10)
             actors.append((p,motion,runner.profile.own,!ownTeamFielding,kit.number,false,"runner",kit.colors))
         }
         return actors
     }
+    func art(_ actor: Actor, frame: HitRunFrame) -> HitRunArt? {
+        HitRunArt.resolve(frame, colors: actor.colors, number: actor.number,
+                          kit: actor.teamOwn ? appearance.uniformColor : appearance.opponentUniformColor,
+                          style: actor.teamOwn ? appearance.uniformStyle : appearance.opponentUniformStyle)
+    }
+
+    func drawHitRun(_ actor: Actor, in context: GraphicsContext, size: CGSize) -> Bool {
+        guard let frame = actor.motion.hitRun, let sprite = art(actor, frame: frame) else { return false }
+        let foot = frame.foot(at: actor.point, size: size)
+        let scale = InplayFieldProjection.actorScale(actor.point, size: size)
+        if let bat = frame.bat(size: size), let wood = art(actor, frame: .init(left: frame.left, index: 107)) {
+            var layer = context
+            layer.translateBy(x: bat.point.x, y: bat.point.y)
+            layer.rotate(by: .radians(bat.angle))
+            layer.scaleBy(x: bat.scale, y: bat.scale)
+            layer.opacity = bat.alpha
+            layer.draw(Image(uiImage: wood.image).interpolation(.none),
+                       in: HitRunArt.rect(foot: .zero, scale: InplayFieldProjection.actorScale(DetailedFieldRules.bases[0], size: size)))
+        }
+        var layer = context
+        if actor.out { layer.opacity = 0.38 }
+        let shadow = Path(ellipseIn: CGRect(x: foot.x - 8 * scale, y: foot.y - 2 * scale, width: 16 * scale, height: 4 * scale))
+        layer.fill(shadow, with: .color(.black.opacity(0.25)))
+        if actor.own { layer.stroke(shadow, with: .color(GameTheme.gold), lineWidth: scale) }
+        layer.draw(Image(uiImage: sprite.image).interpolation(.none), in: HitRunArt.rect(foot: foot, scale: scale))
+        return true
+    }
+
     private struct Selection:Hashable {
         let file:String
         let rect:[Double]
@@ -2349,6 +2387,7 @@ struct DetailedFieldReplayBoard:View {
                     let defenseOwn=ownTeamFielding ?? !play.ownBatter
                     let actors=sprites.actors(play,time:time,reduced:reduced,finished:finished,backupRoutes:backupRoutes)
                     for actor in actors.sorted(by:{$0.point.y>$1.point.y}) {
+                        if sprites.drawHitRun(actor, in: context, size: size) { continue }
                         let raster=FieldRasterArt.draw(in:context,at:point(actor.point),scale:InplayFieldProjection.actorScale(actor.point,size:size),motion:InplayFieldProjection.motion(actor.motion,at:actor.point,size:size),kind:actor.kind,
                             kit:actor.teamOwn ? ownKit:opponent,skin:actor.colors.skin,
                             hair:actor.colors.hair,number:actor.number,
@@ -2900,6 +2939,7 @@ struct HomeRunReplayBoard:View {
                         let ownKit=appearance.uniformColor,opponent=appearance.opponentUniformColor
                         let actors=sprites.actors(event,time:time,reduced:reduced)
                         for actor in actors.sorted(by:{$0.point.y>$1.point.y}) {
+                            if sprites.drawHitRun(actor, in: context, size: size) { continue }
                             let (p,motion,own,teamOwn,number,kind)=(actor.point,actor.motion,actor.own,actor.teamOwn,actor.number,actor.kind)
                             _=FieldRasterArt.draw(in:context,at:InplayFieldProjection.point(p,size:size),scale:InplayFieldProjection.actorScale(p,size:size),motion:InplayFieldProjection.motion(motion,at:p,size:size),kind:kind,
                                 kit:teamOwn ? ownKit:opponent,skin:actor.colors.skin,
@@ -3122,6 +3162,7 @@ struct InplayStartupReadiness {
     private let layout:InplayFieldLayout
     private let content=SKNode(),score=SKLabelNode(fontNamed:"Menlo-Bold")
     private let target=SKShapeNode(ellipseOf:CGSize(width:20,height:10))
+    private let discardedBat = SKSpriteNode()
     private let ball=SKSpriteNode(texture:PixelBaseball.texture),ballShadow=SKShapeNode(ellipseOf:CGSize(width:6,height:2))
     private let ballTrail=SKShapeNode()
     private let trail=(0..<3).map {_ in SKSpriteNode(color:UIColor(GameTheme.paper).withAlphaComponent(0.4),size:CGSize(width:2,height:2))}
@@ -3228,6 +3269,11 @@ struct InplayStartupReadiness {
         score.name="inplay-score";score.fontSize=max(12,size.width*0.028);score.fontColor=UIColor(GameTheme.paper);score.verticalAlignmentMode = .center;score.zPosition=1;content.addChild(score);setScore(scoreText)
         target.strokeColor=UIColor(GameTheme.gold).withAlphaComponent(0.8);target.lineWidth=1;target.zPosition=2;content.addChild(target)
         for _ in replay.actors(sprites,time:0,reduced:false,finished:false,backupRoutes:self.backupRoutes) {let node=ActorNode();actors.append(node);content.addChild(node.root)}
+        discardedBat.zPosition = 850
+        discardedBat.name = "releasedBat"
+        discardedBat.anchorPoint = HitRunArt.pivot
+        discardedBat.size = HitRunArt.rect(foot: .zero, scale: InplayFieldProjection.actorScale(DetailedFieldRules.bases[0], size: size)).size
+        content.addChild(discardedBat)
         ballShadow.fillColor=UIColor.black.withAlphaComponent(0.4);ballShadow.strokeColor = .clear;ballShadow.zPosition=1900;content.addChild(ballShadow)
         ballTrail.zPosition=1998;ballTrail.strokeColor=UIColor(GameTheme.paper).withAlphaComponent(0.65);ballTrail.lineWidth=2;ballTrail.lineCap = .round;content.addChild(ballTrail)
         for node in trail {node.zPosition=1999;content.addChild(node)}
@@ -3413,6 +3459,7 @@ struct InplayStartupReadiness {
         }
     }
     private func updateActors(_ samples:[FieldReplaySprites.Actor]) {
+        discardedBat.isHidden = true
         let ownKit=sprites.appearance.uniformColor
         let opponentKit=sprites.appearance.opponentUniformColor
         let ownStyle=sprites.appearance.uniformStyle,opponentStyle=sprites.appearance.opponentUniformStyle
@@ -3423,7 +3470,23 @@ struct InplayStartupReadiness {
             node.root.position=convertPoint(InplayFieldProjection.point(actor.point,size:size));node.root.zPosition=1000-actor.point.y+Double(index)*0.0001;node.root.alpha=actor.out ? 0.38:1
             node.shadow.setScale(scale);node.selection.setScale(scale);node.selection.isHidden = !actor.own
             let left=actor.own && sprites.throwingHand == "left"
-            if let sample=FieldRasterArt.samples(motion,kind:actor.kind,left:left).first {
+            if let frame = motion.hitRun, let sprite = sprites.art(actor, frame: frame) {
+                node.root.position = convertPoint(frame.foot(at: actor.point, size: size))
+                node.textureKey = nil
+                node.body.texture = sprite.texture
+                node.body.anchorPoint = HitRunArt.pivot
+                node.body.size = HitRunArt.rect(foot: .zero, scale: scale).size
+                node.body.position = .zero
+                node.body.setScale(1)
+                if let bat = frame.bat(size: size), let wood = sprites.art(actor, frame: .init(left: frame.left, index: 107)) {
+                    discardedBat.isHidden = false
+                    discardedBat.texture = wood.texture
+                    discardedBat.position = convertPoint(bat.point)
+                    discardedBat.zRotation = -bat.angle
+                    discardedBat.setScale(bat.scale)
+                    discardedBat.alpha = bat.alpha
+                }
+            } else if let sample=FieldRasterArt.samples(motion,kind:actor.kind,left:left).first {
                 let back=motion.facing.back && actor.kind != "catcher"
                 let request=FieldRasterArt.Request(sample:sample,kit:actor.teamOwn ? ownKit:opponentKit,skin:actor.colors.skin,hair:actor.colors.hair,number:actor.number,back:back,style:actor.teamOwn ? ownStyle:opponentStyle,cut:actor.colors.cut)
                 if node.textureKey != request.key {

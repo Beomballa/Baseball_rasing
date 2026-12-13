@@ -25,6 +25,20 @@ import SwiftUI
         return pitch.phase == .call && result != .inPlay ? 3 : 0
     }
 
+    static func swing(pitch: ManagerSpectatorPlayback.PitchFrame?, result: ManagerMatchPitch?,
+                      left: Bool, reduced: Bool) -> HitRunFrame {
+        var phase = 0.0
+        if !reduced, let pitch, result == .inPlay || result == .foul || result == .swingingStrike {
+            switch pitch.phase {
+            case .flight: phase = 2 * max(0, pitch.localProgress - 0.48) / 0.52
+            case .call: phase = 2 + min(1, pitch.localProgress * 2)
+            case .field, .finished: phase = 3
+            case .ready: break
+            }
+        }
+        return .swing(left: left, phase: phase)
+    }
+
     static func footY(frame: Int) -> Double { [496.0, 494, 503, 469, 496, 496][frame] }
 }
 
@@ -314,6 +328,14 @@ import SwiftUI
 
     private func drawPreparedBatter(_ context: GraphicsContext, size: CGSize) {
         guard preparedKey == preparationKey, !batterFrames.isEmpty else { return }
+        if !isBunt {
+            let pose = ManagerBatterPresentation.swing(pitch: pitch, result: batterResult,
+                                                       left: battingSide == .left, reduced: reduceMotion)
+            if let art = HitRunArt.resolve(pose, appearance: batterAppearance, number: batterNumber) {
+                context.draw(Image(uiImage: art.image).interpolation(.none), in: batterRect(in: size))
+                return
+            }
+        }
         let frame = batterFrame
         guard batterFrames.indices.contains(frame) else { return }
         context.draw(Image(uiImage: batterFrames[frame]).interpolation(.none), in: batterRect(in: size))
@@ -322,6 +344,7 @@ import SwiftUI
     private func batterRect(in size: CGSize) -> CGRect {
         let stance = ManagerBatterPresentation.stance(for: battingSide)
         let foot = InplayFieldProjection.point(stance, size: size)
+        if !isBunt { return HitRunArt.rect(foot: foot, scale: InplayFieldProjection.actorScale(stance, size: size)) }
         let edge = 44 * InplayFieldProjection.actorScale(stance, size: size)
         return CGRect(x: foot.x - edge * 0.5,
                       y: foot.y - edge * ManagerBatterPresentation.footY(frame: batterFrame) / 512,
@@ -382,6 +405,12 @@ import SwiftUI
     }
 
     private func pitchContact(in size: CGSize) -> CGPoint {
+        if !isBunt, !reduceMotion, batterResult == .inPlay || batterResult == .foul {
+            let rect = batterRect(in: size), unit = rect.width / 160
+            let left = battingSide == .left
+            return CGPoint(x: rect.midX + (left ? -53.9123 : 54.8) * unit,
+                           y: rect.minY + (133 - (left ? 41.49 : 47.5)) * unit)
+        }
         let catcher = DetailedFieldRules.positions[1]
         let target = InplayFieldProjection.point(catcher, size: size)
         return CGPoint(x: target.x, y: target.y - 8 * InplayFieldProjection.actorScale(catcher, size: size))
@@ -535,6 +564,7 @@ import SwiftUI
                 let board = InplayStadiumArt.draw(in: context, size: size, stadium: stadium)
                 let actors = sprites.actors(visual, time: time, reduced: reduceMotion)
                 for actor in actors.sorted(by: { $0.point.y > $1.point.y }) {
+                    if sprites.drawHitRun(actor, in: context, size: size) { continue }
                     drawActor(context, point: actor.point, motion: actor.motion, size: size, teamOwn: actor.teamOwn,
                               own: actor.own, number: actor.number, kind: actor.kind, colors: actor.colors)
                 }

@@ -66,12 +66,14 @@ struct InplayColors: Hashable, Sendable {
 }
 
 struct InplayCast {
+    var batterLeft: Bool?
     var defense: [String: InplayIdentity] = [:]
     var runners: [String: InplayIdentity] = [:]
 
     @MainActor static func manager(game: ManagerMatchGame, event: ManagerMatchEvent?,
                                    batting: ManagerMatchTeam, defending: ManagerMatchTeam) -> Self {
         var result = Self()
+        result.batterLeft = ManagerBatterPresentation.side(in: game, event: event) == .left
         for position in DetailedFieldRules.names {
             let id = position == "P" ? (event?.pitcherID ?? game.currentPitcherID(for: defending)) : defending.lineup.defense[position]
             if let id, let player = defending.player(id) {
@@ -100,8 +102,8 @@ struct InplayCast {
     /// a later half cannot appear on defense in an earlier one.
     @MainActor static func career(_ match: CareerMatch, half: Int, order: Int, runners: [DetailedRunner],
                                   own: PlayerAppearance, number: Int, live: Bool = false) -> Self {
-        guard let ledger = match.playerRecords else { return Self() }
-        var result = Self()
+        var result = Self(batterLeft: OpponentBatterSide.at(order: order) == .left)
+        guard let ledger = match.playerRecords else { return result }
         let defenseHome = half.isMultiple(of: 2)
         let team = defenseHome ? ledger.home : ledger.away
         let offense = defenseHome ? ledger.away : ledger.home

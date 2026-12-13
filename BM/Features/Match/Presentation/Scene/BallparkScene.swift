@@ -12,6 +12,7 @@ import SwiftUI
     private let catcher = SKSpriteNode()
     private let mitt = SKSpriteNode()
     private var pitcherFrames: [SKTexture] = []
+    private var swingLook: (appearance: PlayerAppearance, number: Int, left: Bool)?
     private var batterFrames: [SKTexture] = []
     private var catcherFrames: [SKTexture] = []
     private var mittFrames: [SKTexture] = []
@@ -398,6 +399,10 @@ import SwiftUI
         field.xScale = role == .pitcher && hand == "left" ? -1 : 1
         addChild(field)
         let style = appearance ?? PlayerAppearance(kit: kit)
+        swingLook = nil
+        if role == .batter, let left = cast.batterLeft {
+            swingLook = (teammateBatter?.appearance ?? style, teammateBatter == nil ? jerseyNumber : -1, left)
+        }
         if role == .batter {
             addBackgroundFielders(appearance: style, cast: cast)
         }
@@ -648,7 +653,26 @@ import SwiftUI
             y: (1 - pose.hand.y - pitcher.anchorPoint.y) * pitcher.size.height)
         return pitcher.convert(local, to: self)
     }
+    private func displaySwing(_ phase: Double) -> Bool {
+        guard let look = swingLook,
+              let art = HitRunArt.resolve(.swing(left: look.left, phase: phase),
+                                          appearance: look.appearance, number: look.number) else { return false }
+        // The barrel, not the centre of the sheet, meets the existing contact point.
+        let impact = MatchPresentation.batContact(action: "swing")
+        let unit = size.width * 0.0052
+        let barrelX = look.left ? -53.9123 : 54.8
+        let barrelY = look.left ? 41.49 : 47.5
+        batter.texture = art.texture
+        batter.warpGeometry = nil
+        batter.anchorPoint = HitRunArt.pivot
+        batter.xScale = 1
+        batter.size = CGSize(width: 160 * unit, height: 144 * unit)
+        batter.position = point(impact.x - barrelX * unit / size.width, impact.y + barrelY * unit / size.height)
+        return true
+    }
+
     private func batterMotion(_ phase: Double) {
+        if displaySwing(phase) { return }
         let pose = BatterSequencePose(phase: phase)
         batterPose(pose.frame)
         if pose.frame == 1 { batter.warpGeometry = BatterPlantMotion.geometry(progress: pose.plant) }
@@ -657,6 +681,7 @@ import SwiftUI
         batter.position.x += pose.travel * size.width * direction
     }
     private func batterPose(_ frame: Int) {
+        if frame < 4 && displaySwing(Double(frame)) { return }
         guard batterFrames.indices.contains(frame) else { return }
         batter.texture = batterFrames[frame]
         batter.warpGeometry = nil
