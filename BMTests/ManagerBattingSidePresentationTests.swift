@@ -107,7 +107,17 @@ import SwiftUI
             try ManagerMatchEngine.advancePlateAppearance(&saved, capturePresentation: true)
         }
         let play = try XCTUnwrap(saved.events.compactMap { $0.presentation?.play }.first)
-        let original = saved, replay = InplayReplay.field(play), layout = InplayFieldLayout.portrait
+        let original = saved, replay = InplayReplay.field(play)
+        for stadium in [StadiumIdentity.legacy, StadiumIdentity(homeTeamID: "pro-stars")] {
+            let layout = InplayStadiumArt.layout(for: stadium, requested: .portrait)
+            XCTAssertEqual(layout, stadium == .legacy ? .wide : .portrait)
+            try await checkFrozenFrame(replay, play: play, stadium: stadium, layout: layout)
+            XCTAssertEqual(saved, original)
+        }
+    }
+
+    private func checkFrozenFrame(_ replay: InplayReplay, play: MatchDetailedPlay,
+                                  stadium: StadiumIdentity, layout: InplayFieldLayout) async throws {
         let sprites = FieldReplaySprites(appearance: PlayerAppearance(), jerseyNumber: 27,
             ownPosition: "P", throwingHand: "right", ownTeamFielding: true)
         let routes = replay.backupRoutes
@@ -122,9 +132,9 @@ import SwiftUI
             for reduced in [false, true] {
                 let finished = time >= play.duration
                 let moving = InplayFieldScene(replay: replay, sprites: sprites, prepared: fullImages,
-                    scoreText: "실제 기록", stadium: .legacy, backupRoutes: routes, layout: layout)
+                    scoreText: "실제 기록", stadium: stadium, backupRoutes: routes, layout: layout)
                 let still = InplayFieldScene(replay: replay, sprites: sprites, prepared: prepared,
-                    scoreText: "실제 기록", stadium: .legacy, backupRoutes: routes, layout: layout)
+                    scoreText: "실제 기록", stadium: stadium, backupRoutes: routes, layout: layout)
                 moving.setReduced(reduced); still.setReduced(reduced)
                 await moving.preload(displayTime: time, finished: finished)
                 await still.preload(displayTime: time, finished: finished)
@@ -136,7 +146,7 @@ import SwiftUI
                 XCTAssertEqual(still.hitSafeVisible, moving.hitSafeVisible)
                 XCTAssertGreaterThan(still.visibleActorCount, 0)
                 XCTAssertEqual(still.fallbackTextures, 0, "The final frame must not request 0-second poses during preload.")
-                XCTAssertEqual(saved, original)
+                XCTAssertEqual(replay.duration, play.duration)
             }
         }
     }
@@ -322,5 +332,155 @@ extension ManagerBattingSidePresentationTests {
                 XCTAssertTrue(other.contains { $0.kind == "runner" && $0.point.distance(to: DetailedFieldRules.bases[base]) < 0.001 })
             }
         }
+    }
+}
+
+extension ManagerBattingSidePresentationTests {
+    private func defensivePlay(power: Double, angle: Double, direction: Double,
+                               third: FieldRunnerProfile? = nil) -> MatchDetailedPlay {
+        let shot = MatchBattedBall.make(quality: 0.4, contact: 50, power: power, bunt: false,
+            speedDraw: 0.5, angleDraw: angle, directionDraw: direction)
+        let runners: [FieldRunnerProfile?] = [nil, nil, third]
+        let batter = FieldRunnerProfile(speed: 20)
+        var play = shot.kind.airborne
+            ? DetailedFieldRules.resolveFly(half: 0, order: 0, landing: shot.landing, flight: shot.flight,
+                runners: runners, batter: batter, outs: 0, stats: nil, defending: false, ownBatter: false, relayEnabled: true)
+            : DetailedFieldRules.resolve(half: 0, order: 0, landing: shot.landing, flight: shot.flight,
+                runners: runners, batter: batter, outs: 0, stats: nil, defending: false, ownBatter: false, doublePlayEnabled: true)
+        play.battedBall = shot
+        play.version = 5
+        play.ball = shot.nodes + play.ball.filter { $0.at > shot.flight }
+        return play
+    }
+
+    func testFiveDefensiveClipsUseSavedClockAndProjectedContacts() async throws {
+        let plays: [(FieldingMotion.Technique, MatchDetailedPlay)] = [
+            (.ground, defensivePlay(power: 50, angle: 0.05, direction: 0.23)),
+            (.backhand, defensivePlay(power: 30, angle: 0.05, direction: 0)),
+            (.high, defensivePlay(power: 60, angle: 0.82, direction: 0.44)),
+            (.slide, defensivePlay(power: 60, angle: 0.76, direction: 0.48)),
+            (.dive, defensivePlay(power: 70, angle: 0.75, direction: 0.24))
+        ]
+        for (technique, original) in plays {
+            let play = try JSONDecoder().decode(MatchDetailedPlay.self, from: JSONEncoder().encode(original))
+            try play.validate()
+            let catchPose = try XCTUnwrap(FieldingMotion.pose(play, time: play.pickupAt), technique.rawValue)
+            XCTAssertEqual(catchPose.technique, technique)
+            XCTAssertEqual(catchPose.frame, 8)
+            let replay = InplayReplay.field(play), routes = replay.backupRoutes
+            let sprites = FieldReplaySprites(appearance: PlayerAppearance.creationDefault.wearing(teamID: "pro-stars"),
+                jerseyNumber: 27, ownPosition: DetailedFieldRules.names[play.fielder],
+                throwingHand: "right", ownTeamFielding: true)
+            let requests = await sprites.requests(duration: replay.duration, reduced: false, layout: .portrait,
+                actorsAt: { replay.actors(sprites, time: $0, reduced: false, finished: false, backupRoutes: routes) })
+            let selected = try XCTUnwrap(requests).filter { $0.value.frame.file == FieldingArt.file }
+            XCTAssertGreaterThan(selected.count, 12)
+            let rendered = await FieldRasterArt.prepare(selected)
+            let prepared = try XCTUnwrap(rendered)
+            XCTAssertEqual(prepared.images.count, selected.count)
+            let scene = InplayFieldScene(replay: replay, sprites: sprites, prepared: prepared,
+                scoreText: "IN PLAY", stadium: StadiumIdentity(homeTeamID: "pro-stars"), backupRoutes: routes, layout: .portrait)
+            let size = scene.size
+            XCTAssertEqual(size, InplayFieldLayout.portrait.sceneSize)
+            let ground = play.releaseAt > play.pickupAt
+            let times = [play.pickupAt - 0.27, play.pickupAt, play.pickupAt + 0.15,
+                         ground ? play.releaseAt : play.pickupAt + 0.34]
+            var frames: [UIImage] = []
+            for time in times {
+                let actors = replay.actors(sprites, time: time, reduced: false, finished: false, backupRoutes: routes)
+                let actor = actors[play.fielder], motion = actor.motion
+                let sample = try XCTUnwrap(FieldRasterArt.samples(motion, kind: actor.kind, left: false).first)
+                XCTAssertEqual(sample.frame.action, technique.rawValue)
+                let point = InplayFieldProjection.point(actor.point, size: size)
+                let scale = InplayFieldProjection.actorScale(actor.point, size: size)
+                let ball = FieldBallPresentation.point(play, time: time, size: size, leftIndex: nil)
+                scene.display(time: time, finished: false)
+                XCTAssertEqual(scene.actorPositions[play.fielder].x, point.x, accuracy: 0.001)
+                XCTAssertEqual(scene.actorPositions[play.fielder].y, size.height - point.y, accuracy: 0.001)
+                XCTAssertEqual(scene.ballPosition.x, ball.x, accuracy: 0.001)
+                XCTAssertEqual(scene.ballPosition.y, size.height - ball.y, accuracy: 0.001)
+                if time >= play.pickupAt {
+                    let throwing = ground && time >= play.pickupAt + (play.releaseAt - play.pickupAt) * 5 / 14
+                    XCTAssertEqual(motion.ballInThrowingHand, throwing)
+                    for left in [false, true] {
+                        let offset = try XCTUnwrap(FieldRasterArt.contact(motion, kind: "fielder", left: left, hand: throwing))
+                        let actual = FieldBallPresentation.point(play, time: time, size: size, leftIndex: left ? play.fielder : nil)
+                        XCTAssertEqual(actual.x, point.x + offset.x * scale, accuracy: 0.01)
+                        XCTAssertEqual(actual.y, point.y + offset.y * scale, accuracy: 0.01)
+                    }
+                }
+                let projected = CGPoint(x: 96 + (ball.x - point.x) * 4 / scale, y: 136 + (ball.y - point.y) * 4 / scale)
+                let canvas = Canvas { context, _ in
+                    _ = FieldRasterArt.draw(in: context, at: CGPoint(x: 96, y: 136), scale: 4, motion: motion,
+                        kind: "fielder", kit: 0x233976, skin: actor.colors.skin, hair: actor.colors.hair, number: 27,
+                        left: false, selected: false, out: false, style: sprites.appearance.uniformStyle, prepared: prepared)
+                    let ballRect = CGRect(x: projected.x - 5, y: projected.y - 5, width: 10, height: 10)
+                    context.fill(Path(ellipseIn: ballRect), with: .color(.white))
+                }.frame(width: 192, height: 156).background(Color(red: 0.23, green: 0.49, blue: 0.35))
+                let renderer = ImageRenderer(content: canvas)
+                renderer.scale = 2
+                frames.append(try XCTUnwrap(renderer.uiImage))
+            }
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 2
+            let strip = UIGraphicsImageRenderer(size: CGSize(width: 768, height: 156), format: format).image { _ in
+                for (i, frame) in frames.enumerated() { frame.draw(at: CGPoint(x: 192 * i, y: 0)) }
+            }
+            let proof = XCTAttachment(image: strip)
+            proof.name = "defense-five-" + technique.rawValue
+            proof.lifetime = .keepAlways
+            add(proof)
+            XCTAssertEqual(play, original)
+        }
+    }
+
+    func testDefensiveClipsExcludeMissesLegacyAndTagUpThrows() throws {
+        var miss = defensivePlay(power: 60, angle: 0.74, direction: 0.47)
+        XCTAssertEqual(miss.fly?.caught, false)
+        XCTAssertNil(FieldingMotion.pose(miss, time: miss.pickupAt))
+        miss.battedBall = nil
+        XCTAssertNil(FieldingMotion.pose(miss, time: miss.pickupAt))
+        var ground = defensivePlay(power: 30, angle: 0.05, direction: 0)
+        let before = FieldBallPresentation.point(ground, time: ground.pickupAt - 0.001, size: .init(width: 390, height: 585), leftIndex: nil)
+        let caught = FieldBallPresentation.point(ground, time: ground.pickupAt, size: .init(width: 390, height: 585), leftIndex: nil)
+        XCTAssertLessThan(hypot(before.x - caught.x, before.y - caught.y), 1)
+        ground.battedBall = nil
+        XCTAssertNil(FieldingMotion.pose(ground, time: ground.pickupAt))
+        let tag = defensivePlay(power: 70, angle: 0.75, direction: 0.24, third: FieldRunnerProfile(speed: 100))
+        XCTAssertGreaterThan(tag.releaseAt, tag.pickupAt)
+        XCTAssertEqual(FieldingMotion.pose(tag, time: tag.pickupAt)?.technique, .high)
+        XCTAssertNil(FieldingMotion.pose(tag, time: tag.releaseAt))
+        let opposite = defensivePlay(power: 70, angle: 0.75, direction: 0.76)
+        let pose = try XCTUnwrap(FieldingMotion.pose(opposite, time: opposite.pickupAt))
+        XCTAssertEqual(pose.technique, .dive)
+        XCTAssertFalse(pose.mirrored)
+    }
+
+    func testRecordedManagerFieldingPreservesGameAndReplaysSameTechnique() throws {
+        let template = try game(recorded: true)
+        for seed in 17...23 {
+            var live = try ManagerMatchEngine.make(fixture: template.fixture, home: template.home, away: template.away,
+                rules: template.rules, seed: UInt64(seed))
+            for _ in 0..<48 where !live.complete {
+                try ManagerMatchEngine.advancePlateAppearance(&live, capturePresentation: true)
+                guard let play = live.events.last?.presentation?.play,
+                      let pose = FieldingMotion.pose(play, time: play.pickupAt) else { continue }
+                let saved = try JSONDecoder().decode(ManagerMatchGame.self, from: JSONEncoder().encode(live))
+                let event = try XCTUnwrap(saved.events.last)
+                let stored = try XCTUnwrap(event.presentation?.play)
+                let home = !event.half.isMultiple(of: 2)
+                let cast = InplayCast.manager(game: saved, event: event, batting: home ? saved.home : saved.away,
+                    defending: home ? saved.away : saved.home)
+                let replay = InplayReplay.field(stored)
+                let sprites = FieldReplaySprites(appearance: PlayerAppearance(), jerseyNumber: 17,
+                    ownPosition: nil, throwingHand: "right", ownTeamFielding: true, cast: cast)
+                let actors = replay.actors(sprites, time: stored.pickupAt, reduced: false, finished: false, backupRoutes: replay.backupRoutes)
+                XCTAssertEqual(actors[stored.fielder].motion.defense, pose)
+                XCTAssertEqual(saved, live)
+                try saved.validate()
+                return
+            }
+        }
+        XCTFail("저장된 감독 경기에서 적용 가능한 수비 동작을 찾지 못함")
     }
 }

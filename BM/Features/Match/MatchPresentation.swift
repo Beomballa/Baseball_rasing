@@ -183,6 +183,7 @@ enum MatchArt {
     static func resetCacheForVerification() {cache.removeAllObjects();cacheMetrics.reset()}
     #endif
     static func samples(_ motion:FieldSpriteMotion,kind:String,left:Bool) -> [Sample] {
+        if kind == "fielder", let pose = motion.defense, let sample = FieldingArt.sample(pose, left: left) { return [sample] }
         let direction=left ? (8-motion.facing.rawValue)%8:motion.facing.rawValue
         guard let sheet=indexedFrames?[kind]?[directions[direction]] else {return []}
         let p=max(0,min(1,motion.progress))
@@ -336,6 +337,10 @@ enum MatchArt {
             c.draw(crop,in:CGRect(x:0,y:0,width:w,height:h));return true
         }
         guard ok else {return nil}
+        if f.file == FieldingArt.file {
+            FieldingArt.tint(&bytes, request: request)
+            return rasterImage(bytes, width: w, height: h, format: format)
+        }
         var bounds=[(Int,Int)](repeating:(0,0),count:h)
         let pro = request.style?.pro != nil
         let catcher = f.file.hasPrefix("catcher-")
@@ -431,6 +436,9 @@ enum MatchArt {
             PlayerMotionArt.drawNumber(number,at:center,angle:0,mirrored:request.mirrored,unit:max(2,w/70),
                 ink:ink,outline:GameUniformStyle.outline(for:ink),eligible:backCloth,bytes:&bytes,width:w,height:h)
         }
+        return rasterImage(bytes, width: w, height: h, format: format)
+    }
+    nonisolated private static func rasterImage(_ bytes: [UInt8], width w: Int, height h: Int, format: UInt32) -> UIImage? {
         guard let provider=CGDataProvider(data:Data(bytes) as CFData),let cg=CGImage(width:w,height:h,bitsPerComponent:8,bitsPerPixel:32,bytesPerRow:w*4,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGBitmapInfo(rawValue:format),provider:provider,decode:nil,shouldInterpolate:false,intent:.defaultIntent) else {return nil}
         return UIImage(cgImage:cg)
     }
@@ -1078,13 +1086,15 @@ struct FieldSpriteMotion {
     var relayTransfer=false
     var runnerStride:FieldRunnerStride? = nil
     var hitRun: HitRunFrame?
+    var defense: FieldingMotion?
     var ballInThrowingHand:Bool {
-        [.windup,.release].contains(stage) || (relayTransfer && stage == .gather && progress>=0.5)
+        if let defense { return defense.throwing }
+        return [.windup,.release].contains(stage) || (relayTransfer && stage == .gather && progress>=0.5)
     }
 
     var bodyOffset:CGPoint {
         // These frames already articulate knees/hips and anchor the contact cleat to the bag.
-        if runnerPose == .slide || baseReceive != .none || errorPose != .none || relayTransfer {return .zero}
+        if defense != nil || runnerPose == .slide || baseReceive != .none || errorPose != .none || relayTransfer {return .zero}
         if let stride=runnerStride {
             let lift=0.38*pow(sin(stride.angle),2)*stride.weight
             let lean=runnerPose == .accelerate ? 0.85 : runnerPose == .decelerate ? -0.40 : 0.40
@@ -1279,6 +1289,7 @@ enum FieldSpriteAnimation {
     static func motion(_ play:MatchDetailedPlay,index:Int,time:Double) -> FieldSpriteMotion {
         if let error=FieldMisplayAnimation.motion(play,index:index,time:time) {return error}
         var result=fieldingMotion(play,index:index,time:time)
+        if index == play.fielder { result.defense = FieldingMotion.pose(play, time: time) }
         // An outgoing pivot owns its gather/windup; do not replace a double-play throw.
         guard ![FieldSpriteStage.windup,.release,.followThrough].contains(result.stage) else {return result}
         var receive:(at:Double,control:Double,force:Bool,runner:Int?)?
@@ -1674,11 +1685,22 @@ enum InplayFieldProjection {
     static func point(_ play:MatchDetailedPlay,time:Double,size:CGSize,leftIndex:Int?) -> CGPoint {
         let raw=InplayFieldProjection.point(FieldNode.sample(play.ball,at:time),size:size)
         var offset=handOffset(play,time:time,size:size,leftIndex:leftIndex)
-        if let segment=zip(play.ball,play.ball.dropFirst()).first(where:{time >= $0.0.at && time < $0.1.at && $0.0.point != $0.1.point}) {
+        // The last sampled bounce can differ from the same landing by a rounding bit.
+        // While grounded, follow the glove and transfer, never interpolate to the release hand.
+        let handlingGrounder = time >= play.flight && time < play.releaseAt &&
+            play.battedBall?.kind == .ground && FieldingMotion.pose(play, time: time) != nil
+        if !handlingGrounder, let segment=zip(play.ball,play.ball.dropFirst()).first(where:{time >= $0.0.at && time < $0.1.at && $0.0.point != $0.1.point}) {
             let a=handOffset(play,time:segment.0.at,size:size,leftIndex:leftIndex)
             let b=handOffset(play,time:segment.1.at,size:size,leftIndex:leftIndex)
             let f=(time-segment.0.at)/max(0.001,segment.1.at-segment.0.at)
             offset=CGPoint(x:a.x+(b.x-a.x)*f,y:a.y+(b.y-a.y)*f)
+        }
+        // Ground balls can wait at the landing point while the defender closes the last step.
+        // Ease the visual offset into the glove instead of jumping sideways at possession.
+        if handlingGrounder, time < play.pickupAt, time > play.pickupAt - 0.16 {
+            let contact = handOffset(play, time: play.pickupAt, size: size, leftIndex: leftIndex)
+            let progress = (play.pickupAt - time) / min(0.16, play.pickupAt - play.flight)
+            offset = CGPoint(x: contact.x * (1 - progress), y: contact.y * (1 - progress))
         }
         return CGPoint(x:raw.x+offset.x,y:raw.y+offset.y-FieldReplayPresentation.lift(play,time:time,height:size.height))
     }

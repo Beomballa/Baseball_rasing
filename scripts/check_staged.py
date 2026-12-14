@@ -39,6 +39,8 @@ ART_HASHES.update({
     'BM/Resources/MatchArt/pitcher-delivery-back-v171-prep-midpoints.json': '5fe3a92f993125cb245e6da9642bf810c1dbaf26edcbb50d708029afb8d1fc18',
     'BM/Resources/MatchArt/pitcher-delivery-back-v171-prep-midpoints.png': '01a979cdb9bcba17095c7bb88e5b1fef1d7431a750e1a809957ba3a813e4a8f1',
     'BM/Resources/MatchArt/batter-inplay-v09.png': '90f661bbb7f2ea1dfb750b62d8cefdd551e1510f9d9d614b9279590d9c1c6030',
+    'BM/Resources/MatchArt/defense-five-v1.json': '87bd3536c69e82c0e968e2b889cb001d5fe8b1a556723b54a9cfbac61a48fde4',
+    'BM/Resources/MatchArt/defense-five-v1.png': 'ebf220e641c8776925f49ca01f208afb50107be68f0088bb4d7dfbeaa736b6f7',
     'BM/Resources/MatchArt/pitcher-inplay-v7-back.png': 'd9967950dba56affbac8662e218a4983ee39709cfc329682bf932b3ab132c2f4',
     'BM/Resources/MatchArt/pitcher-inplay-v7-front.png': 'ccc558aa1453b89e8a06a88d86c4d76a0376c7be0745ca4623e66fcbe9163d8c',
     'BM/Resources/MatchArt/pitcher-inplay-v7.json': '410a9b46a20b0281f6121ac3e0f0e16ce1e9d3519324f4e4f3cfafeada5a6344',
