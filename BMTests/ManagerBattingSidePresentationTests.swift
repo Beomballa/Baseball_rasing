@@ -154,6 +154,42 @@ import SwiftUI
 }
 
 extension ManagerBattingSidePresentationTests {
+    func testSwingKeepsPitchedBallOnContactForBothBoxesAndClearsReachOnCancel() throws {
+        let play = defensivePlay(power: 50, angle: 0.05, direction: 0.23)
+        for left in [false, true] {
+            let scene = BallparkScene(size: .init(width: 320, height: 320))
+            scene.configure(hand: "right", kit: 1, role: .batter, cast: InplayCast(batterLeft: left))
+            let node = try XCTUnwrap(scene.childNode(withName: "animatedBatter") as? SKSpriteNode)
+            let ball = try XCTUnwrap(scene.childNode(withName: "baseball"))
+            let foot = node.position
+            let view = SKView(frame: CGRect(origin: .zero, size: scene.size))
+            view.presentScene(scene)
+            scene.isPaused = true
+            defer { view.presentScene(nil) }
+            for (index, x) in [0.15, 0.5, 0.85].enumerated() {
+                let timeline = MatchInputTimeline(windup: 0.3, duration: 1)
+                XCTAssertTrue(scene.demonstrate(reduceMotion: false, x: x, y: 1 - x, inputTimeline: timeline))
+                scene.finishBat(action: "swing", outcome: "범타", reduced: false, fieldPlay: play, completion: {})
+                scene.advanceDelivery(at: timeline.contactAt - 0.00001)
+                let lastPitch = ball.position
+                scene.advanceDelivery(at: timeline.contactAt)
+                XCTAssertFalse(ball.isHidden)
+                XCTAssertEqual(ball.position.x, lastPitch.x, accuracy: 0.05)
+                XCTAssertEqual(ball.position.y, lastPitch.y, accuracy: 0.05)
+                XCTAssertEqual(node.position, foot)
+                XCTAssertNotNil(node.warpGeometry)
+                let image = try XCTUnwrap(view.texture(from: scene)?.cgImage())
+                let proof = XCTAttachment(image: UIImage(cgImage: image))
+                proof.name = "swing-contact-\(left ? "L" : "R")-\(index)"
+                proof.lifetime = .keepAlways
+                add(proof)
+                scene.cancelDelivery()
+                XCTAssertNil(node.warpGeometry)
+                XCTAssertNil(scene.fieldHandoff)
+            }
+        }
+    }
+
     func testV09CareerHitAndHomerBothBoxesKeepTheSameHitterFromContactToRunning() throws {
         let fixture = InplayIntegrationTests()
         var match = fixture.makeMatch()
@@ -268,6 +304,36 @@ extension ManagerBattingSidePresentationTests {
         var frames: [UIImage] = []
         let name = "v09-\(mode)-\(left ? "L" : "R")-\(hr ? "homer" : "single")"
         let release = hr ? 1.0 : 0.62
+        if mode == "manager" {
+            XCTAssertEqual(sprites.swingContact(reduced: false), left)
+            XCTAssertNil(sprites.swingContact(reduced: true))
+            scene.display(time: 0, finished: false)
+            let barrel = HitRunArt.fieldContact(left: left, size: scene.size)
+            XCTAssertEqual(scene.ballPosition.x, barrel.x, accuracy: 0.001)
+            XCTAssertEqual(scene.size.height - scene.ballPosition.y, barrel.y, accuracy: 0.001)
+            let startPoint = scene.ballPosition
+            scene.setEffectsReduced(true)
+            XCTAssertEqual(scene.ballPosition, startPoint, "저전력 효과 제한 시에도 접촉점 유지")
+            scene.setEffectsReduced(false)
+            let trail = InplayBallTrail.points(replay: replay, time: 0.02, size: scene.size, leftIndex: nil, swingLeft: left)
+            let first = try XCTUnwrap(trail.first)
+            XCTAssertEqual(first.x, barrel.x, accuracy: 0.001)
+            XCTAssertEqual(first.y, barrel.y, accuracy: 0.001)
+            XCTAssertEqual(replay.ballPoint(time: 0.5, size: scene.size, leftIndex: nil, swingLeft: left),
+                           replay.ballPoint(time: 0.5, size: scene.size, leftIndex: nil))
+        }
+        for size in [InplayFieldLayout.portrait.sceneSize, InplayFieldLayout.wide.sceneSize] {
+            var previousX = 0.0
+            for tick in 0...Int(min(1.6, touch) * 120) {
+                let time = Double(tick) / 120
+                let actors = replay.actors(sprites, time: time, reduced: false, finished: false, backupRoutes: routes)
+                let actor = try XCTUnwrap(actors.first { $0.motion.hitRun != nil })
+                let pose = try XCTUnwrap(actor.motion.hitRun)
+                let x = pose.foot(at: actor.point, size: size).x
+                XCTAssertGreaterThanOrEqual(x + 0.0001, previousX, "\(name) at \(time)")
+                previousX = x
+            }
+        }
         let times = [0, 0.19, 0.4, release, release + 0.18, (release + touch) / 2, touch, touch + 0.26]
         for time in times {
             let actors = replay.actors(sprites, time: time, reduced: false, finished: false, backupRoutes: routes)
@@ -383,6 +449,35 @@ extension ManagerBattingSidePresentationTests {
             let size = scene.size
             XCTAssertEqual(size, InplayFieldLayout.portrait.sceneSize)
             let ground = play.releaseAt > play.pickupAt
+            let end = min(play.duration, play.releaseAt + 0.40)
+            let begin = max(0, play.pickupAt - 0.47)
+            var previousFrame = -1
+            var observed: [(Double, CGPoint)] = []
+            for tick in 0...Int((end - begin) * 120) {
+                let time = begin + Double(tick) / 120
+                let motion = FieldSpriteAnimation.motion(play, index: play.fielder, time: time)
+                let pose = try XCTUnwrap(motion.defense)
+                XCTAssertEqual(pose.technique, technique)
+                XCTAssertGreaterThanOrEqual(pose.frame, previousFrame)
+                previousFrame = pose.frame
+                scene.display(time: time, finished: false)
+                observed.append((time, scene.ballPosition))
+                guard time >= play.pickupAt, !ground || time <= play.releaseAt else { continue }
+                let at = FieldNode.sample(play.fielders[play.fielder], at: time)
+                let foot = InplayFieldProjection.point(at, size: size)
+                let unit = InplayFieldProjection.actorScale(at, size: size)
+                for left in [false, true] {
+                    let contact = try XCTUnwrap(FieldRasterArt.contact(motion, kind: "fielder", left: left,
+                                                                      hand: motion.ballInThrowingHand))
+                    let ball = FieldBallPresentation.point(play, time: time, size: size, leftIndex: left ? play.fielder : nil)
+                    XCTAssertEqual(ball.x, foot.x + contact.x * unit, accuracy: 0.01)
+                    XCTAssertEqual(ball.y, foot.y + contact.y * unit, accuracy: 0.01)
+                }
+            }
+            for (time, point) in observed.reversed() {
+                scene.display(time: time, finished: false)
+                XCTAssertEqual(scene.ballPosition, point)
+            }
             let times = [play.pickupAt - 0.27, play.pickupAt, play.pickupAt + 0.15,
                          ground ? play.releaseAt : play.pickupAt + 0.34]
             var frames: [UIImage] = []

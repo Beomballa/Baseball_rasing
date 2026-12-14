@@ -59,6 +59,32 @@ struct HitRunFrame: Equatable {
         return Self(left: left, index: index)
     }
 
+    /// Only the exposed bat extends beyond columns 52/108 in the two contact frames.
+    /// Keep the hands, uniform and planted feet fixed while reaching the pitch.
+    @MainActor func contactGrid(from base: CGPoint, to target: CGPoint) -> SKWarpGeometryGrid? {
+        guard index == 16 || index == 17 else { return nil }
+        let hinge = left ? 52.0 : 108.0
+        let tip = 80 + HitRunArt.barrel(left: left).x
+        let direction = left ? -1.0 : 1.0
+        let reach = max(6, abs(tip - hinge) + direction * (target.x - base.x) / HitRunArt.closeUnit)
+        let rise = (base.y - target.y) / HitRunArt.closeUnit
+        // Preserve the bat length on inside pitches. Fade back on the follow-through.
+        let length = min(37, hypot(reach, rise))
+        let weight = index == 16 ? 1.0 : 0.5
+        var source: [SIMD2<Float>] = [], result: [SIMD2<Float>] = []
+        for y in [0.0, 1.0] {
+            for x in [0.0, hinge, 160.0] {
+                let exposed = max(0, direction * (x - hinge))
+                let normalized = SIMD2(Float(x / 160), Float(y))
+                source.append(normalized)
+                let dx = direction * exposed * (reach / length - 1) * weight
+                let dy = exposed * rise / length * weight
+                result.append(normalized + SIMD2(Float(dx / 160), Float(dy / 144)))
+            }
+        }
+        return SKWarpGeometryGrid(columns: 2, rows: 1, sourcePositions: source, destinationPositions: result)
+    }
+
     static func field(_ runner: DetailedRunner, left: Bool, homeRun: Bool, time: Double,
                       motion: FieldSpriteMotion, reduced: Bool) -> Self? {
         guard !reduced, runner.from == 0, runner.destination >= 1,
@@ -105,7 +131,16 @@ struct HitRunFrame: Equatable {
     func foot(at point: FieldPoint, size: CGSize) -> CGPoint {
         let box = InplayFieldProjection.point(.init(x: left ? 1.8 : -1.8, y: -0.7), size: size)
         let runner = InplayFieldProjection.point(point, size: size)
-        return CGPoint(x: box.x + (runner.x - box.x) * leavingBox, y: box.y + (runner.y - box.y) * leavingBox)
+        // A left-handed hitter starts on the first-base side of the saved home origin.
+        // Join the route tangentially instead of stepping back toward the plate.
+        var targetX = runner.x
+        if left, point.y < DetailedFieldRules.bases[1].y {
+            let home = InplayFieldProjection.point(DetailedFieldRules.bases[0], size: size)
+            let lead = box.x - home.x
+            let advance = max(0, runner.x - home.x)
+            if advance < 2 * lead { targetX = box.x + advance * advance / (4 * lead) }
+        }
+        return CGPoint(x: box.x + (targetX - box.x) * leavingBox, y: box.y + (runner.y - box.y) * leavingBox)
     }
 
     func bat(size: CGSize) -> (point: CGPoint, angle: Double, alpha: Double, scale: Double)? {
@@ -129,6 +164,20 @@ struct HitRunFrame: Equatable {
 /// Slots 160...189 are the two 3×5 number masks, painted underneath the swinging arms.
 @MainActor final class HitRunArt {
     static let pivot = CGPoint(x: 0.5, y: 11.0 / 144)
+    static let closeUnit = 0.0052
+    static func barrel(left: Bool) -> CGPoint {
+        CGPoint(x: left ? -53.9123 : 54.8, y: left ? 41.49 : 47.5)
+    }
+
+    static func fieldContact(left: Bool, size: CGSize) -> CGPoint {
+        let stance = ManagerBatterPresentation.stance(for: left ? .left : .right)
+        let foot = InplayFieldProjection.point(stance, size: size)
+        let scale = InplayFieldProjection.actorScale(stance, size: size)
+        let unit = rect(foot: foot, scale: scale).width / 160
+        let tip = barrel(left: left)
+        return CGPoint(x: foot.x + tip.x * unit, y: foot.y - tip.y * unit)
+    }
+
     static func rect(foot: CGPoint, scale: Double) -> CGRect {
         let unit = 0.36 * scale
         return CGRect(x: foot.x - 80 * unit, y: foot.y - 133 * unit, width: 160 * unit, height: 144 * unit)

@@ -2,7 +2,7 @@ import SwiftUI
 
 @MainActor enum InplayBallTrail {
     /// 현재 이동 구간의 지난 위치만 잇는다. 포구/보유 때와 새 송구 사이를 가로지르지 않는다.
-    static func points(replay:InplayReplay,time:Double,size:CGSize,leftIndex:Int?) -> [CGPoint] {
+    static func points(replay:InplayReplay,time:Double,size:CGSize,leftIndex:Int?,swingLeft:Bool? = nil) -> [CGPoint] {
         let start:Double
         switch replay {
         case .field(let play):
@@ -15,7 +15,7 @@ import SwiftUI
             start=max(0,time-0.14)
         }
         guard time > start else {return []}
-        var points=(0...7).map {replay.ballPoint(time:start+(time-start)*Double($0)/7,size:size,leftIndex:leftIndex)}
+        var points=(0...7).map {replay.ballPoint(time:start+(time-start)*Double($0)/7,size:size,leftIndex:leftIndex,swingLeft:swingLeft)}
         var length=zip(points,points.dropFirst()).reduce(0.0) {total,pair in
             total+hypot(pair.1.x-pair.0.x,pair.1.y-pair.0.y)
         }

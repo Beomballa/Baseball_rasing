@@ -67,6 +67,7 @@ struct InplayColors: Hashable, Sendable {
 
 struct InplayCast {
     var batterLeft: Bool?
+    var startsAtBarrel = false
     var defense: [String: InplayIdentity] = [:]
     var runners: [String: InplayIdentity] = [:]
 
@@ -74,6 +75,7 @@ struct InplayCast {
                                    batting: ManagerMatchTeam, defending: ManagerMatchTeam) -> Self {
         var result = Self()
         result.batterLeft = ManagerBatterPresentation.side(in: game, event: event) == .left
+        result.startsAtBarrel = event?.pitches.last == .inPlay && event?.tactics?.attack != .bunt
         for position in DetailedFieldRules.names {
             let id = position == "P" ? (event?.pitcherID ?? game.currentPitcherID(for: defending)) : defending.lineup.defense[position]
             if let id, let player = defending.player(id) {

@@ -406,10 +406,7 @@ import SwiftUI
 
     private func pitchContact(in size: CGSize) -> CGPoint {
         if !isBunt, !reduceMotion, batterResult == .inPlay || batterResult == .foul {
-            let rect = batterRect(in: size), unit = rect.width / 160
-            let left = battingSide == .left
-            return CGPoint(x: rect.midX + (left ? -53.9123 : 54.8) * unit,
-                           y: rect.minY + (133 - (left ? 41.49 : 47.5)) * unit)
+            return HitRunArt.fieldContact(left: battingSide == .left, size: size)
         }
         let catcher = DetailedFieldRules.positions[1]
         let target = InplayFieldProjection.point(catcher, size: size)
@@ -570,7 +567,9 @@ import SwiftUI
                 }
                 InplayStadiumArt.drawScore(time < visual.flight ? "IN PLAY" : "HOME RUN", in: context, size: size, board: board, homeRun: true)
                 if time <= visual.flight {
-                    PixelBaseball.draw(in: context, at: HomeRunPresentation.ballPoint(visual, time: time, size: size),
+                    let ball = InplayReplay.homeRun(visual).ballPoint(time: time, size: size, leftIndex: nil,
+                        swingLeft: sprites.swingContact(reduced: reduceMotion))
+                    PixelBaseball.draw(in: context, at: ball,
                                        diameter: max(6, size.width * 0.016))
                 }
             }

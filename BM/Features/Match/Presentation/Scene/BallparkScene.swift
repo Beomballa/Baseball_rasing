@@ -13,6 +13,7 @@ import SwiftUI
     private let mitt = SKSpriteNode()
     private var pitcherFrames: [SKTexture] = []
     private var swingLook: (appearance: PlayerAppearance, number: Int, left: Bool)?
+    private var swingImpact: CGPoint?
     private var batterFrames: [SKTexture] = []
     private var catcherFrames: [SKTexture] = []
     private var mittFrames: [SKTexture] = []
@@ -249,12 +250,17 @@ import SwiftUI
         if let finish = batFinish, now >= finish.at {
             batFinish = nil
             batterFlight = nil
+            let hit = finish.play != nil || finish.homeRun != nil || ["파울", "안타", "홈런", "범타"].contains(finish.outcome)
+            if hit, finish.action == "swing", swingLook != nil, contactAt > 0, !failedCatch, !bodyHit {
+                swingImpact = CGPoint(x: destination.x / size.width, y: 1 - destination.y / size.height)
+            }
+            let origin = swingImpact ?? MatchPresentation.batContact(action: finish.action)
             if finish.action != "watch" { batterPose(finish.action == "bunt" ? 5 : 2) }
             if finish.action == "swing" { batRecovery = now }
             if finish.action == "watch" { batterPose(0) }
             if finish.play != nil || finish.homeRun != nil {
                 startContact(
-                    finish.play, homeRun: finish.homeRun, origin: MatchPresentation.batContact(action: finish.action),
+                    finish.play, homeRun: finish.homeRun, origin: origin,
                     reduced: finish.reduced, arrival: finish.arrival, completion: finish.completion, startedAt: now)
             } else {
                 pitchStage = .received
@@ -262,7 +268,7 @@ import SwiftUI
                 if failedCatch || bodyHit {
                     showMissedCatch(reduced: finish.reduced)
                 } else if finish.outcome == "파울" {
-                    startFoul(origin: MatchPresentation.batContact(action: finish.action),
+                    startFoul(origin: origin,
                               bunt: finish.action == "bunt", reduced: finish.reduced, now: now)
                 } else if ["안타", "홈런", "범타"].contains(finish.outcome) {
                     GameSound.shared.contact()
@@ -273,8 +279,7 @@ import SwiftUI
                 if ["안타", "홈런", "범타"].contains(finish.outcome) {
                     ball.removeAllActions()
                     receivedBall.isHidden = true
-                    let barrel = MatchPresentation.batContact(action: finish.action)
-                    ball.position = point(barrel.x, barrel.y)
+                    ball.position = point(origin.x, origin.y)
                     ball.isHidden = false
                     ball.run(
                         .sequence([
@@ -654,20 +659,19 @@ import SwiftUI
         return pitcher.convert(local, to: self)
     }
     private func displaySwing(_ phase: Double) -> Bool {
-        guard let look = swingLook,
-              let art = HitRunArt.resolve(.swing(left: look.left, phase: phase),
-                                          appearance: look.appearance, number: look.number) else { return false }
+        guard let look = swingLook else { return false }
+        let frame = HitRunFrame.swing(left: look.left, phase: phase)
+        guard let art = HitRunArt.resolve(frame, appearance: look.appearance, number: look.number) else { return false }
         // The barrel, not the centre of the sheet, meets the existing contact point.
         let impact = MatchPresentation.batContact(action: "swing")
-        let unit = size.width * 0.0052
-        let barrelX = look.left ? -53.9123 : 54.8
-        let barrelY = look.left ? 41.49 : 47.5
+        let unit = size.width * HitRunArt.closeUnit
+        let barrel = HitRunArt.barrel(left: look.left)
         batter.texture = art.texture
-        batter.warpGeometry = nil
+        batter.warpGeometry = swingImpact.flatMap { frame.contactGrid(from: impact, to: $0) }
         batter.anchorPoint = HitRunArt.pivot
         batter.xScale = 1
         batter.size = CGSize(width: 160 * unit, height: 144 * unit)
-        batter.position = point(impact.x - barrelX * unit / size.width, impact.y + barrelY * unit / size.height)
+        batter.position = point(impact.x - barrel.x * unit / size.width, impact.y + barrel.y * unit / size.height)
         return true
     }
 
@@ -712,6 +716,7 @@ import SwiftUI
         pendingBatDecision = nil
         pitchReceipt = nil
         contactAt = 0
+        swingImpact = nil
         preparationPhase = 0
         pitchWindup = nil
         preparationTimeline = nil

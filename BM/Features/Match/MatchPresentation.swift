@@ -1939,6 +1939,10 @@ private struct InplayGraphicOverlay<Content:View>:View {
 }
 
 @MainActor struct FieldReplaySprites {
+    func swingContact(reduced: Bool) -> Bool? {
+        cast.startsAtBarrel && !reduced ? cast.batterLeft : nil
+    }
+
     typealias Actor=(point:FieldPoint,motion:FieldSpriteMotion,own:Bool,teamOwn:Bool,number:Int,out:Bool,kind:String,colors:InplayColors)
     let appearance:PlayerAppearance
     let jerseyNumber:Int
@@ -2422,7 +2426,8 @@ struct DetailedFieldReplayBoard:View {
                     let ownIndex=defenseOwn ? play.fielders.indices.first {index in ownPosition.map {DetailedFieldRules.names[index] == $0} ?? (play.ownDefense && index == play.fielder)}:nil
                     let leftIndex=throwingHand == "left" ? ownIndex:nil
                     @MainActor func ballPoint(_ t:Double) -> CGPoint {
-                        FieldBallPresentation.point(play,time:t,size:size,leftIndex:leftIndex)
+                        InplayReplay.field(play).ballPoint(time: t, size: size, leftIndex: leftIndex,
+                            swingLeft: sprites.swingContact(reduced: reduced))
                     }
                     let groundBall=point(FieldNode.sample(play.ball,at:time))
                     context.fill(Path(ellipseIn:CGRect(x:groundBall.x-3,y:groundBall.y-1,width:6,height:2)),with:.color(.black.opacity(0.4)))
@@ -3131,11 +3136,26 @@ final class FieldCacheMetrics:NSObject,NSCacheDelegate,@unchecked Sendable {
         case .homeRun(let h):sprites.actors(h,time:time,reduced:reduced)
         }
     }
-    func ballPoint(time:Double,size:CGSize,leftIndex:Int?) -> CGPoint {
+    func ballPoint(time:Double,size:CGSize,leftIndex:Int?, swingLeft: Bool? = nil) -> CGPoint {
+        let raw: CGPoint
+        let flight: Double
         switch self {
-        case .field(let p):FieldBallPresentation.point(p,time:time,size:size,leftIndex:leftIndex)
-        case .homeRun(let h):HomeRunPresentation.ballPoint(h,time:time,size:size)
+        case .field(let p):
+            raw = FieldBallPresentation.point(p,time:time,size:size,leftIndex:leftIndex)
+            flight = p.battedBall?.firstBounceAt ?? p.flight
+        case .homeRun(let h):
+            raw = HomeRunPresentation.ballPoint(h,time:time,size:size)
+            flight = h.flight
         }
+        // In the continuous spectator camera the pitch ends above home, at the bat.
+        // Retire the screen offset before the first bounce or catch.
+        let join = min(0.48, flight)
+        guard let swingLeft, join > 0, time < join else { return raw }
+        let tip = HitRunArt.fieldContact(left: swingLeft, size: size)
+        let home = InplayFieldProjection.point(DetailedFieldRules.bases[0], size: size)
+        let t = max(0, time / join)
+        let weight = 1 - t * t * (3 - 2 * t)
+        return CGPoint(x: raw.x + (tip.x - home.x) * weight, y: raw.y + (tip.y - home.y) * weight)
     }
 }
 
@@ -3468,9 +3488,11 @@ struct InplayStartupReadiness {
                                         homeRunStyle: event.celebrationKind)
             }
         }
-        ball.isHidden = !ballVisible;ball.position=convertPoint(replay.ballPoint(time:time,size:size,leftIndex:leftIndex))
+        let swingLeft = sprites.swingContact(reduced: reduced)
+        ball.isHidden = !ballVisible
+        ball.position = convertPoint(replay.ballPoint(time: time, size: size, leftIndex: leftIndex, swingLeft: swingLeft))
         for node in trail {node.isHidden=true}
-        let trace=effectsReduced ? []:InplayBallTrail.points(replay:replay,time:time,size:size,leftIndex:leftIndex)
+        let trace=effectsReduced ? []:InplayBallTrail.points(replay:replay,time:time,size:size,leftIndex:leftIndex,swingLeft:swingLeft)
         ballTrail.isHidden=trace.count < 2
         if trace.count >= 2 {
             let path=CGMutablePath();path.addLines(between:trace.map {convertPoint($0)});ballTrail.path=path
