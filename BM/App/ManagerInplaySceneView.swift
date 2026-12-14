@@ -332,7 +332,7 @@ import SwiftUI
             let pose = ManagerBatterPresentation.swing(pitch: pitch, result: batterResult,
                                                        left: battingSide == .left, reduced: reduceMotion)
             if let art = HitRunArt.resolve(pose, appearance: batterAppearance, number: batterNumber) {
-                context.draw(Image(uiImage: art.image).interpolation(.none), in: batterRect(in: size))
+                context.draw(Image(uiImage: art.image).interpolation(.low), in: batterRect(in: size))
                 return
             }
         }

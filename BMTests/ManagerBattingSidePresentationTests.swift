@@ -324,6 +324,7 @@ extension ManagerBattingSidePresentationTests {
         }
         for size in [InplayFieldLayout.portrait.sceneSize, InplayFieldLayout.wide.sceneSize] {
             var previousX = 0.0
+            var departure = [Int]()
             for tick in 0...Int(min(1.6, touch) * 120) {
                 let time = Double(tick) / 120
                 let actors = replay.actors(sprites, time: time, reduced: false, finished: false, backupRoutes: routes)
@@ -332,7 +333,11 @@ extension ManagerBattingSidePresentationTests {
                 let x = pose.foot(at: actor.point, size: size).x
                 XCTAssertGreaterThanOrEqual(x + 0.0001, previousX, "\(name) at \(time)")
                 previousX = x
+                if (33...42).contains(pose.index), departure.last != pose.index {
+                    departure.append(pose.index)
+                }
             }
+            XCTAssertEqual(departure, Array(33...42), "타석에서 첫 디딤까지 순서대로 재생")
         }
         let times = [0, 0.19, 0.4, release, release + 0.18, (release + touch) / 2, touch, touch + 0.26]
         for time in times {
@@ -577,5 +582,91 @@ extension ManagerBattingSidePresentationTests {
             }
         }
         XCTFail("저장된 감독 경기에서 적용 가능한 수비 동작을 찾지 못함")
+    }
+}
+
+extension ManagerBattingSidePresentationTests {
+    // Check the composited actor, before the shadow, separate ball and discarded bat
+    // could hide a disconnected part. A diagonal contact alone won't survive scaling.
+    private func assertSingleSilhouette(_ image: UIImage, _ name: String,
+                                        file: StaticString = #filePath, line: UInt = #line) throws {
+        let cg = try XCTUnwrap(image.cgImage)
+        let data = try XCTUnwrap(cg.dataProvider?.data)
+        let bytes = try XCTUnwrap(CFDataGetBytePtr(data))
+        XCTAssertEqual(cg.bitsPerPixel, 32)
+        let stride = cg.width + 2
+        var mask = [Bool](repeating: false, count: stride * (cg.height + 2))
+        var count = 0
+        for y in 0..<cg.height {
+            for x in 0..<cg.width where bytes[y * cg.bytesPerRow + 4 * x + 3] > 127 {
+                mask[(y + 1) * stride + x + 1] = true
+                count += 1
+            }
+        }
+        let first = try XCTUnwrap(mask.firstIndex(of: true), name, file: file, line: line)
+        var stack = [first]
+        mask[first] = false
+        let offsets = [-1, 1, -stride, stride]
+        while let index = stack.popLast() {
+            count -= 1
+            for delta in offsets where mask[index + delta] {
+                mask[index + delta] = false
+                stack.append(index + delta)
+            }
+        }
+        XCTAssertEqual(count, 0, "Detached sprite pixels in \(name)", file: file, line: line)
+    }
+
+    func testEveryFieldingPoseKeepsOneConnectedBody() async throws {
+        var requests: [String: FieldRasterArt.Request] = [:]
+        for technique in FieldingMotion.Technique.allCases {
+            for frame in 0..<28 {
+                let pose = FieldingMotion(technique: technique, frame: frame, mirrored: false)
+                let sample = try XCTUnwrap(FieldingArt.sample(pose, left: false))
+                let request = FieldRasterArt.Request(sample: sample, kit: 0x174469, skin: 0xb67945, hair: 0x251928,
+                    number: 27, back: false, style: nil, cut: 0)
+                requests[request.key] = request
+            }
+        }
+        XCTAssertEqual(requests.count, 140)
+        let prepared = await FieldRasterArt.prepare(requests)
+        let images = try XCTUnwrap(prepared).images
+        XCTAssertEqual(images.count, requests.count)
+        for (key, image) in images { try assertSingleSilhouette(image, key) }
+    }
+
+    func testSwingAndRunKeepHairCollarAndUniformConnectedInBothBoxes() throws {
+        var turns: [UIImage] = []
+        for cut in [0, 4] {
+            var look = PlayerAppearance.creationDefault.wearing(teamID: "pro-stars")
+            look.hairStyle = cut
+            for left in [false, true] {
+                // 107 is the dropped bat, 108 is the settled runner.
+                for index in 0...108 where index != 107 {
+                    let pose = HitRunFrame(left: left, index: index)
+                    let art = try XCTUnwrap(HitRunArt.resolve(pose, appearance: look, number: 24))
+                    try assertSingleSilhouette(art.image, "cut \(cut), left \(left), frame \(index)")
+                    if index == 16 {
+                        XCTAssertEqual(art.fieldTexture.filteringMode, .linear)
+                        XCTAssertEqual(art.texture.filteringMode, .nearest)
+                    }
+                    if left && (35...40).contains(index) { turns.append(art.image) }
+                }
+            }
+        }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 2
+        let strip = UIGraphicsImageRenderer(size: CGSize(width: 960, height: 288), format: format).image { context in
+            UIColor(red: 0.24, green: 0.48, blue: 0.37, alpha: 1).setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 960, height: 288))
+            context.cgContext.interpolationQuality = .none
+            for (i, image) in turns.enumerated() {
+                image.draw(at: CGPoint(x: (i % 6) * 160, y: (i / 6) * 144))
+            }
+        }
+        let proof = XCTAttachment(image: strip)
+        proof.name = "left-hitter-helmet-turn"
+        proof.lifetime = .keepAlways
+        add(proof)
     }
 }

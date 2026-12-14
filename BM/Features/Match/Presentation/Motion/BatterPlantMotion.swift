@@ -108,7 +108,7 @@ struct HitRunFrame: Equatable {
         let launch = min(homeRun ? 0.46 : 0.36, (touch - drop) * 0.5)
         if age < launch {
             let p = age / launch
-            return Self(left: left, index: 33 + Int(9 * p), leavingBox: p * p * (3 - 2 * p), batAge: age)
+            return Self(left: left, index: 33 + min(9, Int(10 * p)), leavingBox: p * p * (3 - 2 * p), batAge: age)
         }
         // From second onward the existing eight-direction runner owns slides and home plate.
         if runner.destination > 1, let second = runner.arrival(at: 2), time >= second - 0.12 { return nil }
@@ -118,7 +118,8 @@ struct HitRunFrame: Equatable {
         // Land on a planted sample at first. Never restart the gait at a corner.
         let cycles = max(1, ((touch - drop - launch) * (homeRun ? 1.53 : 2.06)).rounded())
         let delta = time - touch
-        let elapsed = motion.runnerPose == .decelerate ? delta * (1 - motion.arrivalProgress * 0.52) : delta
+        // Integrate a linear slowdown to rest without reversing the last step.
+        let elapsed = motion.runnerPose == .decelerate ? delta * (1 - motion.arrivalProgress * 0.5) : delta
         let phase = elapsed * cycles / (touch - drop - launch) + 0.09
         let step = Int((phase - floor(phase)) * 16)
         let startFrame: Int
@@ -199,6 +200,13 @@ struct HitRunFrame: Equatable {
         t.filteringMode = .nearest
         return t
     }()
+    // The close-up keeps hard pixel edges. A separate field sampler avoids losing
+    // thin contours as the runner shrinks, without mutating a live batting node.
+    lazy var fieldTexture: SKTexture = {
+        let texture = SKTexture(image: image)
+        texture.filteringMode = .linear
+        return texture
+    }()
     private init(_ image: UIImage) { self.image = image }
 
     static func resolve(_ frame: HitRunFrame, appearance: PlayerAppearance, number: Int) -> HitRunArt? {
@@ -227,7 +235,7 @@ struct HitRunFrame: Equatable {
                   provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent) else { return nil }
         let result = HitRunArt(UIImage(cgImage: cg))
         cache.totalCostLimit = 16 * 1024 * 1024
-        cache.setObject(result, forKey: key, cost: data.count * 2)
+        cache.setObject(result, forKey: key, cost: data.count * 3)
         return result
     }
 

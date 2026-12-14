@@ -467,7 +467,8 @@ enum MatchArt {
             }
             if sample.mirrored {layer.scaleBy(x:-1,y:1)}
             let rect=CGRect(x:-f.pivot[0]*u,y:-f.pivot[1]*u,width:f.rect[2]*u,height:f.rect[3]*u)
-            layer.draw(Image(uiImage:image).interpolation(.none),in:rect)
+            let downsample = f.file == FieldingArt.file && u < 1
+            layer.draw(Image(uiImage: image).interpolation(downsample ? .low : .none), in: rect)
         }
         return true
     }
@@ -2026,7 +2027,7 @@ private struct InplayGraphicOverlay<Content:View>:View {
         let shadow = Path(ellipseIn: CGRect(x: foot.x - 8 * scale, y: foot.y - 2 * scale, width: 16 * scale, height: 4 * scale))
         layer.fill(shadow, with: .color(.black.opacity(0.25)))
         if actor.own { layer.stroke(shadow, with: .color(GameTheme.gold), lineWidth: scale) }
-        layer.draw(Image(uiImage: sprite.image).interpolation(.none), in: HitRunArt.rect(foot: foot, scale: scale))
+        layer.draw(Image(uiImage: sprite.image).interpolation(.low), in: HitRunArt.rect(foot: foot, scale: scale))
         return true
     }
 
@@ -3517,7 +3518,7 @@ struct InplayStartupReadiness {
             if let frame = motion.hitRun, let sprite = sprites.art(actor, frame: frame) {
                 node.root.position = convertPoint(frame.foot(at: actor.point, size: size))
                 node.textureKey = nil
-                node.body.texture = sprite.texture
+                node.body.texture = sprite.fieldTexture
                 node.body.anchorPoint = HitRunArt.pivot
                 node.body.size = HitRunArt.rect(foot: .zero, scale: scale).size
                 node.body.position = .zero
@@ -3535,7 +3536,11 @@ struct InplayStartupReadiness {
                 let request=FieldRasterArt.Request(sample:sample,kit:actor.teamOwn ? ownKit:opponentKit,skin:actor.colors.skin,hair:actor.colors.hair,number:actor.number,back:back,style:actor.teamOwn ? ownStyle:opponentStyle,cut:actor.colors.cut)
                 if node.textureKey != request.key {
                     if textures[request.key] == nil,let image=FieldRasterArt.image(sample,kit:request.kit,skin:request.skin,hair:request.hair,number:actor.number,back:back,style:request.style,cut:request.cut) {let texture=SKTexture(image:image);texture.filteringMode = .nearest;textures[request.key]=texture;fallbackTextures+=1}
-                    node.body.texture=textures[request.key];node.textureKey=request.key;textureChanges+=1
+                    let texture = textures[request.key]
+                    if sample.frame.file == FieldingArt.file { texture?.filteringMode = .linear }
+                    node.body.texture = texture
+                    node.textureKey = request.key
+                    textureChanges += 1
                     #if DEBUG
                     if MatchRenderMetrics.enabled {MatchRenderMetrics.spriteTextureSwaps+=1;MatchRenderMetrics.spriteFallbacks=fallbackTextures}
                     #endif
