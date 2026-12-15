@@ -120,6 +120,11 @@ enum MatchArt {
         var cleatX:Double? = nil
         func bodyOffset(for motion:FieldSpriteMotion) -> CGPoint {
             var offset=motion.bodyOffset
+            // The slide is drawn from the toe. The kneeling and standing art is
+            // centred between both feet. Keep the leading cleat over the bag.
+            if motion.plantedAfterSlide || frame.action == "slideRecover" {
+                offset.x -= motion.facing.vector.x * 4.5
+            }
             if let stride=motion.runnerStride,let cleatX {
                 let support=(cleatX-frame.pivot[0])*unit*(mirrored ? -1:1)
                 // Align the lowest authored cleat toward the ground point without snapping the whole body.
@@ -184,7 +189,9 @@ enum MatchArt {
     #endif
     static func samples(_ motion:FieldSpriteMotion,kind:String,left:Bool) -> [Sample] {
         if kind == "fielder", let pose = motion.defense, let sample = FieldingArt.sample(pose, left: left) { return [sample] }
-        let direction=left ? (8-motion.facing.rawValue)%8:motion.facing.rawValue
+        let bagPose = kind == "fielder" ? motion.bagPose : nil
+        let facing = bagPose == nil ? motion.facing : .east
+        let direction = left ? (8 - facing.rawValue) % 8 : facing.rawValue
         guard let sheet=indexedFrames?[kind]?[directions[direction]] else {return []}
         let p=max(0,min(1,motion.progress))
         let caught=motion.airCatch && kind == "fielder" ? "airCatch":motion.chestCatch && kind == "fielder" ? "gather":"catch"
@@ -205,6 +212,8 @@ enum MatchArt {
         if kind == "runner" && motion.runnerPose == .slide {
             let phase=motion.reducedArrival ? 0.5:motion.arrivalProgress
             poses=[(phase<0.24 ? "slideEnter":phase<0.82 ? "slideHold":"slideRecover",1)]
+        } else if let bagPose {
+            poses = [(bagPose.rawValue, 1)]
         } else if kind != "runner" && motion.baseReceive != .none {
             let action: String
             switch motion.receivePose {
@@ -1064,6 +1073,41 @@ enum FieldFacing: Int,CaseIterable,Equatable {
 enum FieldRunnerPose: Equatable {case stride,accelerate,turn,decelerate,slide,tagUp,settled}
 enum FieldBaseReceive: Equatable {case none,force,tag}
 enum FieldReceivePose: Equatable {case reach,secure,tag,recover}
+// The cleat stays at the saved bag. These side views share a pivot from the
+// reception through the tag, including a catch from across the body.
+enum FieldBagPose: String {
+    case bagPlant, bagReach, bagSecure, bagOpen, bagCatch, bagPull
+    case bagTurn, bagSweep, bagTag, bagStand, bagSet
+
+    static func atBag(_ play: MatchDetailedPlay, base: Int, runner: DetailedRunner,
+                      ball: Double, control: Double, force: Bool, time: Double) -> Self? {
+        guard (1...3).contains(base), runner.destination == base,
+              time >= min(runner.arrival, ball) - 0.50,
+              play.misplay == nil, play.pitchEvent == nil, play.runningEvent == nil,
+              play.special == nil, play.appeal == nil else { return nil }
+        let bag = DetailedFieldRules.bases[base]
+        guard runner.nodes.last?.point == bag,
+              runner.nodes.last(where: { $0.point != bag })?.point == DetailedFieldRules.bases[base - 1] else { return nil }
+        let incoming = FieldNode.sample(play.ball, at: max(0, ball - 0.12))
+        let across = incoming.x < bag.x
+        if time < ball - 0.28 { return across ? .bagOpen : .bagPlant }
+        if time < ball { return across ? .bagCatch : .bagReach }
+        if force {
+            if across { return .bagPull }
+            return time < control + 0.15 ? .bagSecure : .bagStand
+        }
+        // Hold the catch first. A late tag must not anticipate the saved control time.
+        if time < min(control, ball + 0.06) { return across ? .bagPull : .bagSecure }
+        if time < control {
+            if across && time < ball + 0.11 { return .bagTurn }
+            return .bagSweep
+        }
+        if time < control + 0.12 { return .bagTag }
+        if time < control + 0.19 { return .bagSweep }
+        return time < control + 0.28 ? .bagStand : .bagSet
+    }
+}
+
 enum FieldErrorPose: Equatable {case none,spill,reach,scoop,secured}
 
 enum FieldSpriteStage: Equatable {case ready,run,catchBall,gather,windup,release,followThrough}
@@ -1112,6 +1156,8 @@ struct FieldSpriteMotion {
     var baseReceive:FieldBaseReceive = .none
     var arrivalProgress:Double = 0
     var receivePose:FieldReceivePose = .reach
+    var bagPose: FieldBagPose?
+    var plantedAfterSlide = false
     var reducedArrival=false
     var errorPose:FieldErrorPose = .none
     var relayTransfer=false
@@ -1126,7 +1172,7 @@ struct FieldSpriteMotion {
 
     var bodyOffset:CGPoint {
         // These frames already articulate knees/hips and anchor the contact cleat to the bag.
-        if defense != nil || runnerPose == .slide || baseReceive != .none || errorPose != .none || relayTransfer || throwTransfer != nil {return .zero}
+        if defense != nil || runnerPose == .slide || bagPose != nil || baseReceive != .none || errorPose != .none || relayTransfer || throwTransfer != nil {return .zero}
         if let stride=runnerStride {
             let lift=0.38*pow(sin(stride.angle),2)*stride.weight
             let lean=runnerPose == .accelerate ? 0.85 : runnerPose == .decelerate ? -0.40 : 0.40
@@ -1291,7 +1337,9 @@ enum FieldSpriteAnimation {
         let reachesBase=runner.destination>0 && runner.destination<DetailedFieldRules.bases.count && runner.nodes.last?.point == DetailedFieldRules.bases[runner.destination]
         guard reachesBase else {return result}
         let arrival=runner.arrival
-        if [2,3].contains(runner.destination) && time>=arrival-0.34 && time<arrival+0.24 {
+        let slides = [2,3].contains(runner.destination)
+        result.motion.plantedAfterSlide = slides && time >= arrival + 0.24
+        if slides && time>=arrival-0.34 && time<arrival+0.24 {
             result.motion.runnerPose = .slide
             result.motion.runnerStride = nil
             result.motion.arrivalProgress=max(0,min(1,(time-arrival+0.34)/0.58))
@@ -1330,7 +1378,17 @@ enum FieldSpriteAnimation {
             receive=(play.ballAt,play.controlAt,play.force,play.targetRunner)
         }
         if let second=play.secondThrow,index == second.receiver {receive=(second.ballAt,second.controlAt,true,0)}
-        guard let receive,time>=receive.at-0.12,time<receive.control+0.28 else {return result}
+        guard let receive else { return result }
+        let pivot = index == play.receiver && play.secondThrow != nil
+        if !pivot, index != 1, let runner = play.runners.first(where: { $0.from == receive.runner }) {
+            let base = index == play.receiver ? play.targetBase : 1
+            if let pose = FieldBagPose.atBag(play, base: base, runner: runner, ball: receive.at,
+                                           control: receive.control, force: receive.force, time: time),
+               FieldNode.sample(play.fielders[index], at: time) == DetailedFieldRules.bases[base] {
+                result.bagPose = pose
+            }
+        }
+        guard time>=receive.at-0.12,time<receive.control+0.28 else {return result}
         if receive.force {
             result.baseReceive = .force
             result.chestCatch=true
@@ -1340,7 +1398,11 @@ enum FieldSpriteAnimation {
             result.arrivalProgress=max(0,min(1,(time-receive.at)/max(0.12,receive.control+0.28-receive.at)))
             if time>=min(receive.control,receive.at+0.06),let runner=play.runners.first(where:{$0.from == receive.runner}) {
                 let at=FieldNode.sample(play.fielders[index],at:time)
-                let target=FieldNode.sample(runner.nodes,at:receive.control)
+                // At a close play both actors can already share the same point.
+                // Follow the final approach instead of facing an empty vector.
+                let target = result.bagPose != nil
+                    ? DetailedFieldRules.bases[play.targetBase - 1]
+                    : FieldNode.sample(runner.nodes, at: receive.control)
                 result.facing = .direction(dx:target.x-at.x,dy:target.y-at.y)
             }
         }

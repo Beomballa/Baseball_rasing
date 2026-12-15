@@ -1946,6 +1946,88 @@ import CryptoKit
         }}
     }
 
+    func testBagContactSeparatesSafeAndOutAtThirdWithoutChangingTheSavedTime() throws {
+        for speed in [68.0, 64.0] {
+            let play = DetailedFieldRules.resolve(half: 0, order: 0, landing: .init(x: -41, y: 80),
+                flight: hypot(41.0,80.0) / 23.8, runners: [.init(speed: speed), nil, nil],
+                batter: .init(speed: 35), outs: 0, stats: nil, defending: true, ownBatter: false,
+                doublePlayEnabled: true, relayEnabled: true)
+            try play.validate()
+            XCTAssertEqual(play.targetBase, 3)
+            XCTAssertFalse(play.force)
+            XCTAssertEqual(play.out, speed == 64)
+            let runner = try XCTUnwrap(play.runners.first { $0.from == 1 })
+            XCTAssertEqual(runner.arrival > play.controlAt, play.out)
+            func pose(_ time: Double) -> FieldSpriteMotion {
+                FieldSpriteAnimation.motion(play, index: play.receiver, time: time)
+            }
+            XCTAssertEqual(pose(play.ballAt).receivePose, .secure)
+            XCTAssertEqual(pose(play.controlAt - 0.001).bagPose, .bagSweep)
+            let tag = pose(play.controlAt)
+            XCTAssertEqual(tag.facing, .northEast)
+            XCTAssertEqual(tag.bagPose, .bagTag)
+            XCTAssertEqual(pose(play.controlAt + 0.2).bagPose, .bagStand)
+            let size = CGSize(width: 600, height: 400)
+            for left in [false, true] {
+                let glove = try XCTUnwrap(FieldRasterArt.contact(tag, kind: "fielder", left: left, hand: false))
+                XCTAssertGreaterThan(glove.x, 0)
+                XCTAssertLessThan(abs(glove.y), 4)
+                let shown = FieldBallPresentation.handOffset(play, time: play.controlAt, size: size,
+                                                            leftIndex: left ? play.receiver : nil)
+                let scale = InplayFieldProjection.actorScale(DetailedFieldRules.bases[3], size: size)
+                XCTAssertEqual(shown.x, glove.x * scale, accuracy: 0.001)
+                XCTAssertEqual(shown.y, glove.y * scale, accuracy: 0.001)
+                // Check the painted pocket through the whole catch, sweep and recovery.
+                var previous = glove
+                for delta in stride(from: 0.0, through: 0.60, by: 1.0 / 120.0) {
+                    let sample = pose(play.ballAt + delta)
+                    let next = try XCTUnwrap(FieldRasterArt.contact(sample, kind: "fielder", left: left, hand: false))
+                    if delta > 0 {
+                        XCTAssertLessThanOrEqual(hypot(next.x - previous.x, next.y - previous.y), 6,
+                                                 "Keep each step within a quarter of the 24-point sprite")
+                    }
+                    previous = next
+                }
+            }
+            let saved = try JSONEncoder().encode(play)
+            XCTAssertEqual(try JSONDecoder().decode(MatchDetailedPlay.self, from: saved), play)
+        }
+    }
+
+    func testBagContactKeepsThePlantedFootWhenRisingAndSkipsMiddleBags() throws {
+        let play = try FieldVerificationScenario.doubleHit.make()
+        let runner = try XCTUnwrap(play.runners.first { $0.from == 0 })
+        let first = try XCTUnwrap(runner.arrival(at: 1))
+        XCTAssertFalse(FieldSpriteAnimation.runner(runner, play: play, time: first).motion.plantedAfterSlide)
+        for dt in [0.2, 0.26, 0.4] {
+            let actor = FieldSpriteAnimation.runner(runner, play: play, time: runner.arrival + dt)
+            XCTAssertEqual(actor.point, DetailedFieldRules.bases[2])
+            XCTAssertNil(actor.motion.runnerStride)
+            let pose = try XCTUnwrap(FieldRasterArt.samples(actor.motion, kind: "runner", left: false).first)
+            XCTAssertGreaterThan(pose.bodyOffset(for: actor.motion).x, 0)
+        }
+        let before = FieldSpriteAnimation.motion(play, index: play.receiver, time: runner.arrival)
+        XCTAssertNotNil(before.bagPose)
+        XCTAssertNotEqual(before.bagPose, .bagTag)
+    }
+
+    func testBagContactKeepsForcesAndPivotFreeOfSwipeTags() throws {
+        let single = try FieldVerificationScenario.single.make()
+        let pivot = doublePlay()
+        for play in [single, pivot] {
+            XCTAssertTrue(play.force)
+            for time in stride(from: play.ballAt - 0.1, through: play.duration, by: 0.03) {
+                let m = FieldSpriteAnimation.motion(play, index: play.receiver, time: time)
+                XCTAssertNotEqual(m.bagPose, .bagTag)
+                XCTAssertNotEqual(m.bagPose, .bagSweep)
+                if play.secondThrow != nil { XCTAssertNil(m.bagPose) }
+            }
+        }
+        XCTAssertEqual(FieldSpriteAnimation.motion(single, index: single.receiver, time: single.ballAt).bagPose, .bagPull)
+        let second = try XCTUnwrap(pivot.secondThrow)
+        XCTAssertEqual(FieldSpriteAnimation.motion(pivot, index: pivot.receiver, time: second.releaseAt).stage, .release)
+    }
+
     func testRunnerBaseTurnOverrunAndSlideHaveSeparatePosesWithoutInventingAdvance() throws {
         let single=detailed(speed:100),batter=try XCTUnwrap(single.runners.first {$0.from == 0})
         XCTAssertEqual(batter.destination,1);XCTAssertFalse(batter.out)
