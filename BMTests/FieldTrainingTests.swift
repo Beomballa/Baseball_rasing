@@ -1946,6 +1946,106 @@ import CryptoKit
         }}
     }
 
+    private func flyToPlate(_ speed: Double, relay: Bool = false) -> MatchDetailedPlay {
+        DetailedFieldRules.resolveFly(half: 0, order: 0,
+            landing: relay ? .init(x: 0, y: 100) : .init(x: 10, y: 89.4), flight: relay ? 7 : 5.5,
+            runners: [nil, nil, FieldRunnerProfile(speed: speed)], batter: FieldRunnerProfile(speed: 60),
+            outs: 0, stats: nil, defending: true, ownBatter: false, relayEnabled: relay)
+    }
+
+    private func grounderToPlate(loaded: Bool) -> MatchDetailedPlay {
+        let trail = loaded ? FieldRunnerProfile(speed: 100) : nil
+        return DetailedFieldRules.resolve(half: 0, order: 0,
+            landing: loaded ? .init(x: 0, y: 27) : .init(x: -10, y: 35), flight: loaded ? 1.2 : 1.6,
+            runners: [trail, trail, FieldRunnerProfile(speed: loaded ? 83 : 63)],
+            batter: FieldRunnerProfile(speed: 100), outs: 1, stats: nil,
+            defending: true, ownBatter: false, doublePlayEnabled: true, relayEnabled: true)
+    }
+
+    func testPlateContactRetainsTheCatchAndFollowsTheRecordedTagForEitherGlove() throws {
+        for play in [flyToPlate(70), flyToPlate(60), grounderToPlate(loaded: false)] {
+            try play.validate()
+            let runner = try XCTUnwrap(play.runners.first { $0.from == 3 })
+            let end = max(play.controlAt, runner.retiredAt ?? play.controlAt)
+            func pose(_ time: Double) -> FieldSpriteMotion {
+                FieldSpriteAnimation.motion(play, index: 1, time: time)
+            }
+            XCTAssertEqual(pose(play.ballAt - 0.001).platePose, .plateReach)
+            XCTAssertEqual(pose(play.ballAt).platePose, .plateSecure)
+            XCTAssertEqual(pose(play.controlAt - 0.001).platePose, .plateTag)
+            XCTAssertEqual(pose(play.controlAt).platePose, .plateHold)
+            XCTAssertEqual(pose(end).platePose, .plateHold)
+            XCTAssertEqual(pose(end + 0.13).platePose, .plateLift)
+            XCTAssertEqual(pose(end + 0.30).platePose, .plateShow)
+            for left in [false, true] {
+                let size = CGSize(width: 600, height: 400)
+                for time in [play.ballAt, play.controlAt, end, end + 0.13, end + 0.30] {
+                    let motion = pose(time)
+                    let sample = try XCTUnwrap(FieldRasterArt.samples(motion, kind: "catcher", left: left).first)
+                    XCTAssertEqual(sample.frame.action, motion.platePose?.rawValue)
+                    XCTAssertFalse(sample.mirrored)
+                    let mitt = try XCTUnwrap(FieldRasterArt.contact(motion, kind: "catcher", left: left, hand: false))
+                    let scale = InplayFieldProjection.actorScale(DetailedFieldRules.bases[4], size: size)
+                    let held = FieldBallPresentation.handOffset(play, time: time, size: size, leftIndex: left ? 1 : nil)
+                    XCTAssertEqual(held.x, mitt.x * scale, accuracy: 0.001)
+                    XCTAssertEqual(held.y, mitt.y * scale, accuracy: 0.001)
+                }
+            }
+        }
+    }
+
+    func testPlateContactForceAndLateRelayHoldBallWithoutSweeping() throws {
+        let force = grounderToPlate(loaded: true), relay = flyToPlate(50, relay: true)
+        XCTAssertTrue(force.out && force.force)
+        XCTAssertNotNil(relay.relay)
+        XCTAssertFalse(relay.out || relay.force)
+        for play in [force, relay] {
+            try play.validate()
+            XCTAssertEqual(FieldSpriteAnimation.motion(play, index: 1, time: play.ballAt).platePose, .plateSecure)
+            for time in stride(from: play.ballAt + 0.06, through: play.duration, by: 1.0 / 120) {
+                XCTAssertEqual(FieldSpriteAnimation.motion(play, index: 1, time: time).platePose, .plateForce)
+            }
+        }
+    }
+
+    func testPlateContactExitsOnlyAfterHomeOrRetirementAndReplaysWithoutScoringTwice() throws {
+        let cases = [flyToPlate(70), flyToPlate(60), grounderToPlate(loaded: true),
+                     flyToPlate(50, relay: true), grounderToPlate(loaded: false)]
+        for (index, play) in cases.enumerated() {
+            let runner = try XCTUnwrap(play.runners.first { $0.from == 3 })
+            let contact = runner.out ? try XCTUnwrap(runner.retiredAt) : runner.arrival
+            let board = InplayScoreboardTimeline(runners: play.runners, stopAt: play.duration,
+                                                 officialRuns: play.runs, homeOutAt: play.outAt)
+            let runs = [0, 3].contains(index) ? 1 : 0
+            let sprites = FieldReplaySprites(appearance: PlayerAppearance(kit: 2), jerseyNumber: 27,
+                                             ownPosition: "C", throwingHand: "right", ownTeamFielding: true)
+            let actors = sprites.actors(play, time: contact, reduced: false, finished: false)
+            let catcher = try XCTUnwrap(actors.first { $0.kind == "catcher" })
+            let scorer = try XCTUnwrap(actors.first { $0.motion.plateApproach > 0 })
+            XCTAssertLessThan(FieldReplaySprites.depth(catcher), FieldReplaySprites.depth(scorer))
+            XCTAssertEqual(scorer.point, runner.nodes.last?.point)
+            XCTAssertEqual(board.visibleRuns(at: contact - 0.001), 0)
+            XCTAssertEqual(board.visibleRuns(at: contact), runs)
+            XCTAssertEqual(board.visibleRuns(at: play.duration), runs)
+            for reduced in [false, true] {
+                func motion(_ time: Double) -> FieldSpriteMotion {
+                    FieldSpriteAnimation.runner(runner, play: play, time: time, reduced: reduced).motion
+                }
+                XCTAssertEqual(motion(contact - 0.001).homeOpacity, 1)
+                XCTAssertEqual(motion(contact - 0.81).plateApproach, 0)
+                XCTAssertEqual(motion(contact - 0.40).plateApproach, 0.5, accuracy: 0.001)
+                XCTAssertEqual(motion(contact).plateApproach, 1, accuracy: 0.001)
+                let step = try XCTUnwrap(FieldRasterArt.samples(motion(contact), kind: "runner", left: false).first)
+                XCTAssertEqual(step.bodyOffset(for: motion(contact)).x, -6.5, accuracy: 0.001)
+                XCTAssertEqual(motion(contact + 0.10).homeOpacity, 1)
+                XCTAssertEqual(motion(contact + 0.27).homeOpacity, reduced ? 0 : 0.5, accuracy: 0.001)
+                XCTAssertEqual(motion(play.duration).homeOpacity, 0)
+                XCTAssertEqual(motion(contact).homeOpacity, 1)
+            }
+            XCTAssertEqual(board.visibleRuns(at: contact), runs)
+        }
+    }
+
     func testBagContactSeparatesSafeAndOutAtThirdWithoutChangingTheSavedTime() throws {
         for speed in [68.0, 64.0] {
             let play = DetailedFieldRules.resolve(half: 0, order: 0, landing: .init(x: -41, y: 80),

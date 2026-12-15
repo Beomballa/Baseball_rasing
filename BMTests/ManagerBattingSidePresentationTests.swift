@@ -654,7 +654,9 @@ extension ManagerBattingSidePresentationTests {
                 }
             }
         }
-        XCTAssertEqual(requests.count, 8 * (25 + 14) + 2 + 2 * 11) // Diagonal plants and both glove sides at the bag
+        let fielders = 8 * 25 + 2 + 2 * 11 // Includes diagonal plants and both glove sides at the bag.
+        let catchers = 8 * 14 + 2 * 12 // Includes both glove sides at home.
+        XCTAssertEqual(requests.count, fielders + catchers)
         let prepared = await FieldRasterArt.prepare(requests)
         let images = try XCTUnwrap(prepared).images
         XCTAssertEqual(images.count, requests.count)

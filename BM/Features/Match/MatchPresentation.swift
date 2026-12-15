@@ -130,6 +130,11 @@ enum MatchArt {
                 // Align the lowest authored cleat toward the ground point without snapping the whole body.
                 offset.x -= max(-5,min(5,support*0.80))*stride.weight
             }
+            // Transfer the pivot to the front cleat on the approach from third.
+            // The torso stays on the third-base side even when both feet share home.
+            if motion.plateApproach > 0 {
+                offset.x += (-6.5 - offset.x) * motion.plateApproach
+            }
             return offset
         }
     }
@@ -190,7 +195,8 @@ enum MatchArt {
     static func samples(_ motion:FieldSpriteMotion,kind:String,left:Bool) -> [Sample] {
         if kind == "fielder", let pose = motion.defense, let sample = FieldingArt.sample(pose, left: left) { return [sample] }
         let bagPose = kind == "fielder" ? motion.bagPose : nil
-        let facing = bagPose == nil ? motion.facing : .east
+        let platePose = kind == "catcher" ? motion.platePose : nil
+        let facing = bagPose == nil && platePose == nil ? motion.facing : .east
         let direction = left ? (8 - facing.rawValue) % 8 : facing.rawValue
         guard let sheet=indexedFrames?[kind]?[directions[direction]] else {return []}
         let p=max(0,min(1,motion.progress))
@@ -212,6 +218,8 @@ enum MatchArt {
         if kind == "runner" && motion.runnerPose == .slide {
             let phase=motion.reducedArrival ? 0.5:motion.arrivalProgress
             poses=[(phase<0.24 ? "slideEnter":phase<0.82 ? "slideHold":"slideRecover",1)]
+        } else if let platePose {
+            poses = [(platePose.rawValue, 1)]
         } else if let bagPose {
             poses = [(bagPose.rawValue, 1)]
         } else if kind != "runner" && motion.baseReceive != .none {
@@ -458,7 +466,7 @@ enum MatchArt {
             kind:String,kit:Int,skin:Int,hair:Int,number:Int,left:Bool,selected:Bool,out:Bool,style:GameUniformStyle?=nil,prepared:Prepared?=nil,cut:Int?=nil) -> Bool {
         let frames=samples(motion,kind:kind,left:left);guard !frames.isEmpty else {return false}
         var c=context
-        c.opacity=out ? 0.38:1
+        c.opacity *= motion.opacity(retired: out)
         c.fill(Path(ellipseIn:CGRect(x:point.x-7*scale,y:point.y-1*scale,width:14*scale,height:3*scale)),with:.color(.black.opacity(0.25)))
         if selected {c.stroke(Path(ellipseIn:CGRect(x:point.x-8*scale,y:point.y-2*scale,width:16*scale,height:4*scale)),with:.color(GameTheme.gold),lineWidth:1)}
         if kind == "runner" && !motion.reducedArrival && [.slide,.decelerate].contains(motion.runnerPose) {
@@ -1108,6 +1116,39 @@ enum FieldBagPose: String {
     }
 }
 
+// Plant the catcher's foot on the plate. A runner may be retired short of it,
+// or arrive after the mitt is down. Keep both instants from the saved play.
+enum FieldPlatePose: String {
+    case plateSquare, platePlant, plateReach, plateSecure, plateTurn, plateSweep
+    case plateTag, plateHold, plateLift, plateGuard, plateShow, plateForce
+
+    static func atHome(_ play: MatchDetailedPlay, runner: DetailedRunner, time: Double) -> Self? {
+        guard runner.destination == 4,
+              play.misplay == nil, play.pitchEvent == nil, play.runningEvent == nil,
+              play.special == nil, play.appeal == nil,
+              time >= min(play.ballAt, runner.arrival) - 0.55,
+              runner.nodes.contains(where: { $0.point == DetailedFieldRules.bases[3] }),
+              FieldNode.sample(play.fielders[1], at: time) == DetailedFieldRules.bases[4] else { return nil }
+        let ball = play.ballAt, control = play.controlAt
+        if time < ball - 0.32 { return .plateSquare }
+        if time < ball - 0.15 { return .platePlant }
+        if time < ball { return .plateReach }
+        if time < ball + 0.05 { return .plateSecure }
+        // A force needs only the catch. Don't sweep an empty plate on a late relay.
+        if play.force || (!runner.out && control >= runner.arrival + homeExit) { return .plateForce }
+        if time < control {
+            if time < ball + 0.10 { return .plateTurn }
+            return time < control - 0.05 ? .plateSweep : .plateTag
+        }
+        let tag = runner.out ? max(control, runner.retiredAt ?? play.outAt) : control
+        if time < tag + 0.09 { return .plateHold }
+        if time < tag + 0.17 { return .plateLift }
+        return time < tag + 0.26 ? .plateGuard : .plateShow
+    }
+
+    static let homeExit = 0.36
+}
+
 enum FieldErrorPose: Equatable {case none,spill,reach,scoop,secured}
 
 enum FieldSpriteStage: Equatable {case ready,run,catchBall,gather,windup,release,followThrough}
@@ -1157,6 +1198,14 @@ struct FieldSpriteMotion {
     var arrivalProgress:Double = 0
     var receivePose:FieldReceivePose = .reach
     var bagPose: FieldBagPose?
+    var platePose: FieldPlatePose?
+    var plateApproach = 0.0
+    var homeOpacity = 1.0
+
+    func opacity(retired: Bool) -> Double {
+        homeOpacity * (retired ? 0.38 : 1)
+    }
+
     var plantedAfterSlide = false
     var reducedArrival=false
     var errorPose:FieldErrorPose = .none
@@ -1172,7 +1221,7 @@ struct FieldSpriteMotion {
 
     var bodyOffset:CGPoint {
         // These frames already articulate knees/hips and anchor the contact cleat to the bag.
-        if defense != nil || runnerPose == .slide || bagPose != nil || baseReceive != .none || errorPose != .none || relayTransfer || throwTransfer != nil {return .zero}
+        if defense != nil || runnerPose == .slide || bagPose != nil || platePose != nil || baseReceive != .none || errorPose != .none || relayTransfer || throwTransfer != nil {return .zero}
         if let stride=runnerStride {
             let lift=0.38*pow(sin(stride.angle),2)*stride.weight
             let lean=runnerPose == .accelerate ? 0.85 : runnerPose == .decelerate ? -0.40 : 0.40
@@ -1335,6 +1384,20 @@ enum FieldSpriteAnimation {
         var result=RunnerSample(point:point,motion:runnerMotion(legs,time:time,point:point,reduced:reduced,starting:starting))
         guard !awarded else {return result}
         let reachesBase=runner.destination>0 && runner.destination<DetailedFieldRules.bases.count && runner.nodes.last?.point == DetailedFieldRules.bases[runner.destination]
+        if runner.destination == 4, let last = legs.last, last.0.point == DetailedFieldRules.bases[3],
+           reachesBase || runner.out, play.special == nil, play.appeal == nil, play.runningEvent == nil {
+            let contact = runner.out ? (runner.retiredAt ?? play.outAt) : runner.arrival
+            let approach = min(0.8, contact - last.0.at)
+            if approach > 0, time > contact - approach {
+                let p = min(1, (time - (contact - approach)) / approach)
+                result.motion.plateApproach = p * p * (3 - 2 * p)
+            }
+            if time >= contact {
+                let age = time - contact
+                result.motion.homeOpacity = reduced ? (age < 0.24 ? 1 : 0)
+                    : min(1, max(0, (FieldPlatePose.homeExit - age) / 0.18))
+            }
+        }
         guard reachesBase else {return result}
         let arrival=runner.arrival
         let slides = [2,3].contains(runner.destination)
@@ -1380,6 +1443,10 @@ enum FieldSpriteAnimation {
         if let second=play.secondThrow,index == second.receiver {receive=(second.ballAt,second.controlAt,true,0)}
         guard let receive else { return result }
         let pivot = index == play.receiver && play.secondThrow != nil
+        if !pivot, index == 1, index == play.receiver, play.targetBase == 4,
+           let runner = play.runners.first(where: { $0.from == receive.runner }) {
+            result.platePose = FieldPlatePose.atHome(play, runner: runner, time: time)
+        }
         if !pivot, index != 1, let runner = play.runners.first(where: { $0.from == receive.runner }) {
             let base = index == play.receiver ? play.targetBase : 1
             if let pose = FieldBagPose.atBag(play, base: base, runner: runner, ball: receive.at,
@@ -1400,7 +1467,7 @@ enum FieldSpriteAnimation {
                 let at=FieldNode.sample(play.fielders[index],at:time)
                 // At a close play both actors can already share the same point.
                 // Follow the final approach instead of facing an empty vector.
-                let target = result.bagPose != nil
+                let target = result.bagPose != nil || result.platePose != nil
                     ? DetailedFieldRules.bases[play.targetBase - 1]
                     : FieldNode.sample(runner.nodes, at: receive.control)
                 result.facing = .direction(dx:target.x-at.x,dy:target.y-at.y)
@@ -1408,7 +1475,7 @@ enum FieldSpriteAnimation {
         }
         if time<receive.at {result.receivePose = .reach}
         else if receive.force || time<min(receive.control,receive.at+0.06) {result.receivePose = .secure}
-        else if time<receive.control+0.12 {result.receivePose = .tag}
+        else if result.platePose == .plateHold || time<receive.control+0.12 {result.receivePose = .tag}
         else {result.receivePose = .recover}
         return result
     }
@@ -1633,6 +1700,8 @@ enum FieldMisplayAnimation {
     static let horizontalReach = 15.0
     static func draw(in context:GraphicsContext,at c:CGPoint,scale u:Double,motion:FieldSpriteMotion,
                      kit:Int,skin:Int,hair:Int,number:Int,left:Bool,selected:Bool,out:Bool=false) {
+        var context = context
+        context.opacity *= motion.homeOpacity
         let outline=0x102336,pants=0xf1f3e9
         let bob=motion.bodyOffset.y,lean=motion.bodyOffset.x
         func tone(_ color:Int,_ delta:Int) -> Int {
@@ -2052,6 +2121,12 @@ private struct InplayGraphicOverlay<Content:View>:View {
         cast.startsAtBarrel && !reduced ? cast.batterLeft : nil
     }
 
+    // The catcher is shielding the plate. Keep the mitt in front on a tie
+    // instead of switching layers when the runner reaches the same point.
+    static func depth(_ actor: Actor) -> Double {
+        actor.motion.platePose == nil ? actor.point.y : -0.01
+    }
+
     typealias Actor=(point:FieldPoint,motion:FieldSpriteMotion,own:Bool,teamOwn:Bool,number:Int,out:Bool,kind:String,colors:InplayColors)
     let appearance:PlayerAppearance
     let jerseyNumber:Int
@@ -2131,7 +2206,7 @@ private struct InplayGraphicOverlay<Content:View>:View {
                        in: HitRunArt.rect(foot: .zero, scale: InplayFieldProjection.actorScale(DetailedFieldRules.bases[0], size: size)))
         }
         var layer = context
-        if actor.out { layer.opacity = 0.38 }
+        layer.opacity *= actor.motion.opacity(retired: actor.out)
         let shadow = Path(ellipseIn: CGRect(x: foot.x - 8 * scale, y: foot.y - 2 * scale, width: 16 * scale, height: 4 * scale))
         layer.fill(shadow, with: .color(.black.opacity(0.25)))
         if actor.own { layer.stroke(shadow, with: .color(GameTheme.gold), lineWidth: scale) }
@@ -2525,7 +2600,7 @@ struct DetailedFieldReplayBoard:View {
                     let ownKit=appearance.uniformColor,opponent=appearance.opponentUniformColor
                     let defenseOwn=ownTeamFielding ?? !play.ownBatter
                     let actors=sprites.actors(play,time:time,reduced:reduced,finished:finished,backupRoutes:backupRoutes)
-                    for actor in actors.sorted(by:{$0.point.y>$1.point.y}) {
+                    for actor in actors.sorted(by: { FieldReplaySprites.depth($0) > FieldReplaySprites.depth($1) }) {
                         if sprites.drawHitRun(actor, in: context, size: size) { continue }
                         let raster=FieldRasterArt.draw(in:context,at:point(actor.point),scale:InplayFieldProjection.actorScale(actor.point,size:size),motion:InplayFieldProjection.motion(actor.motion,at:actor.point,size:size),kind:actor.kind,
                             kit:actor.teamOwn ? ownKit:opponent,skin:actor.colors.skin,
@@ -3624,7 +3699,7 @@ struct InplayStartupReadiness {
         for (index,actor) in samples.enumerated() {
             let node=actors[index],scale=InplayFieldProjection.actorScale(actor.point,size:size)
             let motion=InplayFieldProjection.motion(actor.motion,at:actor.point,size:size)
-            node.root.position=convertPoint(InplayFieldProjection.point(actor.point,size:size));node.root.zPosition=1000-actor.point.y+Double(index)*0.0001;node.root.alpha=actor.out ? 0.38:1
+            node.root.position=convertPoint(InplayFieldProjection.point(actor.point,size:size));node.root.zPosition=1000-FieldReplaySprites.depth(actor)+Double(index)*0.0001;node.root.alpha = motion.opacity(retired: actor.out)
             node.shadow.setScale(scale);node.selection.setScale(scale);node.selection.isHidden = !actor.own
             let left=actor.own && sprites.throwingHand == "left"
             if let frame = motion.hitRun, let sprite = sprites.art(actor, frame: frame) {
