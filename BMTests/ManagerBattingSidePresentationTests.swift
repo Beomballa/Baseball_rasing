@@ -635,6 +635,46 @@ extension ManagerBattingSidePresentationTests {
         for (key, image) in images { try assertSingleSilhouette(image, key) }
     }
 
+    func testFieldersAndCatchersKeepConnectedBodiesAndPaintedContactsInEveryDirection() async throws {
+        let manifest = try XCTUnwrap(FieldRasterArt.manifest)
+        let appearance = PlayerAppearance.creationDefault.wearing(teamID: "pro-stars")
+        let colors = InplayColors(appearance)
+        var requests: [String: FieldRasterArt.Request] = [:]
+        for kind in ["fielder", "catcher"] {
+            for direction in FieldRasterArt.directions {
+                let sheet = try XCTUnwrap(manifest.kinds[kind]?[direction])
+                let rear = kind == "fielder" && direction == "n"
+                for frame in sheet.frames {
+                    let sample = FieldRasterArt.Sample(frame: frame, weight: 1, unit: 24 / (frame.referenceHeight ?? sheet.referenceHeight),
+                                                       mirrored: false, rearFacing: rear)
+                    let request = FieldRasterArt.Request(sample: sample, kit: appearance.uniformColor,
+                        skin: colors.skin, hair: colors.hair, number: 27, back: rear,
+                        style: appearance.uniformStyle, cut: colors.cut)
+                    requests[request.key] = request
+                }
+            }
+        }
+        XCTAssertEqual(requests.count, 8 * (19 + 14))
+        let prepared = await FieldRasterArt.prepare(requests)
+        let images = try XCTUnwrap(prepared).images
+        XCTAssertEqual(images.count, requests.count)
+        for (key, request) in requests {
+            let image = try XCTUnwrap(images[key])
+            try assertSingleSilhouette(image, key)
+            let cg = try XCTUnwrap(image.cgImage)
+            let data = try XCTUnwrap(cg.dataProvider?.data)
+            let bytes = try XCTUnwrap(CFDataGetBytePtr(data))
+            for point in [request.frame.hand, request.frame.glove] {
+                let x = Int(point[0].rounded()), y = Int(point[1].rounded())
+                guard (0..<cg.width).contains(x), (0..<cg.height).contains(y) else {
+                    XCTFail("Contact outside frame: \(key)")
+                    continue
+                }
+                XCTAssertGreaterThan(bytes[y * cg.bytesPerRow + 4 * x + 3], 127, key)
+            }
+        }
+    }
+
     func testSwingAndRunKeepHairCollarAndUniformConnectedInBothBoxes() throws {
         var turns: [UIImage] = []
         for cut in [0, 4] {
