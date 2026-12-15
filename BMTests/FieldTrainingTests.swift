@@ -2275,6 +2275,77 @@ import CryptoKit
         }}
     }
 
+    func testPivotContinuityKeepsForceCatchThenTurnsWithOneBallInTheThrowingHand() throws {
+        let play = try FieldVerificationScenario.doublePlay.make()
+        let second = try XCTUnwrap(play.secondThrow)
+        let pivot = play.receiver
+        let before = play
+        func motion(_ fraction: Double) -> FieldSpriteMotion {
+            let t = play.ballAt + (second.releaseAt - play.ballAt) * fraction
+            return FieldSpriteAnimation.motion(play, index: pivot, time: t)
+        }
+        let caught = motion(0)
+        XCTAssertEqual(caught.baseReceive, .force)
+        XCTAssertEqual(caught.receivePose, .secure)
+        let tucked = motion(0.27)
+        XCTAssertEqual(tucked.facing, caught.facing)
+        XCTAssertEqual(tucked.baseReceive, .none)
+        XCTAssertFalse(tucked.ballInThrowingHand)
+        for left in [false, true] {
+            var actions = [String]()
+            for i in 0...120 {
+                let m = motion(Double(i) / 120)
+                let frames = FieldRasterArt.samples(m, kind: "fielder", left: left)
+                XCTAssertEqual(frames.count, 1)
+                let frame = try XCTUnwrap(frames.first)
+                XCTAssertEqual(frame.weight, 1)
+                if frame.frame.action != actions.last { actions.append(frame.frame.action) }
+                if i >= 46 { XCTAssertTrue(m.ballInThrowingHand) }
+            }
+            XCTAssertEqual(actions, ["baseSecure", "pivotTuck", "transferSecure", "transferExtract",
+                                     "transferPlant", "windup", "armLift", "armTop", "armDrive", "armSnap", "release"])
+        }
+        XCTAssertEqual(play, before)
+    }
+
+    func testRelayContinuityMatchesPaintedContactForEntirePossessionInBothProjections() throws {
+        for scenario in [FieldVerificationScenario.doublePlay, .relay, .groundOut] {
+            let play = try scenario.make()
+            let saved = try JSONEncoder().encode(play)
+            for event in FieldSpriteAnimation.throwsIn(play) {
+                let index = event.fielder
+                for size in [CGSize(width: 600, height: 400), CGSize(width: 390, height: 585)] {
+                    for left in [false, true] {
+                        var previous: CGPoint?
+                        var worstGap = 0.0
+                        var worstStep = 0.0
+                        for i in 0...120 {
+                            let time = event.caughtAt + (event.releaseAt - event.caughtAt) * Double(i) / 120
+                            let feet = FieldNode.sample(play.fielders[index], at: time)
+                            let origin = InplayFieldProjection.point(feet, size: size)
+                            let scale = InplayFieldProjection.actorScale(feet, size: size)
+                            let raw = FieldSpriteAnimation.motion(play, index: index, time: time)
+                            let motion = InplayFieldProjection.motion(raw, at: feet, size: size)
+                            let anchor = try XCTUnwrap(FieldRasterArt.contact(motion, kind: "fielder", left: left,
+                                                                             hand: motion.ballInThrowingHand))
+                            let p = FieldBallPresentation.point(play, time: time, size: size, leftIndex: left ? index : nil)
+                            let dx = p.x - origin.x - (anchor.x + motion.bodyOffset.x) * scale
+                            let dy = p.y - origin.y - (anchor.y + motion.bodyOffset.y) * scale
+                            worstGap = max(worstGap, hypot(dx, dy))
+                            if let previous { worstStep = max(worstStep, hypot(p.x - previous.x, p.y - previous.y) / scale) }
+                            previous = p
+                        }
+                        let note = "\(scenario) #\(index) \(size), left \(left)"
+                        XCTAssertLessThan(worstGap, 0.2, note)
+                        // One sampled step must stay below half the standing sprite height (24).
+                        XCTAssertLessThan(worstStep, 12, note)
+                    }
+                }
+            }
+            XCTAssertEqual(play, try JSONDecoder().decode(MatchDetailedPlay.self, from: saved))
+        }
+    }
+
     func testRelaySecureExtractAndPlantSelectDedicatedFramesAtUnchangedSavedTimes() throws {
         let play=relayFly(),relay=try XCTUnwrap(play.relay),original=play
         let times=FieldRelayTransfer.moments(play)

@@ -214,7 +214,10 @@ enum MatchArt {
             }
             poses=[(action,1)]
         }
-        if kind == "fielder",motion.relayTransfer {
+        if kind == "fielder", let transfer = motion.throwTransfer {
+            if motion.stage == .gather { poses = [(transfer.gather(p), 1)] }
+            if motion.stage == .windup { poses = [(transfer.windup(p, facing: motion.facing), 1)] }
+        } else if kind == "fielder",motion.relayTransfer {
             if motion.stage == .gather {poses=[(p<0.5 ? "transferSecure":"transferExtract",1)]}
             else if motion.stage == .windup {poses=[(p<0.25 ? "transferPlant":p<0.75 ? "windup":"release",1)]}
         }
@@ -1070,6 +1073,33 @@ struct FieldRunnerStride {
     let weight:Double
     var angle:Double {distance/Self.distancePerStep * .pi}
 }
+// Transfer art stays on the saved catch-to-release clock, including a short pivot at second.
+enum FieldThrowTransfer {
+    case ground, air, cutoff, pivot
+
+    func gather(_ progress: Double) -> String {
+        switch self {
+        case .ground: return progress < 0.45 ? "groundLift" : "transferSecure"
+        case .air: return "gather"
+        case .pivot where progress < 0.28: return "pivotTuck"
+        case .pivot, .cutoff: return progress < 0.5 ? "transferSecure" : "transferExtract"
+        }
+    }
+
+    func windup(_ progress: Double, facing: FieldFacing) -> String {
+        if progress < 0.125, self == .ground || self == .air { return "transferExtract" }
+        if progress < 0.25 {
+            return facing == .northEast || facing == .northWest ? "turnPlant" : "transferPlant"
+        }
+        if progress < 0.375 { return "windup" }
+        if progress < 0.5 { return "armLift" }
+        if progress < 0.625 { return "armTop" }
+        if progress < 0.75 { return "armDrive" }
+        if progress < 0.875 { return "armSnap" }
+        return "release"
+    }
+}
+
 struct FieldSpriteMotion {
     var facing:FieldFacing
     var stage:FieldSpriteStage
@@ -1085,17 +1115,18 @@ struct FieldSpriteMotion {
     var reducedArrival=false
     var errorPose:FieldErrorPose = .none
     var relayTransfer=false
+    var throwTransfer: FieldThrowTransfer?
     var runnerStride:FieldRunnerStride? = nil
     var hitRun: HitRunFrame?
     var defense: FieldingMotion?
     var ballInThrowingHand:Bool {
         if let defense { return defense.throwing }
-        return [.windup,.release].contains(stage) || (relayTransfer && stage == .gather && progress>=0.5)
+        return [.windup,.release].contains(stage) || ((relayTransfer || throwTransfer == .pivot) && stage == .gather && progress>=0.5)
     }
 
     var bodyOffset:CGPoint {
         // These frames already articulate knees/hips and anchor the contact cleat to the bag.
-        if defense != nil || runnerPose == .slide || baseReceive != .none || errorPose != .none || relayTransfer {return .zero}
+        if defense != nil || runnerPose == .slide || baseReceive != .none || errorPose != .none || relayTransfer || throwTransfer != nil {return .zero}
         if let stride=runnerStride {
             let lift=0.38*pow(sin(stride.angle),2)*stride.weight
             let lean=runnerPose == .accelerate ? 0.85 : runnerPose == .decelerate ? -0.40 : 0.40
@@ -1293,6 +1324,7 @@ enum FieldSpriteAnimation {
         if index == play.fielder { result.defense = FieldingMotion.pose(play, time: time) }
         // An outgoing pivot owns its gather/windup; do not replace a double-play throw.
         guard ![FieldSpriteStage.windup,.release,.followThrough].contains(result.stage) else {return result}
+        if result.throwTransfer == .pivot { return result }
         var receive:(at:Double,control:Double,force:Bool,runner:Int?)?
         if index == play.receiver && play.targetRunner != nil && play.releaseAt>play.pickupAt {
             receive=(play.ballAt,play.controlAt,play.force,play.targetRunner)
@@ -1360,6 +1392,19 @@ enum FieldSpriteAnimation {
             motion.airCatch=play.misplay == nil && index == play.fielder && play.fly?.caught == true
             motion.chestCatch=play.misplay == nil && index != play.fielder
             motion.relayTransfer=play.misplay == nil && play.relay?.fielder == index && [.gather,.windup].contains(motion.stage)
+            if (motion.stage == .gather || motion.stage == .windup), index != 1,
+               play.battedBall != nil, play.misplay == nil, play.special == nil,
+               play.pitchEvent == nil, play.runningEvent == nil, play.appeal == nil {
+                if play.secondThrow != nil && index == play.receiver {
+                    motion.throwTransfer = .pivot
+                    // Pull the receiving glove in before turning across the bag.
+                    if motion.stage == .gather && motion.progress < 0.28 { motion.facing = catchFacing }
+                } else if motion.relayTransfer {
+                    motion.throwTransfer = .cutoff
+                } else {
+                    motion.throwTransfer = motion.airCatch ? .air : .ground
+                }
+            }
             return motion
         }
         // Turn toward the incoming ball over the final two strides, before the catch pose.
@@ -1689,7 +1734,8 @@ enum InplayFieldProjection {
         // The last sampled bounce can differ from the same landing by a rounding bit.
         // While grounded, follow the glove and transfer, never interpolate to the release hand.
         let handlingGrounder = time >= play.flight && time < play.releaseAt &&
-            play.battedBall?.kind == .ground && FieldingMotion.pose(play, time: time) != nil
+            play.battedBall?.kind == .ground && play.misplay == nil &&
+            (play.secondThrow != nil || FieldingMotion.pose(play, time: time) != nil)
         if !handlingGrounder, let segment=zip(play.ball,play.ball.dropFirst()).first(where:{time >= $0.0.at && time < $0.1.at && $0.0.point != $0.1.point}) {
             let a=handOffset(play,time:segment.0.at,size:size,leftIndex:leftIndex)
             let b=handOffset(play,time:segment.1.at,size:size,leftIndex:leftIndex)
@@ -2068,6 +2114,10 @@ private struct InplayGraphicOverlay<Content:View>:View {
                 switch motion.stage {
                 case .ready, .release: poses = [0]
                 case .run: poses = [0, 1]
+                case .windup where motion.throwTransfer != nil && motion.defense == nil:
+                    poses = [0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875]
+                case .gather where motion.throwTransfer == .pivot:
+                    poses = [0, 0.375, 0.75]
                 default: poses = [0, 0.25, 0.5, 0.75, 1]
                 }
                 for progress in poses {

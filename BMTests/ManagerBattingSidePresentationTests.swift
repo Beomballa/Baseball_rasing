@@ -654,7 +654,7 @@ extension ManagerBattingSidePresentationTests {
                 }
             }
         }
-        XCTAssertEqual(requests.count, 8 * (19 + 14))
+        XCTAssertEqual(requests.count, 8 * (25 + 14) + 2) // Two additional diagonal plant poses
         let prepared = await FieldRasterArt.prepare(requests)
         let images = try XCTUnwrap(prepared).images
         XCTAssertEqual(images.count, requests.count)
