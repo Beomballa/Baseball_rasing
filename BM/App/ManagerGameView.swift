@@ -283,7 +283,10 @@ private enum ManagerFieldSubstitutionMode {
                         Text(countContext).font(.caption2).foregroundStyle(ManagerInfoPalette.muted)
                             .accessibilityIdentifier("managerSpectatorCountContext")
                     }
-                    countLights(shown).frame(maxWidth: .infinity, alignment: .trailing)
+                    ViewThatFits(in: .horizontal) {
+                        countLights(shown, dotSize: countDotSize)
+                        countLights(shown, dotSize: min(countDotSize, 20))
+                    }.frame(maxWidth: .infinity, alignment: .trailing)
                 }
             } else {
                 HStack(spacing: 10) {
@@ -294,7 +297,7 @@ private enum ManagerFieldSubstitutionMode {
                     }
                     occupiedBases(shown)
                     Spacer(minLength: 0)
-                    countLights(shown)
+                    countLights(shown, dotSize: countDotSize)
                 }
             }
         }.font(.system(.subheadline, design: .monospaced).bold())
@@ -303,22 +306,23 @@ private enum ManagerFieldSubstitutionMode {
             .accessibilityElement(children: .contain).accessibilityIdentifier("managerSpectatorCompactScore")
     }
 
-    private func countLights(_ shown: ManagerMatchGame) -> some View {
+    private func countLights(_ shown: ManagerMatchGame, dotSize: CGFloat) -> some View {
         HStack(spacing: 12) {
-            countLight("B", value: displayedPitchCount?.balls, lamps: 3, color: Color(hex: 0x8acda4), id: "managerSpectatorBalls")
-            countLight("S", value: displayedPitchCount?.strikes, lamps: 2, color: gold, id: "managerSpectatorStrikes")
-            countLight("O", value: shown.complete ? nil : shown.outs, lamps: max(2, shown.outs), color: Color(hex: 0xf0a099), id: "managerGameOuts")
+            countLight("B", value: displayedPitchCount?.balls, lamps: 3, dotSize: dotSize, color: Color(hex: 0x8acda4), id: "managerSpectatorBalls")
+            countLight("S", value: displayedPitchCount?.strikes, lamps: 2, dotSize: dotSize, color: gold, id: "managerSpectatorStrikes")
+            countLight("O", value: shown.complete ? nil : shown.outs, lamps: max(2, shown.outs), dotSize: dotSize, color: Color(hex: 0xf0a099), id: "managerGameOuts")
         }
     }
 
-    private func countLight(_ title: String, value: Int?, lamps: Int, color: Color, id: String) -> some View {
+    private func countLight(_ title: String, value: Int?, lamps: Int, dotSize: CGFloat, color: Color, id: String) -> some View {
         HStack(spacing: 4) {
             Text(title).font(.system(.caption2, design: .monospaced).bold())
+                .fixedSize(horizontal: true, vertical: false)
             if let value {
                 ForEach(0..<lamps, id: \.self) { index in
                     Circle().fill(index < value ? color : ManagerInfoPalette.panel)
                         .overlay(Circle().strokeBorder(index < value ? color : ManagerInfoPalette.rule, lineWidth: 1))
-                        .frame(width: countDotSize, height: countDotSize)
+                        .frame(width: dotSize, height: dotSize)
                 }
             } else { Text("—").font(.caption2) }
         }.accessibilityElement(children: .ignore).accessibilityLabel(title)

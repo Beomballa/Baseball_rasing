@@ -1065,13 +1065,43 @@ import CryptoKit
         p=relayFly();p.relay=FieldRelay(fielder:p.receiver,point:r.point,readyAt:r.readyAt,receiveAt:r.receiveAt,releaseAt:r.releaseAt,
             directAt:r.directAt,ownThrower:false,traits:[],positionDelay:0);XCTAssertThrowsError(try p.validate())
     }
-    func testSavedRelayBoardRendersReadOnly() throws {
-        let p=relayFly(),data=try JSONEncoder().encode(p)
-        let renderer=ImageRenderer(content:DetailedFieldReplayBoard(play:p,appearance:PlayerAppearance(),animated:false) {}
-            .frame(width:390,height:350));renderer.scale=2
-        let image=try XCTUnwrap(renderer.uiImage),a=XCTAttachment(image:image)
-        a.name="Relay saved board";a.lifetime = .keepAlways;add(a)
-        XCTAssertEqual(p,try JSONDecoder().decode(MatchDetailedPlay.self,from:data))
+    private func captureRelay(_ play: MatchDetailedPlay, at times: [Double], name: (Int) -> String) async throws {
+        let replay = InplayReplay.field(play)
+        let sprites = FieldReplaySprites(appearance: PlayerAppearance(), jerseyNumber: 1, ownPosition: nil,
+                                         throwingHand: "right", ownTeamFielding: nil)
+        // ImageRenderer does not run the replay board's async preparation or host its SKView.
+        let preparation = FieldReplayPreparation(replay: replay, sprites: sprites)
+        let result = await preparation.images(for: replay.eventID)
+        let prepared = try XCTUnwrap(result)
+        XCTAssertFalse(prepared.images.isEmpty)
+        let scene = InplayFieldScene(replay: replay, sprites: sprites, prepared: prepared,
+                                     scoreText: "IN PLAY", backupRoutes: preparation.backupRoutes)
+        await scene.preload()
+        let view = SKView(frame: CGRect(origin: .zero, size: scene.size))
+        view.presentScene(scene)
+        defer { view.presentScene(nil) }
+        let ids = scene.actorIDs
+        for (index, time) in times.enumerated() {
+            scene.display(time: time, finished: time >= play.duration)
+            XCTAssertEqual(scene.actorIDs, ids)
+            XCTAssertGreaterThanOrEqual(scene.visibleActorCount, play.fielders.count)
+            XCTAssertTrue(scene.ballVisible)
+            let ball = FieldBallPresentation.point(play, time: time, size: scene.size, leftIndex: nil)
+            XCTAssertEqual(scene.ballPosition.x, ball.x, accuracy: 0.001)
+            XCTAssertEqual(scene.ballPosition.y, scene.size.height - ball.y, accuracy: 0.001)
+            let image = try XCTUnwrap(view.texture(from: scene)?.cgImage())
+            let shot = XCTAttachment(image: UIImage(cgImage: image))
+            shot.name = name(index)
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+    }
+
+    func testSavedRelayBoardRendersReadOnly() async throws {
+        let play = relayFly(), data = try JSONEncoder().encode(play)
+        let saved = try JSONDecoder().decode(MatchDetailedPlay.self, from: data)
+        try await captureRelay(saved, at: [saved.duration]) { _ in "Relay saved board" }
+        XCTAssertEqual(saved, play)
     }
 
     private func misplay(_ clean:MatchDetailedPlay,stage:Int,position:String="SS",defense:Double=60,arm:Double=60) -> MatchDetailedPlay {
@@ -2609,7 +2639,7 @@ import CryptoKit
         XCTAssertTrue(sawRun,"The running sprite must be wired into a real saved catcher path")
     }
 
-    func testCatcherRunningAndRelayTransferContactSheetAndNativeSequenceRenderReadOnly() throws {
+    func testCatcherRunningAndRelayTransferContactSheetAndNativeSequenceRenderReadOnly() async throws {
         let view=Canvas {context,_ in
             for column in 0..<8 {
                 let facing=FieldFacing.allCases[column]
@@ -2622,13 +2652,11 @@ import CryptoKit
         }.frame(width:640,height:365).background(GameTheme.board)
         let r=ImageRenderer(content:view);r.scale=2
         let sheet=XCTAttachment(image:try XCTUnwrap(r.uiImage));sheet.name="Catcher running relay transfer eight directions";sheet.lifetime = .keepAlways;add(sheet)
-        let play=relayFly(),original=play
-        for (i,time) in FieldRelayTransfer.moments(play).enumerated() {
-            let board=DetailedFieldReplayBoard(play:play,appearance:PlayerAppearance(),previewTime:time,showsContactPoints:true,complete:{}).frame(width:390,height:585)
-            let renderer=ImageRenderer(content:board);renderer.scale=2
-            let shot=XCTAttachment(image:try XCTUnwrap(renderer.uiImage));shot.name="Native relay transfer phase \(i)";shot.lifetime = .keepAlways;add(shot)
-        }
-        XCTAssertEqual(play,original)
+        let play = relayFly(), original = play
+        let times = FieldRelayTransfer.moments(play)
+        XCTAssertEqual(times.count, 3)
+        try await captureRelay(play, at: times) { "Native relay transfer phase \($0)" }
+        XCTAssertEqual(play, original)
     }
 
     func testFirstBaseOverrunSpriteStaysInsidePhoneFieldViewport() throws {

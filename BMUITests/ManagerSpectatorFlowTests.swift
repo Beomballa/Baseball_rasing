@@ -1163,6 +1163,28 @@ final class ManagerSpectatorFlowTests: XCTestCase {
             "returned": returned, "after": official(app)], "actual-audio-pause-information-return-no-save")
     }
 
+    @MainActor private func checkCountStrip(_ app: XCUIApplication, frame: [String: String]) {
+        let bar = element("managerSpectatorCompactScore", app).frame
+        var previousEdge = bar.minX
+        var widths: [CGFloat] = []
+        for (id, label, key) in [("managerSpectatorBalls", "B", "pitchBalls"),
+                                 ("managerSpectatorStrikes", "S", "pitchStrikes"),
+                                 ("managerGameOuts", "O", "displayedOuts")] {
+            let group = element(id, app)
+            XCTAssertEqual(group.label, label)
+            XCTAssertEqual(group.value as? String, frame[key])
+            XCTAssertGreaterThanOrEqual(group.frame.minX, previousEdge)
+            XCTAssertTrue(bar.insetBy(dx: -0.5, dy: -0.5).contains(group.frame))
+            previousEdge = group.frame.maxX
+            let letter = group.staticTexts[label]
+            guard letter.exists else { return XCTFail("카운트 글자 확인 실패 " + label) }
+            widths.append(letter.frame.width)
+        }
+        // 같은 고정폭 글꼴에서 B만 먼저 압축되면 오른쪽이 잘린다.
+        XCTAssertEqual(widths[0], widths[1], accuracy: 0.5)
+        XCTAssertEqual(widths[1], widths[2], accuracy: 0.5)
+    }
+
     @MainActor private func storedBatterSides(large: Bool) {
         let session = UUID(), app = launch("inplay", session: session, large: large)
         defer { app.terminate() }
@@ -1188,6 +1210,7 @@ final class ManagerSpectatorFlowTests: XCTestCase {
             XCTAssertEqual(value["battingVisible"], "true")
             if seen[side] == nil {
                 seen[side] = value
+                checkCountStrip(app, frame: selected)
                 let sprite = element("managerBatterSpriteBounds", app)
                 XCTAssertTrue(sprite.waitForExistence(timeout: 10))
                 reveal(sprite, app)
