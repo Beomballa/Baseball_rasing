@@ -360,7 +360,8 @@ private enum ManagerFieldSubstitutionMode {
                                    width: width, managedTeamID: world.controlledClubID,
                                    stadiumOverlay: AnyView(stadiumScoreboard(shown, fieldWidth: width)), pitch: showsChangedLineup ? nil : pitchFrame,
                                    onPitchPreparationCompleted: { preparedPitchEvent = $0 },
-                                   stillFrameTime: terminalStill && !replaying ? min(sceneElapsed, sceneDuration) : nil)
+                                   stillFrameTime: terminalStill && !replaying ? min(sceneElapsed, sceneDuration) : nil,
+                                   cameraMode: replaying ? .replay : .live)
                 .overlay {
                     if showsStationaryRunners(shown) {
                         InplayRunnerMarkers(runners: InplayBaseRunner.manager(shown), overhead: true,

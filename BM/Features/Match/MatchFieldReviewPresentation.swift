@@ -174,12 +174,16 @@ struct MatchFieldRulingOverlay:View {
 }
 
 struct MatchHomeRunRulingOverlay:View {
-    let event:MatchHomeRun
-    let time:Double
-    var body:some View {
+    let event: MatchHomeRun
+    let time: Double
+    let camera: CGAffineTransform
+    let fieldSize: CGSize
+    var body: some View {
         if event.review != nil,time >= event.fenceCrossedAt {
             GeometryReader {geometry in
-                let point=InplayFieldProjection.point(event.ball(at:event.fenceCrossedAt),size:geometry.size)
+                let fieldPoint = InplayFieldProjection.point(event.ball(at: event.fenceCrossedAt), size: fieldSize).applying(camera)
+                let point = CGPoint(x: fieldPoint.x * geometry.size.width / fieldSize.width,
+                                    y: fieldPoint.y * geometry.size.height / fieldSize.height)
                 Circle().strokeBorder(GameTheme.gold,lineWidth:2).frame(width:18,height:18).position(point)
                 Text("직접 장외").font(.caption.bold()).foregroundStyle(GameTheme.paper)
                     .padding(.horizontal,4).padding(.vertical,2).background(GameTheme.navy).fixedSize()

@@ -2394,8 +2394,10 @@ struct DetailedFieldReplayBoard:View {
     var canvasOverlay: AnyView? = nil
     var officialRecordLabel: String? = nil
     var replayScoreboard: PlayerInplayScoreboard? = nil
+    var cameraMode: InplayFairCamera = .fixed
     /// A fixed saved frame needs only its actual actor poses. Moving previews keep the full timeline.
     var stillFrameTime: Double? = nil
+    var cameraStop: Double? = nil
     var onPreparationCompleted: @MainActor (FieldReplayPreparationReport) -> Void = { _ in }
     var onProgress: @MainActor (Double) -> Void = { _ in }
     var onResolved:@MainActor () -> Void = {}
@@ -2544,7 +2546,8 @@ struct DetailedFieldReplayBoard:View {
             #endif
             GeometryReader {geometry in
                 if usesSpriteKit {
-                    if let scene {InplayFieldSurface(scene:scene,scoreText:scoreText,finished:finished,reduced:reduced,effectsReduced:effectsReduced,previewTime:previewTime ?? (!animated ? play.duration:nil),preparing:animated && previewTime == nil && start == nil,showsContactPoints:showsContactPoints)}
+                    if let scene {InplayFieldSurface(scene:scene,scoreText:scoreText,finished:finished,reduced:reduced,effectsReduced:effectsReduced,previewTime:previewTime ?? (!animated ? play.duration:nil),preparing:animated && previewTime == nil && start == nil,showsContactPoints:showsContactPoints,
+                        cameraMode:cameraMode, cameraStop:cameraStop)}
                     else {InplayPreparationView(stadium:stadium,scoreText:scoreText,homeRun:false,layout:layout)}
                 } else {
                     #if DEBUG
@@ -2564,7 +2567,7 @@ struct DetailedFieldReplayBoard:View {
                 .accessibilityLabel(finished ? "도트 수비 주루 재생 · "+(officialRecordLabel ?? play.summary):"인플레이 · "+(play.runningEvent?.label ?? play.pitchEvent?.summary ?? (play.fly == nil ? "땅볼":"공중 타구")))
                 .accessibilityValue(finished ? officialRecordLabel ?? FieldReplayPresentation.errorDetail(play,ownTeamFielding:ownTeamFielding ?? !play.ownBatter) ?? "플레이 완료":"진행 \(Int(min(1,time/max(0.001,play.duration))*100))%")
                 .accessibilityIdentifier(canvasIdentifier).id("fieldGraphic")
-                .overlay { canvasOverlay }
+                .overlay { canvasOverlay.opacity(scene?.boardVisibility.crossesBall == true ? 0.22 : 1) }
                 .overlay {
                     if let replayScoreboard {
                         InplayGraphicOverlay(layout: layout, interactive: true) {
@@ -2573,6 +2576,7 @@ struct DetailedFieldReplayBoard:View {
                                     origin: start.map { playbackHandoff?.startedAt ?? $0 },
                                     fixedTime: previewTime ?? (animated ? nil : play.duration),
                                     resolved: finished, homeRun: false, manual: $scoreboardOverride)
+                                    .opacity(scene?.boardVisibility.crossesBall == true ? 0.22 : 1)
                             }
                         }
                     }
@@ -3048,6 +3052,7 @@ struct HomeRunReplayBoard:View {
     var layout:InplayFieldLayout = .wide
     var fillsAvailableHeight=false
     var replayScoreboard: PlayerInplayScoreboard? = nil
+    var cameraMode: InplayFairCamera = .fixed
     var onProgress:@MainActor (Double) -> Void = { _ in }
     var onResolved:@MainActor () -> Void = {}
     var complete:@MainActor () -> Void = {}
@@ -3178,7 +3183,7 @@ struct HomeRunReplayBoard:View {
             }
             GeometryReader {geometry in
                 if usesSpriteKit {
-                    if let scene {InplayFieldSurface(scene:scene,scoreText:scoreText,finished:finished,reduced:reduced,effectsReduced:effectsReduced,previewTime:previewTime ?? (!animated ? event.duration:nil),preparing:animated && previewTime == nil && start == nil)}
+                    if let scene {InplayFieldSurface(scene:scene,scoreText:scoreText,finished:finished,reduced:reduced,effectsReduced:effectsReduced,previewTime:previewTime ?? (!animated ? event.duration:nil),preparing:animated && previewTime == nil && start == nil, cameraMode:cameraMode)}
                     else {InplayPreparationView(stadium:stadium,scoreText:scoreText,homeRun:true,layout:layout)}
                 } else {
                     #if DEBUG
@@ -3191,7 +3196,17 @@ struct HomeRunReplayBoard:View {
                 .accessibilityElement(children:.ignore)
                 .accessibilityLabel(specialTitle.map { "\($0) · \(fieldLabel)" } ?? fieldLabel)
                 .accessibilityValue(finished ? "홈 도착 완료":"진행 \(Int(time/event.duration*100))%")
-                .overlay {if event.review != nil {InplayGraphicOverlay(layout:layout) {MatchHomeRunRulingOverlay(event:event,time:time)}}}
+                .overlay {
+                    if event.review != nil, time >= event.fenceCrossedAt {
+                        InplayGraphicOverlay(layout: layout) {
+                            TimelineView(.animation(minimumInterval: 1.0 / 30,
+                                paused: time >= event.flight + HomeRunPresentation.fenceDuration || finished || effectsReduced)) { _ in
+                                MatchHomeRunRulingOverlay(event: event, time: time, camera: scene?.fieldTransform ?? .identity,
+                                                         fieldSize: layout.sceneSize)
+                            }
+                        }
+                    }
+                }
                 .accessibilityIdentifier("homeRunCanvas").id("fieldGraphic")
                 .overlay {
                     if let replayScoreboard {
@@ -3201,6 +3216,7 @@ struct HomeRunReplayBoard:View {
                                     origin: start.map { playbackHandoff?.startedAt ?? $0 },
                                     fixedTime: previewTime ?? (animated ? nil : event.duration),
                                     resolved: finished, homeRun: true, manual: $scoreboardOverride)
+                                    .opacity(scene?.boardVisibility.crossesBall == true ? 0.22 : 1)
                             }
                         }
                     }
@@ -3471,6 +3487,94 @@ struct InplayStartupReadiness {
     }
 }
 
+/// Top-left field coordinates. Only the saved play clock drives framing, including seeks and pauses.
+enum InplayFairCamera {
+    case fixed, live, replay
+
+    private static func ease(_ amount: Double) -> Double {
+        let t = min(1, max(0, amount))
+        return t * t * (3 - 2 * t)
+    }
+
+    /// Translate only within the artwork. In live play keep the runners in the same shot as the ball.
+    private static func frame(size: CGSize, focus: CGPoint, zoom: Double, keep: CGRect) -> CGAffineTransform {
+        let scale = min(zoom, size.width / max(1, keep.width), size.height / max(1, keep.height))
+        guard scale > 1 else { return .identity }
+        func pan(_ length: CGFloat, _ target: CGFloat, _ near: CGFloat, _ far: CGFloat) -> CGFloat {
+            let lower = max(length * (1 - scale), -near * scale)
+            let upper = min(0, length - far * scale)
+            let anchor = min(length, max(0, length / 2 + (target - length / 2) * 2.2))
+            return min(0, max(length * (1 - scale), min(upper, max(lower, (1 - scale) * anchor))))
+        }
+        return CGAffineTransform(a: scale, b: 0, c: 0, d: scale,
+            tx: pan(size.width, focus.x, keep.minX, keep.maxX),
+            ty: pan(size.height, focus.y, keep.minY, keep.maxY))
+    }
+
+    func homeRun(time: Double, flight: Double, size: CGSize, ball: CGPoint) -> CGAffineTransform {
+        guard self != .fixed, time > 0.52, time < flight + 0.85 else { return .identity }
+        let tracking = Self.ease((time - 0.52) / 1.05) * Self.ease((flight + 0.85 - time) / 0.85)
+        let keep = CGRect(origin: ball, size: .zero).insetBy(dx: -10, dy: -10)
+        return Self.frame(size: size, focus: ball, zoom: 1 + 0.54 * tracking, keep: keep)
+    }
+
+    func field(_ play: MatchDetailedPlay, time: Double, end: Double, size: CGSize,
+               ball: CGPoint, ground: CGPoint) -> CGAffineTransform {
+        guard self != .fixed, time > 0.52, time < end,
+              play.pitchEvent == nil, play.runningEvent == nil, play.special == nil,
+              play.review?.ruling == nil, play.appeal == nil else { return .identity }
+        let depth = hypot(play.landing.x, play.landing.y)
+        let airborne = play.battedBall?.kind.airborne ?? (play.fly != nil)
+        let outfield = depth > 48 && (airborne || play.relay != nil || depth > 72)
+        let home = play.targetBase == 4 && play.targetRunner != nil && play.releaseAt < play.ballAt
+        guard outfield || (self == .replay && home) else { return .identity }
+
+        // Let the contact handoff settle first. Open the shot for the throw, even on a relay.
+        let start = Self.ease((time - 0.52) / 0.9)
+        let finish = Self.ease((end - time) / 0.40)
+        let carry = outfield ? Self.ease((depth - 48) / 17) : 0
+        let deep = Self.ease((depth - 85) / 19)
+        let pickup = Self.ease((play.pickupAt + 0.45 - time) / 0.9)
+        let flightZoom = carry * (0.18 + 0.27 * deep)
+        let throwZoom = 0.14 * max(carry, home ? Self.ease((time - play.releaseAt) / 0.65) : 0)
+        var amount = flightZoom * pickup + throwZoom * (1 - pickup)
+        var focus = CGPoint(x: ground.x, y: ground.y * 0.35 + ball.y * 0.65)
+        var keep = CGRect(origin: ball, size: .zero).insetBy(dx: -10, dy: -10)
+        if self == .replay {
+            // A close-up belongs to an explicit replay, never to an automatic live result.
+            func accent(at moment: Double, before: Double, after: Double) -> Double {
+                let delta = time - moment
+                return Self.ease(1 - abs(delta) / (delta < 0 ? before : after))
+            }
+            if outfield {
+                let catchWeight = accent(at: play.pickupAt, before: 0.90, after: 0.65)
+                amount += (1.24 - amount) * catchWeight
+            }
+            if let relay = play.relay {
+                amount += 0.40 * accent(at: relay.receiveAt, before: 0.55, after: 0.55)
+            }
+            if home {
+                let weight = accent(at: play.controlAt, before: 0.95, after: 0.78)
+                let plate = InplayFieldProjection.point(DetailedFieldRules.bases[0], size: size)
+                focus.x += (plate.x - focus.x) * weight
+                focus.y += (plate.y - focus.y) * weight
+                amount += (1.0 - amount) * weight
+            }
+        }
+        for runner in play.runners where runner.from != 0 &&
+            (self == .live || (home && runner.from == play.targetRunner && time >= play.releaseAt)) {
+            let foot = InplayFieldProjection.point(FieldNode.sample(runner.nodes, at: time), size: size)
+            // Let the catch close-up open out before the runner constrains the shot.
+            let weight = self == .live ? 1 : Self.ease((time - play.releaseAt) / 0.30)
+            let bounds = CGRect(x: ball.x + (foot.x - 16 - ball.x) * weight,
+                                y: ball.y + (foot.y - 40 - ball.y) * weight,
+                                width: 32 * weight, height: 49 * weight)
+            keep = keep.union(bounds)
+        }
+        return Self.frame(size: size, focus: focus, zoom: 1 + amount * start * finish, keep: keep)
+    }
+}
+
 @MainActor final class InplayFieldScene:SKScene {
     static let fieldSize=CGSize(width:600,height:400)
     static func isOrdinaryGround(_ play:MatchDetailedPlay) -> Bool {
@@ -3509,10 +3613,19 @@ struct InplayStartupReadiness {
     private let stadium:StadiumIdentity
     private let officialRecordLabel:String?
     private var venueScoreboard:InplayStadiumArt.Scoreboard?
+    // Only notify the overlay at the two crossings, not on every SpriteKit frame.
+    @Observable final class BoardVisibility {
+        var crossesBall = false
+    }
+    let boardVisibility = BoardVisibility()
+    private var boardBounds: CGRect = .zero
     private var stadiumDress:StadiumSceneDress?
     private var actors:[ActorNode]=[]
     private var textures:[String:SKTexture]=[:]
     private var started=0.0,handoff:FieldContactHandoff?
+    private var cameraMode: InplayFairCamera = .fixed
+    private var cameraStop: Double?
+    private(set) var fieldTransform: CGAffineTransform = .identity
     var onHomeRunFenceCrossed: (@MainActor () -> Void)?
     private var fenceSignaled=false
     private var reduced=false,effectsReduced=false,finished=false
@@ -3578,33 +3691,37 @@ struct InplayStartupReadiness {
         let isHomeRun:Bool
         switch replay {case .field:isHomeRun=false;case .homeRun:isHomeRun=true}
         let scoreFrame=venueScoreboard?.frame ?? InplayStadiumArt.legacyScoreFrame(in:size,homeRun:isHomeRun)
+        boardBounds = scoreFrame.insetBy(dx: -7, dy: -7)
         let dress = StadiumSceneDress(stadium: stadium, size: size, camera: .field,
                                       hasVenueBackdrop: venueScoreboard != nil, scoreboardFrame: scoreFrame)
         dress.zPosition = 10;content.addChild(dress);stadiumDress=dress
+        // Keep the stadium board under its fixed, interactive SwiftUI scoreboard.
+        let scoreboard = SKNode()
+        addChild(scoreboard)
         let board=SKShapeNode(rectOf:scoreFrame.size)
         board.name="inplay-scoreboard"
         board.position=convertPoint(CGPoint(x:scoreFrame.midX,y:scoreFrame.midY))
         board.fillColor=UIColor(venueScoreboard?.fill ?? Color(hex:stadium.theme.panel))
         board.strokeColor=UIColor(venueScoreboard?.trim ?? Color(hex:stadium.theme.trim))
         board.lineWidth=venueScoreboard == nil ? 2:1
-        content.addChild(board)
+        scoreboard.addChild(board)
         if let venueScoreboard {
             let name=SKLabelNode(fontNamed:"AppleSDGothicNeo-Bold")
             name.name=venueScoreboard.venue.logoAsset == nil ? "inplay-school-name":"inplay-club-name"
             name.text=venueScoreboard.venue.name
             name.fontSize=venueScoreboard.nameFontSize;name.fontColor=UIColor(GameTheme.paper);name.verticalAlignmentMode = .center
-            name.position=convertPoint(venueScoreboard.namePosition);name.zPosition=1;content.addChild(name)
+            name.position=convertPoint(venueScoreboard.namePosition);name.zPosition=1;scoreboard.addChild(name)
             if let asset=venueScoreboard.venue.logoAsset,let frame=venueScoreboard.logoFrame {
                 let logo=SKSpriteNode(imageNamed:asset)
                 logo.name="inplay-club-logo";logo.size=frame.size
                 logo.texture?.filteringMode = .nearest
-                logo.position=convertPoint(CGPoint(x:frame.midX,y:frame.midY));logo.zPosition=1;content.addChild(logo)
+                logo.position=convertPoint(CGPoint(x:frame.midX,y:frame.midY));logo.zPosition=1;scoreboard.addChild(logo)
             }
             score.position=convertPoint(venueScoreboard.scorePosition)
         } else {
             score.position=board.position
         }
-        score.name="inplay-score";score.fontSize=max(12,size.width*0.028);score.fontColor=UIColor(GameTheme.paper);score.verticalAlignmentMode = .center;score.zPosition=1;content.addChild(score);setScore(scoreText)
+        score.name="inplay-score";score.fontSize=max(12,size.width*0.028);score.fontColor=UIColor(GameTheme.paper);score.verticalAlignmentMode = .center;score.zPosition=1;scoreboard.addChild(score);setScore(scoreText)
         target.strokeColor=UIColor(GameTheme.gold).withAlphaComponent(0.8);target.lineWidth=1;target.zPosition=2;content.addChild(target)
         for _ in replay.actors(sprites,time:0,reduced:false,finished:false,backupRoutes:self.backupRoutes) {let node=ActorNode();actors.append(node);content.addChild(node.root)}
         discardedBat.zPosition = 850
@@ -3707,7 +3824,17 @@ struct InplayStartupReadiness {
         MatchRenderMetrics.mark("clockStarted")
         #endif
     }
-    func setReduced(_ value:Bool) {reduced=value}
+    func setCamera(_ mode: InplayFairCamera, stop: Double? = nil) {
+        guard mode != cameraMode || cameraStop != stop else { return }
+        cameraMode = mode
+        cameraStop = stop
+        display(time: displayedTime, finished: finished)
+    }
+    func setReduced(_ value:Bool) {
+        guard reduced != value else { return }
+        reduced = value
+        display(time: displayedTime, finished: finished)
+    }
     func setEffectsReduced(_ value:Bool) {
         guard effectsReduced != value else {return}
         effectsReduced=value
@@ -3742,7 +3869,8 @@ struct InplayStartupReadiness {
         let elapsed=FieldReplayPresentation.elapsed(start:started,handoff:handoff,now:now)
         display(time:replay.time(elapsed:elapsed,reduced:reduced),finished:false)
         emitHomeRunFeedbackIfNeeded(time:displayedTime)
-        if let handoff,canvasFrame.width>0,canvasFrame.height>0 {
+        if let handoff, now < handoff.cutAt + FieldContactPresentation.cameraDuration,
+           canvasFrame.width>0,canvasFrame.height>0 {
             let frame=layout.frame(in:canvasFrame.size),scale=frame.width/size.width
             let source=replay.ballPoint(time:max(0,handoff.cutAt-handoff.startedAt),size:size,leftIndex:leftIndex)
             let point=CGPoint(x:frame.minX+source.x*scale,y:frame.minY+source.y*scale)
@@ -3786,7 +3914,9 @@ struct InplayStartupReadiness {
         }
         let swingLeft = sprites.swingContact(reduced: reduced)
         ball.isHidden = !ballVisible
-        ball.position = convertPoint(replay.ballPoint(time: time, size: size, leftIndex: leftIndex, swingLeft: swingLeft))
+        let point = replay.ballPoint(time: time, size: size, leftIndex: leftIndex, swingLeft: swingLeft)
+        ball.position = convertPoint(point)
+        updateCamera(at: time, ball: point, finished: finished)
         for node in trail {node.isHidden=true}
         let trace=effectsReduced ? []:InplayBallTrail.points(replay:replay,time:time,size:size,leftIndex:leftIndex,swingLeft:swingLeft)
         ballTrail.isHidden=trace.count < 2
@@ -3797,6 +3927,21 @@ struct InplayStartupReadiness {
         if finished, case .field(let play) = replay, play.secondThrow?.out == true {
             stadiumDress?.celebrate(.doublePlay, reduced: effectsReduced)
         }
+    }
+    private func updateCamera(at time: Double, ball: CGPoint, finished: Bool) {
+        let mode: InplayFairCamera = finished || reduced || effectsReduced ? .fixed : cameraMode
+        switch replay {
+        case .field(let play):
+            fieldTransform = mode.field(play, time: time, end: cameraStop ?? play.duration,
+                                        size: size, ball: ball, ground: convertPoint(ballShadow.position))
+        case .homeRun(let event):
+            fieldTransform = mode.homeRun(time: time, flight: event.flight, size: size, ball: ball)
+        }
+        let crosses = mode != .fixed && !self.ball.isHidden && boardBounds.contains(ball.applying(fieldTransform))
+        if boardVisibility.crossesBall != crosses { boardVisibility.crossesBall = crosses }
+        content.setScale(fieldTransform.a)
+        // SpriteKit measures y from the bottom, whereas the projection measures it from the top.
+        content.position = CGPoint(x: fieldTransform.tx, y: size.height * (1 - fieldTransform.d) - fieldTransform.ty)
     }
     private func updateActors(_ samples:[FieldReplaySprites.Actor]) {
         discardedBat.isHidden = true
@@ -3889,9 +4034,12 @@ private struct InplayFieldSurface:View {
     let previewTime:Double?
     var preparing=false
     var showsContactPoints=false
+    let cameraMode: InplayFairCamera
+    var cameraStop: Double? = nil
     var body:some View {
         GeometryReader {geometry in
             SpriteView(scene:scene,preferredFramesPerSecond:frameRate,options:[.ignoresSiblingOrder])
+                .clipped()
                 .onAppear {
                     #if DEBUG
                     MatchRenderMetrics.mark("surfaceAppeared")
@@ -3899,6 +4047,7 @@ private struct InplayFieldSurface:View {
                     #endif
                     lowPower=ProcessInfo.processInfo.isLowPowerModeEnabled
                     scene.canvasFrame=geometry.frame(in:.global);scene.isPaused=false;scene.setScore(scoreText)
+                    scene.setCamera(cameraMode, stop: cameraStop)
                     scene.setReduced(reduced);scene.setEffectsReduced(effectsReduced || lowPower);scene.setPreviewTime(previewTime);scene.setFinished(finished)
                     #if DEBUG
                     scene.setContactPoints(showsContactPoints)
@@ -3910,6 +4059,8 @@ private struct InplayFieldSurface:View {
                 }
                 .onChange(of:geometry.frame(in:.global)) {_,frame in scene.canvasFrame=frame}
                 .onChange(of:scoreText) {_,value in scene.setScore(value)}
+                .onChange(of:cameraMode) {_,value in scene.setCamera(value, stop: cameraStop)}
+                .onChange(of:cameraStop) {_,value in scene.setCamera(cameraMode, stop: value)}
                 .onChange(of:finished) {_,value in scene.setFinished(value)}
                 .onChange(of:previewTime) {_,value in scene.setPreviewTime(value)}
                 .onChange(of:reduced) {_,value in scene.setReduced(value);scene.setEffectsReduced(effectsReduced || lowPower)}

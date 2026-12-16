@@ -54,6 +54,7 @@ import SwiftUI
     var pitch: ManagerSpectatorPlayback.PitchFrame? = nil
     var onPitchPreparationCompleted: (Int) -> Void = { _ in }
     var stillFrameTime: Double? = nil
+    var cameraMode: InplayFairCamera = .fixed
     var showsPitchReceipt = true
     var previewFieldingPositions: [FieldPoint]? = nil
     @State private var preparedPitcher: FullBodyPitcherArt.FieldDelivery?
@@ -71,6 +72,7 @@ import SwiftUI
     }()
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityDimFlashingLights) private var dimFlashingLights
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private var half: Int { event?.half ?? game.half }
@@ -169,7 +171,9 @@ import SwiftUI
                     showsPhase: false, contentPadding: 0, canvasIdentifier: "managerSpectatorCanvas",
                     canvasOverlay: preparingPitch ? nil : stadiumOverlay,
                     officialRecordLabel: elapsed >= scene.stopAt ? event.outcome.label : "인플레이",
-                    stillFrameTime: stillFrameTime, onPreparationCompleted: { report in
+                    cameraMode: stillFrameTime == nil ? cameraMode : .fixed,
+                    stillFrameTime: stillFrameTime, cameraStop: scene.stopAt,
+                    onPreparationCompleted: { report in
                         #if DEBUG
                         fieldPreparation = report
                         fieldPreparationTime = stillFrameTime
@@ -566,6 +570,12 @@ import SwiftUI
         let sprites = FieldReplaySprites(appearance: appearance, jerseyNumber: number,
                                         ownPosition: ownFielding ? "P" : nil, throwingHand: "right", ownTeamFielding: ownFielding, cast: cast)
         return Canvas { context, size in
+                let ball = InplayReplay.homeRun(visual).ballPoint(time: time, size: size, leftIndex: nil,
+                    swingLeft: sprites.swingContact(reduced: reduceMotion))
+                let fixed = context
+                if !reduceMotion && !dimFlashingLights && !ProcessInfo.processInfo.isLowPowerModeEnabled {
+                    context.concatenate(cameraMode.homeRun(time: time, flight: visual.flight, size: size, ball: ball))
+                }
                 let board = InplayStadiumArt.draw(in: context, size: size, stadium: stadium)
                 let actors = sprites.actors(visual, time: time, reduced: reduceMotion)
                 for actor in actors.sorted(by: { $0.point.y > $1.point.y }) {
@@ -573,10 +583,8 @@ import SwiftUI
                     drawActor(context, point: actor.point, motion: actor.motion, size: size, teamOwn: actor.teamOwn,
                               own: actor.own, number: actor.number, kind: actor.kind, colors: actor.colors)
                 }
-                InplayStadiumArt.drawScore(time < visual.flight ? "IN PLAY" : "HOME RUN", in: context, size: size, board: board, homeRun: true)
+                InplayStadiumArt.drawScore(time < visual.flight ? "IN PLAY" : "HOME RUN", in: fixed, size: size, board: board, homeRun: true)
                 if time <= visual.flight {
-                    let ball = InplayReplay.homeRun(visual).ballPoint(time: time, size: size, leftIndex: nil,
-                        swingLeft: sprites.swingContact(reduced: reduceMotion))
                     PixelBaseball.draw(in: context, at: ball,
                                        diameter: max(6, size.width * 0.016))
                 }

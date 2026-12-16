@@ -7,6 +7,146 @@ import CryptoKit
 @testable import BM
 
 @MainActor final class FieldTrainingTests: XCTestCase {
+    private func cameraTagPlay() throws -> MatchDetailedPlay {
+        let play = DetailedFieldRules.resolveFly(half: 0, order: 0, landing: .init(x: 10, y: 89.4), flight: 5.5,
+            runners: [nil, nil, FieldRunnerProfile(speed: 60)], batter: FieldRunnerProfile(speed: 60),
+            outs: 0, stats: nil, defending: true, ownBatter: false, relayEnabled: false)
+        try play.validate()
+        return play
+    }
+
+    private func camera(_ mode: InplayFairCamera, _ play: MatchDetailedPlay, _ time: Double, _ size: CGSize,
+                        stop: Double? = nil) -> CGAffineTransform {
+        let ball = FieldBallPresentation.point(play, time: time, size: size, leftIndex: nil)
+        let ground = InplayFieldProjection.point(FieldNode.sample(play.ball, at: time), size: size)
+        return mode.field(play, time: time, end: stop ?? play.duration, size: size, ball: ball, ground: ground)
+    }
+
+    func testFairCameraFitsRunnersAndBallInBothLayoutsAndPreservesSavedSequence() throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let fixtures = try FieldVerificationScenario.allCases.map { try $0.make() } + [cameraTagPlay()]
+        for original in fixtures {
+            let data = try encoder.encode(original)
+            let play = try JSONDecoder().decode(MatchDetailedPlay.self, from: data)
+            for size in [InplayFieldLayout.portrait.sceneSize, InplayFieldLayout.wide.sceneSize] {
+                let bounds = CGRect(origin: .zero, size: size)
+                for mode in [InplayFairCamera.live, .replay] {
+                    for step in 0...Int(ceil(play.duration * 30)) {
+                        let t = min(Double(step) / 30, play.duration)
+                        let transform = camera(mode, play, t, size)
+                        XCTAssertEqual(transform.a, transform.d)
+                        XCTAssertTrue(bounds.applying(transform).insetBy(dx: -0.001, dy: -0.001).contains(bounds))
+                        let point = FieldBallPresentation.point(play, time: t, size: size, leftIndex: nil)
+                        XCTAssertTrue(bounds.contains(point.applying(transform)), "ball at \(t) in \(size)")
+                        if mode == .live {
+                            for runner in play.runners where runner.from != 0 {
+                                let foot = InplayFieldProjection.point(FieldNode.sample(runner.nodes, at: t), size: size)
+                                XCTAssertTrue(bounds.contains(foot.applying(transform)), "runner at \(t)")
+                            }
+                        }
+                        if t <= 0.52 || t == play.duration { XCTAssertTrue(transform.isIdentity) }
+                    }
+                }
+            }
+            XCTAssertEqual(try encoder.encode(play), data)
+        }
+    }
+
+    func testFairCameraDistinguishesFieldDepthReplayContactsAndExistingFouls() throws {
+        let play = try cameraTagPlay()
+        let size = InplayFieldLayout.portrait.sceneSize
+        let ground = try FieldVerificationScenario.groundOut.make()
+        let deep = try FieldVerificationScenario.doubleHit.make()
+        let relay = relayFly()
+        XCTAssertTrue(camera(.live, ground, ground.flight, size).isIdentity)
+        XCTAssertTrue(camera(.fixed, play, play.pickupAt, size).isIdentity)
+        var foul = play
+        foul.review = .init(ruling: .init(kind: .foul, at: play.flight, point: play.landing))
+        XCTAssertTrue(camera(.replay, foul, foul.flight, size).isIdentity)
+        XCTAssertGreaterThan(camera(.live, play, 3, size).a, 1)
+        XCTAssertGreaterThan(camera(.live, deep, deep.flight * 0.75, size).a, camera(.live, play, 3, size).a)
+        for t in [play.pickupAt, play.controlAt] {
+            XCTAssertGreaterThan(camera(.replay, play, t, size).a, camera(.live, play, t, size).a)
+        }
+        let receive = try XCTUnwrap(relay.relay).receiveAt
+        XCTAssertGreaterThan(camera(.replay, relay, receive, size).a, camera(.live, relay, receive, size).a)
+        XCTAssertTrue(camera(.live, play, 7, size, stop: 7).isIdentity)
+    }
+
+    func testFairCameraReplayOpensSmoothlyAsTheOutfielderReleasesTheThrowHome() throws {
+        let play = try cameraTagPlay()
+        for size in [InplayFieldLayout.portrait.sceneSize, InplayFieldLayout.wide.sceneSize] {
+            let center = CGPoint(x: size.width / 2, y: size.height / 2)
+            func framedCenter(_ time: Double) -> CGPoint {
+                center.applying(camera(.replay, play, time, size))
+            }
+            let left = framedCenter(play.releaseAt - 0.00001)
+            let right = framedCenter(play.releaseAt + 0.00001)
+            XCTAssertEqual(left.x, right.x, accuracy: 0.1)
+            XCTAssertEqual(left.y, right.y, accuracy: 0.1)
+            let start = floor(play.releaseAt * 30) / 30
+            let x = (0...4).map { framedCenter(start + Double($0) / 30).x }
+            for (a, b) in zip(x, x.dropFirst()) {
+                XCTAssertLessThan(abs(a - b), size.width * 0.025)
+            }
+        }
+    }
+
+    func testFairCameraSceneSeekReduceAndResetLeaveLocalBallAndActorsUnchanged() async throws {
+        let play = try cameraTagPlay()
+        let sprites = FieldReplaySprites(appearance: PlayerAppearance(), jerseyNumber: 27,
+            ownPosition: "C", throwingHand: "right", ownTeamFielding: true)
+        let replay = InplayReplay.field(play)
+        let preparation = FieldReplayPreparation(replay: replay, sprites: sprites, layout: .portrait)
+        let images = await preparation.images(for: replay.eventID)
+        let scene = InplayFieldScene(replay: replay, sprites: sprites, prepared: try XCTUnwrap(images),
+            scoreText: "0 : 0", stadium: StadiumIdentity(homeTeamID: "pro-stars"), layout: .portrait)
+        await scene.preload()
+        let board = try XCTUnwrap(scene.childNode(withName: "//inplay-scoreboard"))
+        let initialBoard = board.convert(CGPoint.zero, to: scene)
+        scene.setPreviewTime(play.pickupAt)
+        let ball = scene.ballPosition, actors = scene.actorPositions
+        scene.setCamera(.live)
+        XCTAssertGreaterThan(scene.fieldTransform.a, 1)
+        scene.setCamera(.replay)
+        let expected = scene.fieldTransform
+        XCTAssertGreaterThan(expected.a, 2)
+        scene.setPreviewTime(play.controlAt)
+        scene.setPreviewTime(play.pickupAt)
+        XCTAssertEqual(scene.fieldTransform, expected)
+        XCTAssertEqual(scene.ballPosition, ball)
+        XCTAssertEqual(scene.actorPositions, actors)
+        XCTAssertEqual(board.convert(CGPoint.zero, to: scene), initialBoard)
+        scene.setEffectsReduced(true)
+        XCTAssertTrue(scene.fieldTransform.isIdentity)
+        scene.setEffectsReduced(false)
+        scene.setReduced(true)
+        XCTAssertTrue(scene.fieldTransform.isIdentity)
+        scene.setReduced(false)
+        XCTAssertEqual(scene.fieldTransform, expected)
+        scene.setFinished(true)
+        XCTAssertTrue(scene.fieldTransform.isIdentity)
+        scene.setFinished(false)
+        scene.setCamera(.live, stop: play.pickupAt)
+        XCTAssertTrue(scene.fieldTransform.isIdentity)
+        scene.setPreviewTime(0)
+        XCTAssertTrue(scene.fieldTransform.isIdentity)
+    }
+
+    func testFairCameraTracksHomeRunThroughTheFenceThenRestoresTheBaseRun() throws {
+        let event = try XCTUnwrap(MatchReplayFixture.make(pitcher: false).compactMap(\.homeRun).first)
+        for size in [InplayFieldLayout.portrait.sceneSize, InplayFieldLayout.wide.sceneSize] {
+            for t in [0, 0.52, event.flight / 2, event.fenceCrossedAt, event.flight, event.flight + 0.85, event.duration] {
+                let point = HomeRunPresentation.ballPoint(event, time: t, size: size)
+                let camera = InplayFairCamera.live.homeRun(time: t, flight: event.flight, size: size, ball: point)
+                XCTAssertEqual(camera.isIdentity, t <= 0.52 || t >= event.flight + 0.85)
+                XCTAssertTrue(CGRect(origin: .zero, size: size).contains(point.applying(camera)))
+                XCTAssertTrue(InplayFairCamera.fixed.homeRun(time: t, flight: event.flight, size: size, ball: point).isIdentity)
+            }
+        }
+    }
+
     private func battedFlightDisplayCases() throws -> [(String, MatchDetailedPlay)] {
         let shot = MatchBattedBall.make(quality: 0.75, contact: 65, power: 70, bunt: false,
                                        speedDraw: 0.5, angleDraw: 0.55, directionDraw: 0.56)

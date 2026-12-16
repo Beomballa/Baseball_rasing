@@ -1449,7 +1449,7 @@ struct CareerGameView: View {
                 scoreText: "H \((arrivedSnapshot ?? match).homeScore) : \((arrivedSnapshot ?? match).awayScore) A",
                 handoff: fieldHandoff, playbackMode: fieldPlaybackMode, preparesMotion: preparesFieldMotion,
                 preparation: fieldPreparation, canvasWidth: width, layout:commonFieldLayout, fillsAvailableHeight:!typeSize.isAccessibilitySize, showsHitReceipt: false, officialRecordLabel: displaySnapshot.match?.officialLabel(for:play),
-                replayScoreboard: scoreDisplay(for: play, match: match), onProgress: { time in
+                replayScoreboard: scoreDisplay(for: play, match: match), cameraMode: .live, onProgress: { time in
                     if let event = activeRunningEvent, event.id == play.eventID, let saved = displaySnapshot.match {
                         arrivedSnapshot = event.displayMatch(at: time, saved: saved)
                     } else if let saved = displaySnapshot.match,play.review != nil {
@@ -1483,7 +1483,7 @@ struct CareerGameView: View {
                 scoreText: "H \((arrivedSnapshot ?? match).homeScore) : \((arrivedSnapshot ?? match).awayScore) A",
                 handoff: fieldHandoff, playbackMode: fieldPlaybackMode, preparesMotion: preparesFieldMotion,
                 preparation: fieldPreparation, playsSound: true, canvasWidth: width, layout:commonFieldLayout, fillsAvailableHeight:!typeSize.isAccessibilitySize,
-                replayScoreboard: scoreDisplay(for: event, match: match), onProgress: {time in
+                replayScoreboard: scoreDisplay(for: event, match: match), cameraMode: .live, onProgress: {time in
                     if let saved=displaySnapshot.match {arrivedSnapshot=event.reviewDisplayMatch(at:time,saved:saved)}
                 }, onResolved: {
                     #if DEBUG
@@ -2513,14 +2513,14 @@ private struct MatchHighlightReplayScreen: View {
             HomeRunReplayBoard(event: event, appearance: appearance, jerseyNumber: jerseyNumber,
                                ownPosition: ownPosition, throwingHand: throwingHand, ownTeamFielding: ownTeamFielding,
                                cast: .replay(.homeRun(event), in: match, own: appearance, number: jerseyNumber),
-                               stadium: stadium, scoreText: "REPLAY", playbackMode: playbackMode,
+                               stadium: stadium, scoreText: "REPLAY", playbackMode: playbackMode, cameraMode: .replay,
                                complete: { finished = true })
         case .field(let play):
             DetailedFieldReplayBoard(play: play, appearance: appearance, jerseyNumber: jerseyNumber,
                                      ownPosition: ownPosition, throwingHand: throwingHand, ownTeamFielding: ownTeamFielding,
                                      cast: .replay(.field(play), in: match, own: appearance, number: jerseyNumber),
                                      stadium: stadium, scoreText: "REPLAY", playbackMode: playbackMode,
-                                     officialRecordLabel: row.officialRecordLabel, complete: { finished = true })
+                                     officialRecordLabel: row.officialRecordLabel, cameraMode: .replay, complete: { finished = true })
         }
     }
 }
