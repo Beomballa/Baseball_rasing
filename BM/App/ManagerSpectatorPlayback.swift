@@ -24,7 +24,7 @@ enum ManagerSpectatorPlayback {
     }
 
     enum PitchPhase: String {
-        case ready, flight, call, field, finished
+        case ready, flight, tracking, call, field, finished
     }
 
     struct PitchFrame: Equatable {
@@ -42,10 +42,19 @@ enum ManagerSpectatorPlayback {
     private static let readyDuration = 0.35
     private static let pitchArrival = 0.9
 
+    private static func span(_ pitch: ManagerMatchPitch) -> Double {
+        pitch == .foul ? pitchArrival + InplayFoulTrace.duration + InplayFoulTrace.hold : pitchSpan
+    }
+
+    private static func terminalFoul(_ event: ManagerMatchEvent) -> Bool {
+        event.pitches.last == .foul && event.tactics?.attack == .bunt && event.outcome == .strikeout
+    }
+
     /// A display timetable for recorded outcomes, not measured pitch flight or a new judgement.
     static func pitchSequenceOffset(of event: ManagerMatchEvent?) -> Double {
         guard let event, event.presentation != nil, !event.pitches.isEmpty else { return 0 }
-        return Double(event.pitches.count - 1) * pitchSpan + pitchArrival
+        let prefix = event.pitches.dropLast().reduce(0.0) { $0 + span($1) }
+        return prefix + pitchArrival + (terminalFoul(event) ? InplayFoulTrace.duration : 0)
     }
 
     static func totalDuration(of event: ManagerMatchEvent?) -> Double {
@@ -63,15 +72,26 @@ enum ManagerSpectatorPlayback {
         }
         if elapsed >= offset {
             let field = event.pitches[last] == .inPlay
-            let foul = event.pitches[last] == .foul && event.tactics?.attack == .bunt && event.outcome == .strikeout
+            let foul = terminalFoul(event)
             return PitchFrame(index: last, phase: field ? .field : .call, balls: 0, strikes: 0,
                               caption: field ? "인플레이" : foul ? "파울 번트 · " + event.outcome.label : event.outcome.label,
                               localProgress: min(1, (elapsed - offset) / max(0.001, duration(of: event))),
-                              foulElapsed: foul ? elapsed - offset : nil)
+                              foulElapsed: foul ? elapsed - offset + InplayFoulTrace.duration : nil)
         }
-        let index = min(last, Int(elapsed / pitchSpan))
-        let within = elapsed - Double(index) * pitchSpan
-        let phase: PitchPhase = within < readyDuration ? .ready : within < pitchArrival ? .flight : .call
+        var index = 0, start = 0.0
+        while index < last {
+            let next = start + span(event.pitches[index])
+            guard elapsed >= next else { break }
+            start = next
+            index += 1
+        }
+        let within = elapsed - start
+        let foul = event.pitches[index] == .foul
+        let phase: PitchPhase
+        if within < readyDuration { phase = .ready }
+        else if within < pitchArrival { phase = .flight }
+        else if foul && within < pitchArrival + InplayFoulTrace.duration { phase = .tracking }
+        else { phase = .call }
         let countThrough = index + (phase == .call ? 1 : 0)
         var balls = 0, strikes = 0
         for pitch in event.pitches.prefix(countThrough) {
@@ -89,6 +109,9 @@ enum ManagerSpectatorPlayback {
             caption = "\(index + 1)구 준비"; progress = within / readyDuration
         case .flight:
             caption = "\(index + 1)구 투구"; progress = (within - readyDuration) / (pitchArrival - readyDuration)
+        case .tracking:
+            caption = "타구 추적"
+            progress = (within - pitchArrival) / InplayFoulTrace.duration
         case .call:
             switch event.pitches[index] {
             case .ball: caption = "볼"
@@ -97,13 +120,14 @@ enum ManagerSpectatorPlayback {
             case .foul: caption = "파울"
             case .inPlay: caption = "인플레이"
             }
-            progress = (within - pitchArrival) / (pitchSpan - pitchArrival)
+            progress = foul ? (within - pitchArrival - InplayFoulTrace.duration) / InplayFoulTrace.hold
+                            : (within - pitchArrival) / (pitchSpan - pitchArrival)
         case .field, .finished:
             return nil
         }
         return PitchFrame(index: index, phase: phase, balls: min(3, balls), strikes: min(2, strikes),
                           caption: caption, localProgress: min(1, max(0, progress)),
-                          foulElapsed: phase == .call && event.pitches[index] == .foul ? within - pitchArrival : nil)
+                          foulElapsed: foul && (phase == .tracking || phase == .call) ? within - pitchArrival : nil)
     }
 
     struct PitchCue: Identifiable, Equatable {
@@ -123,8 +147,10 @@ enum ManagerSpectatorPlayback {
             cues.append(PitchCue(id: "\(event.number):\(index):\(key)", at: at, kind: kind))
         }
         let last = event.pitches.count - 1
+        var start = 0.0
         for (index, pitch) in event.pitches.enumerated() {
-            let arrival = Double(index) * pitchSpan + pitchArrival
+            let arrival = start + pitchArrival
+            start += span(pitch)
             let deciding = index == last
             switch pitch {
             case .ball:

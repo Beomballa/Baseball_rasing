@@ -16,7 +16,7 @@ import SwiftUI
 
     static func frame(pitch: ManagerSpectatorPlayback.PitchFrame?, result: ManagerMatchPitch?, reduced: Bool, bunt: Bool = false) -> Int {
         if let pitch, result == .foul {
-            if pitch.phase == .call { return bunt ? 5 : 3 }
+            if pitch.phase == .tracking || pitch.phase == .call { return bunt ? 5 : 3 }
             if bunt, pitch.phase == .flight, pitch.localProgress >= 0.62 { return 4 }
         }
         guard !reduced, let pitch, result == .foul || result == .swingingStrike || result == .inPlay else { return 0 }
@@ -31,7 +31,8 @@ import SwiftUI
         if !reduced, let pitch, result == .inPlay || result == .foul || result == .swingingStrike {
             switch pitch.phase {
             case .flight: phase = 2 * max(0, pitch.localProgress - 0.48) / 0.52
-            case .call: phase = 2 + min(1, pitch.localProgress * 2)
+            case .tracking: phase = 2 + min(1, pitch.localProgress * 4)
+            case .call: phase = result == .foul ? 3 : 2 + min(1, pitch.localProgress * 2)
             case .field, .finished: phase = 3
             case .ready: break
             }
@@ -154,7 +155,7 @@ import SwiftUI
     private var showsBatter: Bool { preparingPitch || (event == nil && !game.complete) }
 
     private var preparingPitch: Bool {
-        pitch.map { [.ready, .flight, .call].contains($0.phase) } ?? false
+        pitch.map { [.ready, .flight, .tracking, .call].contains($0.phase) } ?? false
     }
 
     var body: some View {
@@ -182,7 +183,15 @@ import SwiftUI
                 .allowsHitTesting(!preparingPitch)
             }
             if preparingPitch {
-                preparedField.background(ManagerInfoPalette.panel).overlay { stadiumOverlay }
+                let follow = foulSample(in: fieldSize)
+                let camera = follow.map { InplayFoulTrace.transform($0, field: fieldSize, viewport: fieldSize) } ?? .identity
+                preparedField.background(ManagerInfoPalette.panel)
+                    .overlay {
+                        stadiumOverlay?.transformEffect(camera)
+                            .allowsHitTesting(follow == nil)
+                            .accessibilityHidden(follow != nil)
+                    }
+                    .clipped()
                 if showsPitchReceipt { pitchReceipt.padding(8) }
             } else if event?.presentation?.play == nil {
                 if let event, event.presentation != nil, event.outcome == .homeRun {
@@ -211,7 +220,7 @@ import SwiftUI
     /// Show those facts over the existing field without inventing a delivery trajectory.
     private var pitchReceipt: some View {
         VStack(alignment: .leading, spacing: 4) {
-            if let pitch, [.ready, .flight, .call].contains(pitch.phase) {
+            if let pitch, [.ready, .flight, .tracking, .call].contains(pitch.phase) {
                 Text(pitch.caption + (typeSize.isAccessibilitySize ? "" : (battingSide.map { " · " + $0.label } ?? "")))
                     .accessibilityLabel(pitch.caption + (battingSide.map { " · " + $0.label } ?? ""))
                     .fontWeight(.bold).foregroundStyle(ManagerInfoPalette.gold)
@@ -237,6 +246,10 @@ import SwiftUI
     private var preparedField: some View {
         Canvas { context, size in
             let batting = self.batting, defending = self.defending, cast = self.cast
+            let follow = foulSample(in: size)
+            if let follow {
+                context.concatenate(InplayFoulTrace.transform(follow, field: size, viewport: size))
+            }
             let board = InplayStadiumArt.draw(in: context, size: size, stadium: stadium)
             InplayStadiumArt.drawScore("PLAY BALL", in: context, size: size, board: board, homeRun: false)
             let positions = fielderPositions
@@ -262,10 +275,11 @@ import SwiftUI
             }
             drawPreparedBatter(context, size: size)
             if let pitch, pitch.phase == .flight { drawPitchBall(context, size: size, progress: pitch.localProgress, releasePoint: releasePoint) }
-            if let sample = foulSample(in: size) { drawFoulBall(context, size: size, sample: sample) }
+            if let follow { InplayFoulTrace.draw(follow, in: context, field: size) }
         }
         .frame(height: max(1, width) / fieldLayout.aspectRatio)
-        .accessibilityLabel(foulSample(in: fieldSize) != nil ? "파울 · 타구 추적"
+        .clipped()
+        .accessibilityLabel(foulSample(in: fieldSize) != nil ? (pitch?.caption ?? "타구 추적")
             : pitch?.phase == .flight ? "저장된 투구 순서 · 표준 투구 연출" : "기존 구장 · 타격 준비와 수비·주자 위치")
         .accessibilityIdentifier("managerSpectatorCanvas")
     }
@@ -416,17 +430,11 @@ import SwiftUI
     private func foulSample(in size: CGSize) -> InplayFoulTrace.Sample? {
         guard let elapsed = pitch?.foulElapsed else { return nil }
         let point = pitchContact(in: size)
+        let index = pitch?.index ?? 0
+        let right = (battingSide == .left) != (index % 2 == 1)
         return InplayFoulTrace.sample(at: elapsed, from: CGPoint(x: point.x / size.width, y: point.y / size.height),
-                                      towardRight: battingSide == .left, bunt: isBunt, reduced: InplayFoulTrace.reducedMotion(system: reduceMotion))
-    }
-
-    private func drawFoulBall(_ context: GraphicsContext, size: CGSize, sample: InplayFoulTrace.Sample) {
-        for dot in sample.trail {
-            context.fill(Path(ellipseIn: CGRect(x: dot.x * size.width - 1.5, y: dot.y * size.height - 1.5,
-                                                width: 3, height: 3)), with: .color(GameTheme.paper.opacity(0.72)))
-        }
-        PixelBaseball.draw(in: context, at: CGPoint(x: sample.ball.x * size.width, y: sample.ball.y * size.height),
-                           diameter: max(5, size.width * 0.015))
+                                      towardRight: right, bunt: isBunt, reduced: InplayFoulTrace.reducedMotion(system: reduceMotion),
+                                      variant: index, layout: fieldLayout)
     }
 
     private func fieldRequest(_ sample: FieldRasterArt.Sample, motion: FieldSpriteMotion,

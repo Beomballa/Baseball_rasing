@@ -796,7 +796,7 @@ final class ManagerSpectatorFlowTests: XCTestCase {
         XCTAssertEqual(ready["musicScope"], "match-silence")
         XCTAssertEqual(ready["musicTrack"], "silence")
         XCTAssertEqual(Double(ready["sceneElapsed"] ?? "") ?? -1, 0, accuracy: 0.001)
-        XCTAssertEqual(Double(ready["pitchSequenceOffset"] ?? "") ?? -1, Double(pitches.count - 1) * 1.6 + 0.9, accuracy: 0.001)
+        XCTAssertEqual(Double(ready["pitchSequenceOffset"] ?? "") ?? -1, Double(pitches.count - 1) * 1.6 + 0.9 + Double(pitches.dropLast().filter { $0 == "foul" }.count) * 1.2, accuracy: 0.001)
         XCTAssertGreaterThan(Double(ready["totalDuration"] ?? "") ?? -1, Double(ready["pitchSequenceOffset"] ?? "") ?? .infinity)
         assertPitchFrame(ready, pitches: pitches)
         XCTAssertTrue(cueEntries(ready).isEmpty)
@@ -982,17 +982,18 @@ final class ManagerSpectatorFlowTests: XCTestCase {
         let trace = element("managerFoulTrace", app)
         tap(app.buttons["managerSpectatorSpeed-1"], app, content: false)
         tap(app.buttons["managerSpectatorPlayPause"], app, content: false)
-        var seen: [Int: [String: String]] = [:], next: [String: String] = [:]
+        var tracking: [Int: [String: String]] = [:], seen: [Int: [String: String]] = [:], next: [String: String] = [:]
         var samples: [String] = [], captured = false
         wait("연속 파울의 추적 표시 및 4구 복귀", seconds: 20) {
             let state = self.spectator(app)
             let index = self.number("pitchIndex", state)
-            if (0...2).contains(index), state["pitchPhase"] == "call", trace.exists,
+            if (0...2).contains(index), state["pitchPhase"] == "call" { seen[index] = state }
+            if (0...2).contains(index), state["pitchPhase"] == "tracking", trace.exists,
                let raw = trace.value as? String {
                 let sample = raw.split(separator: "/").compactMap { Double($0) }
                 if sample.count == 4, sample[0] == Double(index) {
                     samples.append(raw)
-                    seen[index] = state
+                    tracking[index] = state
                     if !captured && sample[3] >= 2 {
                         captured = true
                         self.shot(app, "manager-foul-moving-ball")
@@ -1008,16 +1009,21 @@ final class ManagerSpectatorFlowTests: XCTestCase {
         let after = official(app)
         let cleared = trace.exists && (trace.value as? String) == ""
         attach(["session": session.uuidString, "manager": manager, "ready": ready, "fouls": seen.keys.sorted().compactMap { seen[$0] },
+                "tracking": tracking.keys.sorted().compactMap { tracking[$0] },
                 "next": next, "samples": samples, "cleared": cleared, "officialBefore": officialBefore, "officialAfter": after],
                 "manager-foul-trace-and-next-pitch")
         XCTAssertEqual(ready["foulReduced"], String(reduced))
+        XCTAssertEqual(tracking.keys.sorted(), [0, 1, 2])
+        XCTAssertEqual((0...2).compactMap { tracking[$0]?["pitchStrikes"] }, ["0", "1", "2"])
         XCTAssertEqual(seen.keys.sorted(), [0, 1, 2])
         XCTAssertEqual((0...2).compactMap { seen[$0]?["pitchStrikes"] }, ["1", "2", "2"])
         XCTAssertEqual(next["pitchStrikes"], "2")
         XCTAssertEqual(next["displayedEvent"], ready["displayedEvent"])
         if reduced {
             XCTAssertTrue(samples.allSatisfy { $0.hasSuffix("/0") })
-            XCTAssertEqual(Set(samples.map { $0.split(separator: "/").dropFirst().joined(separator: "/") }).count, 1)
+            for index in 0...2 {
+                XCTAssertEqual(Set(samples.filter { $0.hasPrefix("\(index)/") }).count, 1)
+            }
         } else {
             XCTAssertTrue(captured)
             XCTAssertGreaterThan(Set(samples.map { $0.split(separator: "/").dropFirst().prefix(2).joined(separator: "/") }).count, 1)

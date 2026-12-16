@@ -1893,6 +1893,31 @@ private struct InplayCanvasLayout:ViewModifier {
         else {content.aspectRatio(layout.aspectRatio,contentMode:.fit).frame(width:width,height:width.map {$0/layout.aspectRatio})}
     }
 }
+/// Keep the saved boundary marker in the same coordinate system as the ball.
+private struct SavedFoulCamera: ViewModifier {
+    let play: MatchDetailedPlay
+    let time: Double
+    let follows: Bool
+    let layout: InplayFieldLayout
+    let width: CGFloat?
+    let fillsHeight: Bool
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if follows {
+            GeometryReader { proxy in
+                let frame = layout.frame(in: proxy.size)
+                let camera = InplayFoulTrace.savedCamera(play, time: time, size: frame.size)
+                content.frame(width: frame.width, height: frame.height)
+                    .transformEffect(camera)
+                    .clipped()
+                    .position(x: frame.midX, y: frame.midY)
+            }.modifier(InplayCanvasLayout(layout: layout, width: width, fillsHeight: fillsHeight))
+        } else {
+            content
+        }
+    }
+}
+
 /// 경기장과 같은 표시 영역을 판정 표식에도 적용한다.
 private struct InplayGraphicOverlay<Content:View>:View {
     let layout:InplayFieldLayout
@@ -2401,6 +2426,10 @@ struct DetailedFieldReplayBoard:View {
         return true
     }
     private var playbackHandoff:FieldContactHandoff? {handoff?.delayed(by:preparationDelay)}
+    private var followsSavedFoul: Bool {
+        play.review?.ruling?.kind == .foul && animated && previewTime == nil && !reduced && !effectsReduced
+    }
+
     private var phaseDates:[Date] {
         guard let start else {return [.now]}
         let elapsed=playbackHandoff?.elapsed(at:start) ?? 0
@@ -2409,7 +2438,7 @@ struct DetailedFieldReplayBoard:View {
     }
     var body:some View {
         Group {
-            if usesSpriteKit {
+            if usesSpriteKit && !followsSavedFoul {
                 TimelineView(.explicit(phaseDates)) {_ in frame(now:ProcessInfo.processInfo.systemUptime)}
             } else {
                 TimelineView(.animation(minimumInterval:reduced ? 0.15:1.0/30,paused:previewTime != nil || !animated || resolved || prepared == nil)) {_ in frame(now:ProcessInfo.processInfo.systemUptime)}
@@ -2530,6 +2559,8 @@ struct DetailedFieldReplayBoard:View {
                         InplayGraphicOverlay(layout:layout) {ZStack {MatchFieldRulingOverlay(play:play,time:time);MatchInplayRuleOverlay(play:play,time:time)}}
                     }
                 }
+                .modifier(SavedFoulCamera(play: play, time: time, follows: followsSavedFoul,
+                                         layout: layout, width: canvasWidth, fillsHeight: fillsAvailableHeight))
                 .accessibilityLabel(finished ? "도트 수비 주루 재생 · "+(officialRecordLabel ?? play.summary):"인플레이 · "+(play.runningEvent?.label ?? play.pitchEvent?.summary ?? (play.fly == nil ? "땅볼":"공중 타구")))
                 .accessibilityValue(finished ? officialRecordLabel ?? FieldReplayPresentation.errorDetail(play,ownTeamFielding:ownTeamFielding ?? !play.ownBatter) ?? "플레이 완료":"진행 \(Int(min(1,time/max(0.001,play.duration))*100))%")
                 .accessibilityIdentifier(canvasIdentifier).id("fieldGraphic")
@@ -2735,7 +2766,7 @@ struct PitcherChangePanel: View {
 }
 
 // These intervals affect presentation only; input windows, pitch speed and saved outcomes stay unchanged.
-/// Short cosmetic flight for a saved foul without a recorded batted-ball path.
+/// Field-space projection for a foul without a recorded batted-ball path.
 /// All coordinates are screen-relative. This never generates a game event or changes a count.
 enum InplayFoulTrace {
     // Test both presentation paths independently of the QA host's accessibility settings.
@@ -2752,32 +2783,109 @@ enum InplayFoulTrace {
         return system
     }
 
-    static let duration = 0.60
-    static let hold = 0.10
+    // A foul with no saved path has a display-only flight. The last point
+    // is on the foul side of the line, in the same park projection as the players.
+    static let duration = 1.2
+    static let hold = 0.7
+
+    struct Flight {
+        let startedAt: Double
+        let origin: CGPoint
+        let right: Bool
+        let bunt: Bool
+        let reduced: Bool
+    }
 
     struct Sample {
         let ball: CGPoint
+        let ground: CGPoint
         let trail: [CGPoint]
+        let elapsed: Double
+        let reduced: Bool
+        let bunt: Bool
+        var landed: Bool { elapsed >= duration }
     }
 
     static func sample(at elapsed: Double, from contact: CGPoint, towardRight: Bool,
-                       bunt: Bool = false, reduced: Bool = false) -> Sample? {
+                       bunt: Bool = false, reduced: Bool = false, variant: Int = 0,
+                       layout: InplayFieldLayout = .portrait) -> Sample? {
         guard elapsed.isFinite, elapsed >= 0, elapsed < duration + hold else { return nil }
-        let edge = CGPoint(x: towardRight ? 0.87 : 0.13,
-                           y: max(0.12, contact.y - (bunt ? 0.02 : 0.10)))
-        let target = bunt ? CGPoint(x: contact.x + (edge.x - contact.x) * 0.55, y: edge.y) : edge
-        func point(at time: Double) -> CGPoint {
-            let progress = min(1, max(0, time / duration))
-            let lift = (bunt ? 0.03 : 0.12) * 4 * progress * (1 - progress)
-            return CGPoint(x: contact.x + (target.x - contact.x) * progress,
-                           y: contact.y + (target.y - contact.y) * progress - lift)
+        let distance = Double(variant % 3)
+        let depth = bunt ? 3.5 : 14 + distance * 2.5
+        let lateral = depth + (bunt ? 2.6 : 6.2)
+        let size = layout.sceneSize
+        let target = InplayFieldProjection.point(.init(x: towardRight ? lateral : -lateral, y: depth), size: size)
+        let landing = CGPoint(x: target.x / size.width, y: target.y / size.height)
+        let home = InplayFieldProjection.point(DetailedFieldRules.bases[0], size: size)
+        let lift = bunt ? 0.044 : 0.165 + 0.023 * distance
+        func mix(_ a: CGPoint, _ b: CGPoint, _ t: Double) -> CGPoint {
+            CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t)
         }
-        if reduced { return Sample(ball: target, trail: []) }
-        let trail = (1...4).reversed().compactMap { index -> CGPoint? in
-            let time = min(elapsed, duration) - Double(index) * 0.055
-            return time >= 0 ? point(at: time) : nil
+        func ball(_ t: Double) -> CGPoint {
+            var p = mix(contact, landing, t)
+            p.y -= lift * 4 * t * (1 - t)
+            return p
         }
-        return Sample(ball: point(at: elapsed), trail: trail)
+        let t = reduced ? 1 : min(1, elapsed / duration)
+        let shadow = mix(CGPoint(x: home.x / size.width, y: home.y / size.height), landing, t)
+        let trail: [CGPoint] = reduced ? [] : (1...4).reversed().compactMap { index in
+            let age = elapsed - Double(index) * 0.038
+            return age >= 0 && age < duration ? ball(age / duration) : nil
+        }
+        return Sample(ball: t == 1 ? landing : ball(t), ground: t == 1 ? landing : shadow, trail: trail, elapsed: elapsed, reduced: reduced, bunt: bunt)
+    }
+
+    /// The field, players, shadow and path use the same transform. Pin at the
+    /// park edge instead of exposing empty canvas while following a foul.
+    static func camera(focus: CGPoint, field: CGSize, viewport: CGSize, zoom: CGFloat) -> CGAffineTransform {
+        let scale = max(viewport.width / field.width, viewport.height / field.height) * zoom
+        let x = min(0, max(viewport.width - field.width * scale, viewport.width * 0.5 - focus.x * scale))
+        let y = min(0, max(viewport.height - field.height * scale, viewport.height * 0.49 - focus.y * scale))
+        return CGAffineTransform(a: scale, b: 0, c: 0, d: scale, tx: x, ty: y)
+    }
+
+    @MainActor static func savedCamera(_ play: MatchDetailedPlay, time: Double, size: CGSize) -> CGAffineTransform {
+        guard let ruling = play.review?.ruling, ruling.kind == .foul,
+              time > 0, time < play.duration, size.width > 0, size.height > 0 else { return .identity }
+        let point = InplayReplay.field(play).ballPoint(time: min(time, ruling.at), size: size, leftIndex: nil)
+        let weight = min(1, time / 0.45, (play.duration - time) / 0.35)
+        return camera(focus: point, field: size, viewport: size, zoom: 1 + 0.6 * weight)
+    }
+
+    static func transform(_ sample: Sample, field: CGSize, viewport: CGSize) -> CGAffineTransform {
+        func smooth(_ value: Double) -> Double {
+            let t = min(1, max(0, value))
+            return t * t * (3 - 2 * t)
+        }
+        let move = smooth(sample.elapsed / 0.68)
+        let reset = smooth((sample.elapsed - duration - 0.36) / 0.34)
+        let zoom = sample.reduced ? 1 : 1 + (sample.bunt ? 0.32 : 0.72) * move * (1 - reset)
+        let focus = CGPoint(x: sample.ball.x * field.width, y: sample.ball.y * field.height)
+        return camera(focus: focus, field: field, viewport: viewport, zoom: zoom)
+    }
+
+    @MainActor static func draw(_ sample: Sample, in context: GraphicsContext, field: CGSize) {
+        func location(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x * field.width, y: p.y * field.height) }
+        let ground = location(sample.ground)
+        let ball = location(sample.ball)
+        let radius = max(3.2, field.width * 0.009)
+        let shadow = CGRect(x: ground.x - radius * 1.4, y: ground.y - radius * 0.56,
+                            width: radius * 2.8, height: radius * 1.12)
+        context.fill(Path(ellipseIn: shadow), with: .color(.black.opacity(0.50)))
+        if sample.landed {
+            let impact = sample.reduced ? 1 : min(1, (sample.elapsed - duration) / 0.20)
+            let ring = shadow.insetBy(dx: -radius * (1.1 + impact), dy: -radius * (0.9 + impact * 0.5))
+            context.stroke(Path(ellipseIn: ring), with: .color(GameTheme.gold), lineWidth: 1.6)
+        }
+        for (i, dot) in sample.trail.enumerated() {
+            let p = location(dot)
+            let r = radius * (0.26 + Double(i) * 0.09)
+            context.fill(Path(ellipseIn: CGRect(x: p.x - r, y: p.y - r, width: 2*r, height: 2*r)),
+                         with: .color(.white.opacity(0.35 + Double(i) * 0.14)))
+        }
+        let edge = CGRect(x: ball.x - radius, y: ball.y - radius, width: radius * 2, height: radius * 2)
+        context.stroke(Path(ellipseIn: edge), with: .color(GameTheme.navy.opacity(0.8)), lineWidth: 1.4)
+        PixelBaseball.draw(in: context, at: ball, diameter: radius * 2)
     }
 }
 

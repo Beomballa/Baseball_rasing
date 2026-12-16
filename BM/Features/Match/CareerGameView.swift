@@ -121,6 +121,7 @@ struct CareerGameView: View {
 
     @State private var visualSnapshot: CareerMatch?
     @State private var presenting = false
+    @State private var foulFollow: InplayFoulTrace.Flight?
     @State private var activePitchEvent: MatchPitchEvent?
     @State private var catchComparison: MatchPitchEvent?
     @State private var pitchCameraTask: Task<Void, Never>?
@@ -660,13 +661,23 @@ struct CareerGameView: View {
                                 replay=fieldPlay
                             }
                         } else {
-                            judgment = result; arrivedSnapshot = pitchEvent.map { $0.after.displayMatch(updated) } ?? updated
-                            pulse = MatchPresentation.countPulse(result.outcome); pulseAt = Date()
-                            GameSound.shared.announce(outcome: result.outcome)
+                            let announce: @MainActor () -> Void = {
+                                judgment = result
+                                arrivedSnapshot = pitchEvent.map { $0.after.displayMatch(updated) } ?? updated
+                                pulse = MatchPresentation.countPulse(result.outcome)
+                                pulseAt = Date()
+                                GameSound.shared.announce(outcome: result.outcome)
+                            }
+                            if let flight = scene.followFoul(onLanding: announce) {
+                                foulFollow = flight
+                            } else {
+                                announce()
+                            }
                         }
                     }
                     let showResult: @MainActor () -> Void = {
                         guard fieldPlay == nil && homeRun == nil else {return}
+                        foulFollow = nil
                         judgment = nil;presenting = false; visualSnapshot = nil; arrivedSnapshot = nil; activePitchEvent = nil
                     }
                     let contact=fieldPlay.flatMap { $0.pitchEvent == nil && FieldContactPresentation.matches($0,previous:previous,action:result.action) ? $0:nil}
@@ -693,6 +704,7 @@ struct CareerGameView: View {
         recordRunningLifecycle("presentation-finished")
     }
     private func cancelInput() {
+        foulFollow = nil
         pitchCameraTask?.cancel(); pitchCameraTask = nil; activePitchEvent = nil; activeRunningEvent = nil
         fieldPreparation?.cancel();fieldPreparation=nil
         commitTask?.cancel();commitTask=nil;commitID=nil
@@ -852,7 +864,8 @@ struct CareerGameView: View {
             AnyView(playerInputControls(match,compactPitcher:compactPitcher))
         }
     }
-    private var showingShortFoul: Bool {
+    private var showingFoulBall: Bool {
+        if foulFollow != nil { return true }
         guard let judgment, replay == nil, homeRunReplay == nil else { return false }
         if let event = activePitchEvent {
             return event.play == nil && (event.kind == .foul || event.kind == .foulBunt)
@@ -866,9 +879,9 @@ struct CareerGameView: View {
                 layout {
                     CareerMatchClockGauge(clock: clock, center: ManualMatchRules.releaseCenter,
                                      good: match.releaseGoodWidth(mastery: mastery),
-                                     perfect: match.releasePerfectWidth(mastery: mastery), label: (replay != nil || homeRunReplay != nil) ? "수비·주루 진행 중" : presenting ? (judgment == nil ? "릴리스 확정 · 공 비행 중" : showingShortFoul ? "파울 · 타구 확인" : "포구 완료 · 판정 확인") : clock.running ? "팔 준비 중 · 노란 구간에 릴리스" : "릴리스 · 숙련도 \(mastery.formatted(.number.precision(.fractionLength(1))))")
+                                     perfect: match.releasePerfectWidth(mastery: mastery), label: (replay != nil || homeRunReplay != nil) ? "수비·주루 진행 중" : presenting ? (judgment == nil ? (foulFollow != nil ? "타구 추적" : "릴리스 확정 · 공 비행 중") : showingFoulBall ? "파울 · 타구 확인" : "포구 완료 · 판정 확인") : clock.running ? "팔 준비 중 · 노란 구간에 릴리스" : "릴리스 · 숙련도 \(mastery.formatted(.number.precision(.fractionLength(1))))")
                         .accessibilityIdentifier("releaseGauge")
-                    Button((replay != nil || homeRunReplay != nil) ? "수비·주루 진행 중…" : presenting ? (judgment == nil ? "공 비행·포구 중…" : "판정 확인 중…") : clock.running ? "지금 릴리스" : "투구 준비") {
+                    Button((replay != nil || homeRunReplay != nil) ? "수비·주루 진행 중…" : presenting ? (judgment == nil ? (foulFollow != nil ? "타구 추적 중…" : "공 비행·포구 중…") : "판정 확인 중…") : clock.running ? "지금 릴리스" : "투구 준비") {
                         if clock.running { resolve() } else { begin() }
                     }.buttonStyle(MatchPixelButtonStyle(primary: true))
                         .frame(width: compactPitcher ? 136 : nil)
@@ -1129,7 +1142,7 @@ struct CareerGameView: View {
                 let side = match.opponentBatterSide
                 let courseWidth = min(140, max(1, width - 16))
                 ZStack(alignment: .top) {
-                    if !showingShortFoul {
+                    if !showingFoulBall {
                         pitchCourse(match).frame(width: courseWidth)
                             .frame(maxWidth: .infinity, alignment: side.mapOnRight ? .trailing : .leading)
                     }
@@ -1525,13 +1538,7 @@ struct CareerGameView: View {
                             .accessibilityIdentifier("playerMarkerState").accessibilityValue(qaReopenReadValue)
                             .allowsHitTesting(false)
                     }
-                    if Bundle.main.bundleIdentifier == "dev.bm.career.performanceqa",
-                       ProcessInfo.processInfo.arguments.contains("-qa-ordinary-foul") {
-                        TimelineView(.periodic(from: .now, by: 0.08)) { _ in
-                            Color.clear.frame(width: 1, height: 1).accessibilityElement(children: .ignore)
-                                .accessibilityIdentifier("playerFoulTrace").accessibilityValue(scene.qaFoulTraceValue)
-                        }.allowsHitTesting(false)
-                    }
+                    if foulFollow == nil { CareerFoulField.verification(nil) }
                     #endif
                 }
                 .overlay {
@@ -1562,9 +1569,32 @@ struct CareerGameView: View {
                         }
                     }
                 }
+                .overlay {
+                    if let flight = foulFollow, let before = visualSnapshot {
+                        foulField(flight, match: before).allowsHitTesting(false)
+                    }
+                }
                 .frame(maxWidth: .infinity).background(Color(hex: 0x102a3f))
         }
     }
+    private func foulField(_ flight: InplayFoulTrace.Flight, match: CareerMatch) -> some View {
+        let look = renderAppearance
+        let cast = InplayCast.career(match, half: match.half, order: match.half.isMultiple(of: 2) ? match.awayOrder : match.homeOrder,
+                                     runners: [], own: look, number: player.jerseyNumber, live: true)
+        let batter: InplayIdentity
+        if player.role == .pitcher {
+            batter = .career(liveOpponentID(match) ?? "", teamID: look.opponentUniformTeamID ?? "", away: match.isHome)
+        } else if let teammateBatterID {
+            batter = .teammate(teammateBatterID, wearing: look)
+        } else {
+            batter = InplayIdentity(id: "", appearance: look, number: player.jerseyNumber)
+        }
+        return CareerFoulField(flight: flight, layout: commonFieldLayout, stadium: stadium, look: look, cast: cast,
+            defending: !match.offense, batter: batter,
+            left: player.role == .pitcher ? opponentSide == .left : cast.batterLeft == true,
+            runners: InplayBaseRunner.career(match, own: look, name: player.name, number: player.jerseyNumber))
+    }
+
     private func pitchCourse(_ match: CareerMatch) -> some View {
         let delivery = match.delivery(pitchCode: pitchCode)
         return PitchCourseControl(recommended: PitchTarget(x: delivery.x, y: delivery.y),
@@ -3436,5 +3466,94 @@ private struct OpponentStarCallout: View {
                 guard !voiceOver else { return }
                 do { try await Task.sleep(for: .seconds(typeSize.isAccessibilitySize ? 10 : 6)); visible = false } catch {}
             }
+    }
+}
+
+/// A cut to the live diamond, using only the lineup and bases from before this pitch.
+private struct CareerFoulField: View {
+    let flight: InplayFoulTrace.Flight
+    let layout: InplayFieldLayout
+    let stadium: StadiumIdentity
+    let look: PlayerAppearance
+    let cast: InplayCast
+    let defending: Bool
+    let batter: InplayIdentity
+    let left: Bool
+    let runners: [InplayBaseRunner]
+
+    var body: some View {
+        let field = layout.sceneSize
+        let contact = HitRunArt.fieldContact(left: left, size: field)
+        let origin = CGPoint(x: contact.x / field.width, y: contact.y / field.height)
+        TimelineView(.animation(minimumInterval: 1.0 / 30)) { _ in
+            let elapsed = ProcessInfo.processInfo.systemUptime - flight.startedAt
+            if elapsed >= 0.08,
+               let sample = InplayFoulTrace.sample(at: min(elapsed, InplayFoulTrace.duration + 0.5),
+                    from: origin, towardRight: flight.right, bunt: flight.bunt, reduced: flight.reduced, layout: layout) {
+                Canvas { context, viewport in
+                    context.concatenate(InplayFoulTrace.transform(sample, field: field, viewport: viewport))
+                    let board = InplayStadiumArt.draw(in: context, size: field, stadium: stadium)
+                    InplayStadiumArt.drawScore("IN PLAY", in: context, size: field, board: board, homeRun: false)
+                    drawCast(in: context, size: field, sample: sample)
+                    InplayFoulTrace.draw(sample, in: context, field: field)
+                }
+                .clipped()
+                .overlay(alignment: .topLeading) {
+                    #if DEBUG
+                    Self.verification(sample)
+                    #endif
+                }
+            }
+        }
+    }
+
+    #if DEBUG
+    @ViewBuilder static func verification(_ sample: InplayFoulTrace.Sample?) -> some View {
+        if Bundle.main.bundleIdentifier == "dev.bm.career.performanceqa",
+           ProcessInfo.processInfo.arguments.contains("-qa-ordinary-foul") {
+            let value = sample.map { "\($0.ball.x)/\($0.ball.y)/\(!$0.trail.isEmpty)" } ?? ""
+            Color.clear.frame(width: 1, height: 1).accessibilityElement(children: .ignore)
+                .accessibilityIdentifier("playerFoulTrace").accessibilityValue(value)
+                .allowsHitTesting(false)
+        }
+    }
+    #endif
+
+    private func drawCast(in context: GraphicsContext, size: CGSize, sample: InplayFoulTrace.Sample) {
+        func actor(_ id: InplayIdentity?, at point: FieldPoint, kind: String, own: Bool) {
+            let colors = InplayColors(id?.appearance)
+            let motion = FieldSpriteMotion(facing: kind == "fielder" ? .south : .north, stage: .ready)
+            FieldRasterArt.draw(in: context, at: InplayFieldProjection.point(point, size: size),
+                scale: InplayFieldProjection.actorScale(point, size: size),
+                motion: InplayFieldProjection.motion(motion, at: point, size: size), kind: kind,
+                kit: own ? look.uniformColor : look.opponentUniformColor, skin: colors.skin, hair: colors.hair,
+                number: id?.number ?? -1, left: false, selected: false, out: false,
+                style: own ? look.uniformStyle : look.opponentUniformStyle, cut: colors.cut)
+        }
+        for (index, point) in DetailedFieldRules.positions.enumerated() {
+            actor(cast.defense[DetailedFieldRules.names[index]], at: point,
+                  kind: index == 1 ? "catcher" : "fielder", own: defending)
+        }
+        for runner in runners {
+            actor(runner.athlete, at: DetailedFieldRules.bases[runner.base], kind: "runner", own: !defending)
+        }
+        let stance = ManagerBatterPresentation.stance(for: left ? .left : .right)
+        let foot = InplayFieldProjection.point(stance, size: size)
+        let scale = InplayFieldProjection.actorScale(stance, size: size)
+        let number = batter.number ?? -1
+        if flight.bunt {
+            if let image = PlayerMotionArt.image(role: .batter, frame: 5, appearance: batter.appearance,
+                                                 number: number, hand: left ? "left" : "right", mirroredBatter: left) {
+                let edge = 44 * scale
+                let top = foot.y - edge * ManagerBatterPresentation.footY(frame: 5) / 512
+                context.draw(Image(uiImage: image).interpolation(.none),
+                             in: CGRect(x: foot.x - edge / 2, y: top, width: edge, height: edge))
+            }
+        } else {
+            let phase = flight.reduced ? 3 : 2 + min(1, sample.elapsed * 3)
+            if let art = HitRunArt.resolve(.swing(left: left, phase: phase), appearance: batter.appearance, number: number) {
+                context.draw(Image(uiImage: art.image).interpolation(.low), in: HitRunArt.rect(foot: foot, scale: scale))
+            }
+        }
     }
 }

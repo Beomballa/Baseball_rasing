@@ -216,7 +216,7 @@ final class MatchFieldReviewTests: XCTestCase {
         XCTAssertLessThanOrEqual(length,size.width*0.1)
         XCTAssertTrue(InplayBallTrail.points(replay:replay,time:p.duration,size:size,leftIndex:nil).isEmpty)
     }
-    func testFoulReturnsOriginalRunnersAndHasNoFakePlateAppearance() throws {
+    @MainActor func testFoulReturnsOriginalRunnersAndHasNoFakePlateAppearance() throws {
         var found:CareerMatch?
         for seed in UInt64(1)...500 {
             var m=match();m.random=seed
@@ -228,6 +228,13 @@ final class MatchFieldReviewTests: XCTestCase {
         XCTAssertEqual(m.strikes,2);XCTAssertEqual(m.outs,1);XCTAssertEqual(m.bases,[true,false,false])
         XCTAssertEqual(play.runners.first(where:{$0.from == 1})?.nodes.last?.point,DetailedFieldRules.bases[1])
         XCTAssertEqual(play.eventID,event.id)
+        let ruling = try XCTUnwrap(play.review?.ruling)
+        let size = InplayFieldLayout.portrait.sceneSize
+        let camera = InplayFoulTrace.savedCamera(play, time: ruling.at, size: size)
+        XCTAssertGreaterThan(camera.a, 1)
+        let ball = InplayReplay.field(play).ballPoint(time: ruling.at, size: size, leftIndex: nil)
+        XCTAssertTrue(CGRect(origin: .zero, size: size).contains(ball.applying(camera)))
+        XCTAssertEqual(InplayFoulTrace.savedCamera(play, time: play.duration, size: size), .identity)
         try play.validate();try m.validatePitchEvents()
     }
     func testSafeSecondCanHoldOrThrowToFirstWithoutInventingForceOut() throws {

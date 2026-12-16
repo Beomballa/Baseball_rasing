@@ -86,19 +86,20 @@ import SwiftUI
         let completion: (@MainActor () -> Void)?
     }
     private var contactFlight: ContactFlight?
-    private var foulFlight: (startedAt: Double, origin: CGPoint, right: Bool, bunt: Bool, reduced: Bool)?
+    private var foulFlight: InplayFoulTrace.Flight?
+    private var foulLanding: (@MainActor () -> Void)?
     private(set) var fieldHandoff: FieldContactHandoff?
     private var pitchFlight: PitchFlight?
     private var batterFlight: BatterFlight?
     private var batFinish: BatFinish?
     private var pitchReceipt: (deadline: Double, completion: (@MainActor () -> Void)?)?
 
-    #if DEBUG
-    var qaFoulTraceValue: String {
-        guard foulFlight != nil, !ball.isHidden else { return "" }
-        return "\(ball.position.x)/\(ball.position.y)/\(!foulTrail.isHidden)"
+    /// The same delivery clock owns contact, the field cut and the call.
+    func followFoul(onLanding: @escaping @MainActor () -> Void) -> InplayFoulTrace.Flight? {
+        guard let foulFlight else { return nil }
+        foulLanding = onLanding
+        return foulFlight
     }
-    #endif
 
     /// 입력 시간표과 시간이 뒤로 흐르지 않는 동일한 경과 시간 기준를 사용해 프레임마다 연출을 진행한다.
     override func update(_ currentTime: TimeInterval) {
@@ -308,13 +309,22 @@ import SwiftUI
         ball.removeAllActions()
         receivedBall.isHidden = true
         // With no saved direction, use a consistent camera-relative presentation.
-        foulFlight = (now, origin, origin.x >= 0.5, bunt, InplayFoulTrace.reducedMotion(system: reduced))
+        foulFlight = .init(startedAt: now, origin: origin, right: origin.x >= 0.5, bunt: bunt,
+                           reduced: InplayFoulTrace.reducedMotion(system: reduced))
         GameSound.shared.contact()
     }
 
     private func advanceFoulFlight(at now: Double) {
         guard let flight = foulFlight else { return }
-        guard let sample = InplayFoulTrace.sample(at: now - flight.startedAt, from: flight.origin,
+        let elapsed = now - flight.startedAt
+        if elapsed >= InplayFoulTrace.duration, let landing = foulLanding {
+            foulLanding = nil
+            if let receipt = pitchReceipt {
+                pitchReceipt = (max(receipt.deadline, now + InplayFoulTrace.hold), receipt.completion)
+            }
+            landing()
+        }
+        guard let sample = InplayFoulTrace.sample(at: elapsed, from: flight.origin,
                       towardRight: flight.right, bunt: flight.bunt, reduced: flight.reduced) else {
             foulFlight = nil
             foulTrail.isHidden = true
@@ -708,6 +718,7 @@ import SwiftUI
         failedCatch = false; bodyHit = false
         contactFlight = nil
         foulFlight = nil
+        foulLanding = nil
         foulTrail.isHidden = true
         fieldHandoff = nil
         pitchFlight = nil
