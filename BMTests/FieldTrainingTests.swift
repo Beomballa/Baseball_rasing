@@ -7,6 +7,64 @@ import CryptoKit
 @testable import BM
 
 @MainActor final class FieldTrainingTests: XCTestCase {
+    func testMissReactsOnlyAtContactAndStaysLooseThroughTheRecoverySteps() throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        for play in [try FieldVerificationScenario.fieldError.make(ownBatter: false),
+                     try FieldVerificationScenario.throwError.make(ownBatter: false),
+                     misplay(relayFly(), stage: 0, position: "CF")] {
+            let error = try XCTUnwrap(play.misplay)
+            let start = try XCTUnwrap(FieldMisplayAnimation.recoveryStart(play))
+            let bytes = try encoder.encode(play)
+            let before = FieldSpriteAnimation.motion(play, index: error.fielder, time: error.at - 0.04)
+            XCTAssertEqual(before.errorPose, .none)
+            if error.kind == .fielding {
+                let contact = FieldSpriteAnimation.motion(play, index: error.fielder, time: error.at)
+                XCTAssertTrue([FieldErrorPose.spill, .reach].contains(contact.errorPose))
+                XCTAssertEqual(before.stage, .catchBall)
+            } else {
+                XCTAssertEqual(before.stage, .windup)
+                if let miss = FieldMisplayAnimation.missedReception(play), miss.at < start {
+                    let reach = FieldSpriteAnimation.motion(play, index: miss.fielder, time: miss.at)
+                    XCTAssertEqual(reach.errorPose, .reach)
+                    XCTAssertFalse(reach.willThrow)
+                }
+            }
+            for time in stride(from: error.at + 0.001, to: error.recoveredAt, by: 1.0 / 60) {
+                let motion = FieldSpriteAnimation.motion(play, index: error.recoverer, time: time)
+                XCTAssertNotEqual(motion.errorPose, .secured)
+                if time < start { XCTAssertNotEqual(motion.errorPose, .scoop) }
+                XCTAssertNil(FieldSpriteAnimation.ballContact(play, time: time, leftIndex: nil))
+            }
+            XCTAssertEqual(try encoder.encode(play), bytes)
+        }
+    }
+
+    func testCoverReadsBallBrakesAndSetsWithoutClaimingTheCatch() throws {
+        let play = try FieldVerificationScenario.thirdBasePopup.make(ownBatter: false)
+        let routes = FieldBackupRoutes.make(play)
+        XCTAssertNil(routes[play.fielder])
+        XCTAssertNotNil(routes[6])
+        XCTAssertNotNil(routes[7])
+        for route in routes.values {
+            let breakAt = route.nodes[1].at, end = try XCTUnwrap(route.nodes.last)
+            let ready = route.motion(at: breakAt - 0.05)
+            XCTAssertTrue(ready.bracing)
+            XCTAssertFalse(route.motion(at: breakAt - 0.05, reduced: true).bracing)
+            let run = route.motion(at: (breakAt + end.at) / 2)
+            XCTAssertEqual(run.stage, .run)
+            XCTAssertFalse(run.bracing)
+            let stop = route.motion(at: end.at)
+            XCTAssertTrue(stop.bracing)
+            XCTAssertEqual(stop.stage, .ready)
+            XCTAssertEqual(stop.facing, route.motion(at: end.at - 0.001).facing)
+            XCTAssertEqual(FieldRasterArt.samples(stop, kind: "fielder", left: false).first?.frame.action, "catch")
+            XCTAssertFalse(route.motion(at: end.at + 0.25).bracing)
+            XCTAssertFalse(stop.willThrow)
+            XCTAssertEqual(stop.baseReceive, .none)
+        }
+    }
+
     private func sixPlays() throws -> [InplayReplay] {
         let fast = FieldRunnerProfile(speed: 100)
         let basesFull = DetailedFieldRules.resolve(half: 0, order: 0, landing: .init(x: 0, y: 27), flight: 1.2,

@@ -240,6 +240,7 @@ enum MatchArt {
             if motion.stage == .gather {poses=[(p<0.5 ? "transferSecure":"transferExtract",1)]}
             else if motion.stage == .windup {poses=[(p<0.25 ? "transferPlant":p<0.75 ? "windup":"release",1)]}
         }
+        if motion.bracing && kind != "runner" { poses = [("catch", 1)] }
         if kind != "runner",motion.errorPose != .none {
             poses=[(motion.errorPose == .spill ? "spill":motion.errorPose == .reach ? "missReach":motion.errorPose == .scoop ? "scoop":"scoopSecure",1)]
         }
@@ -948,11 +949,30 @@ enum FieldBackupRoutes {
         let nodes: [FieldNode]
         let focus: FieldPoint
 
-        func motion(at time: Double) -> FieldSpriteMotion {
+        func motion(at time: Double, reduced: Bool = false) -> FieldSpriteMotion {
             var motion = FieldSpriteAnimation.travel(nodes, time: time)
-            if motion.stage == .ready {
-                let point = FieldNode.sample(nodes, at: time)
-                motion.facing = .direction(dx: focus.x - point.x, dy: focus.y - point.y)
+            guard let first = nodes.first, let last = nodes.last else { return motion }
+            guard nodes.count >= 2 else { return motion }
+            let start = nodes[1].at
+            let travel = FieldFacing.direction(dx: last.point.x - first.point.x, dy: last.point.y - first.point.y)
+            let point = FieldNode.sample(nodes, at: time)
+            let watch = FieldFacing.direction(dx: focus.x - point.x, dy: focus.y - point.y)
+            // Read the ball, break toward the cover lane, then face the play before stopping.
+            motion.facing = watch
+            guard !reduced else {
+                if motion.stage == .run { motion.facing = travel }
+                return motion
+            }
+            if time < start {
+                motion.facing = .turn(from: watch, to: travel, fraction: (time - start + 0.18) / 0.18)
+                motion.bracing = time >= start - 0.14
+            } else if time < last.at {
+                let brake = min(0.42, (last.at - start) * 0.42)
+                motion.facing = .turn(from: travel, to: watch, fraction: 1 - (last.at - time) / brake)
+                // Stagger the footfalls of the two backing fielders. Distance already eases at each end.
+                motion.gait = first.point.distance(to: point) * (17.0 / 5.8)
+            } else {
+                motion.bracing = time < last.at + 0.22
             }
             return motion
         }
@@ -1068,6 +1088,13 @@ enum FieldBackupRoutes {
                 let bag = DetailedFieldRules.bases[base]
                 add(outfielder, toward: FieldPoint(x: bag.x + offsetX, y: bag.y + 8), focus: bag,
                     reaction: 0.42, deadline: min(play.duration, arrival + 0.12))
+            }
+            // Only an unassigned pitcher can trail a first baseman playing off the bag.
+            if play.fielder == 2, play.targetBase == 1, play.misplay == nil,
+               play.fly == nil, play.special == nil, play.pitchEvent == nil, play.runningEvent == nil {
+                let bag = DetailedFieldRules.bases[1]
+                add(0, toward: FieldPoint(x: bag.x - 3, y: bag.y - 1.5), focus: bag,
+                    reaction: 0.32, deadline: play.ballAt)
             }
             backUpThrow(to: play.targetBase, by: play.ballAt)
             if let second = play.secondThrow { backUpThrow(to: 1, by: second.ballAt) }
@@ -1241,6 +1268,7 @@ struct FieldSpriteMotion {
     var plantedAfterSlide = false
     var reducedArrival=false
     var errorPose:FieldErrorPose = .none
+    var bracing = false
     var awaitingTransfer = false
     var relayTransfer=false
     var throwTransfer: FieldThrowTransfer?
@@ -1718,13 +1746,28 @@ enum FieldMisplayAnimation {
             }
             return motion
         }
-        if index == e.fielder,e.kind == .fielding,time>=e.at-0.12,time<e.at+0.26 {
-            if time>=e.at,motion.stage == .run {return nil}
-            let ball=FieldNode.sample(play.ball,at:time<e.at ? max(0,e.at-0.12):e.scatteredAt)
-            motion.facing = .direction(dx:ball.x-at.x,dy:ball.y-at.y)
-            motion.stage = .catchBall;motion.progress=1
-            let low=e.stage == 0 && play.fly == nil && (play.battedBall?.angle ?? 0)<15
-            motion.errorPose=low ? .spill:.reach
+        if index == e.fielder, e.kind == .fielding, time >= e.at - 0.15, time < min(e.recoveredAt, e.at + 0.30) {
+            let ball = FieldNode.sample(play.ball, at: max(0, e.at - 0.12))
+            let foot = FieldNode.sample(play.fielders[index], at: e.at)
+            let incoming = FieldFacing.direction(dx: ball.x - foot.x, dy: ball.y - foot.y)
+            let low = e.stage == 0 && play.fly == nil && (play.battedBall?.angle ?? 0) < 15
+            if time < e.at {
+                motion.facing = .turn(from: motion.facing, to: incoming, fraction: (time - e.at + 0.15) / 0.10)
+                motion.stage = .catchBall
+                motion.airCatch = !low
+                motion.progress = (time - e.at + 0.15) / 0.15
+                return motion
+            }
+            let escape = FieldFacing.direction(dx: e.loosePoint.x - foot.x, dy: e.loosePoint.y - foot.y)
+            let elapsed = time - e.at
+            motion.facing = .turn(from: incoming, to: escape, fraction: (elapsed - 0.045) / 0.19)
+            if elapsed < 0.10 || (motion.stage != .run && elapsed < 0.21) {
+                motion.stage = .catchBall
+                motion.progress = 1
+                motion.errorPose = low ? .spill : .reach
+            } else if motion.stage == .ready {
+                motion.bracing = true
+            }
             return motion
         }
         if index == e.fielder,e.kind == .throwing,time>=max(play.pickupAt,e.at-0.2),time<e.at+0.30 {
@@ -1735,10 +1778,30 @@ enum FieldMisplayAnimation {
             else {motion.stage = .followThrough;motion.progress=(time-e.at-0.08)/0.22}
             return motion
         }
-        if let miss=missedReception(play),index == miss.fielder,time>=miss.at-0.12,time<miss.at+0.18 {
-            motion.stage = .catchBall;motion.progress=1;motion.errorPose = .reach
-            let ball=FieldNode.sample(play.ball,at:miss.at)
-            motion.facing = .direction(dx:ball.x-at.x,dy:ball.y-at.y)
+        if let miss = missedReception(play), index == miss.fielder,
+           time >= max(e.at, miss.at - 0.24), time < min(e.recoveredAt, miss.at + 0.34) {
+            let foot = FieldNode.sample(play.fielders[index], at: miss.at)
+            let passing = FieldNode.sample(play.ball, at: miss.at)
+            let reach = FieldFacing.direction(dx: passing.x - foot.x, dy: passing.y - foot.y)
+            let away = FieldFacing.direction(dx: e.loosePoint.x - foot.x, dy: e.loosePoint.y - foot.y)
+            let elapsed = time - miss.at
+            if elapsed < -0.12 {
+                motion.facing = .turn(from: motion.facing, to: reach, fraction: (elapsed + 0.24) / 0.12)
+                motion.bracing = motion.stage == .ready
+            } else {
+                motion.facing = .turn(from: reach, to: away, fraction: elapsed / 0.22)
+                if elapsed <= 0.12 {
+                    motion.stage = .catchBall
+                    motion.progress = 1
+                    motion.errorPose = .reach
+                }
+            }
+            return motion
+        }
+        if index == e.recoverer, time >= e.scatteredAt, time < scoop {
+            let toward = FieldFacing.direction(dx: e.loosePoint.x - at.x, dy: e.loosePoint.y - at.y)
+            motion.facing = .turn(from: motion.facing, to: toward, fraction: (time - e.scatteredAt) / 0.16)
+            if time > scoop - 0.14 { motion.bracing = true }
             return motion
         }
         return nil
@@ -2272,7 +2335,7 @@ private struct InplayGraphicOverlay<Content:View>:View {
             let own=defenseOwn && (ownPosition.map {DetailedFieldRules.names[index] == $0} ?? (play.ownDefense && index==play.fielder))
             let backup = routes[index]
             let point = FieldNode.sample(backup?.nodes ?? play.fielders[index], at: time)
-            let motion = backup?.motion(at: time) ?? FieldSpriteAnimation.motion(play,index:index,time:time,throwsInPlay:throwsInPlay)
+            let motion = backup?.motion(at: time, reduced: reduced) ?? FieldSpriteAnimation.motion(play,index:index,time:time,throwsInPlay:throwsInPlay)
             let kit = uniform(cast.defense[DetailedFieldRules.names[index]], own: own, fallback: index + 1)
             actors.append((point,motion,own,defenseOwn,kit.number,false,index == 1 ? "catcher":"fielder",kit.colors))
         }
@@ -2395,7 +2458,7 @@ private struct InplayGraphicOverlay<Content:View>:View {
                 var motion=InplayFieldProjection.motion(actor.motion,at:actor.point,size:size)
                 if (motion.stage == .ready || motion.stage == .run),
                    motion.runnerPose != .slide, motion.defense == nil, motion.errorPose == .none,
-                   !motion.awaitingTransfer, motion.baseReceive == .none,
+                   !motion.bracing, !motion.awaitingTransfer, motion.baseReceive == .none,
                    motion.platePose == nil, motion.bagPose == nil {
                     let stride = StrideSelection(kind: actor.kind, own: actor.own, teamOwn: actor.teamOwn,
                         running: motion.stage == .run, includeStill: motion.runnerStride != nil,
