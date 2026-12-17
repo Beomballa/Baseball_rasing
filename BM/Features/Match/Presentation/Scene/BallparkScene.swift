@@ -571,7 +571,8 @@ import SwiftUI
             runner.own ? appearance : runner.id.map { InplayIdentity.career($0, teamID: "").appearance }
         }
         let colors = InplayColors(look)
-        guard ready, let profile, let sample = FieldRasterArt.samples(FieldSpriteMotion(facing: .south, stage: .ready), kind: "runner", left: false).first,
+        let lead = FieldSpriteAnimation.lead(at: 2)
+        guard ready, let profile, let sample = FieldRasterArt.samples(lead, kind: "runner", left: false).first,
               let image = FieldRasterArt.image(sample,
                 kit: battingOwn ? appearance.uniformColor : appearance.opponentUniformColor,
                 skin: colors.skin, hair: colors.hair,
@@ -581,6 +582,7 @@ import SwiftUI
         let node = SKSpriteNode(texture: texture), frame = sample.frame
         let height = size.width * 0.045
         node.name = "automaticRunner-2"
+        node.yScale = 1 - lead.runnerCompression
         node.anchorPoint = CGPoint(x: frame.pivot[0] / frame.rect[2], y: 1 - frame.pivot[1] / frame.rect[3])
         node.size = CGSize(width: height * frame.rect[2] / frame.rect[3], height: height)
         node.position = role == .batter ? point(0.571, 0.233) : point(0.5, 0.26)

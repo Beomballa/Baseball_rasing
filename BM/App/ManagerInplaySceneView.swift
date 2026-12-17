@@ -274,7 +274,7 @@ import SwiftUI
             }
             let bases = event.map { progress >= 1 && $0.presentation != nil ? $0.basesAfter : $0.basesBefore } ?? game.bases
             for (index, id) in bases.enumerated() where id != nil {
-                drawPreparedActor(context, point: DetailedFieldRules.bases[index + 1], motion: .init(facing: .north, stage: .ready),
+                drawPreparedActor(context, point: DetailedFieldRules.bases[index + 1], motion: FieldSpriteAnimation.lead(at: index + 1),
                           size: size, teamOwn: !ownFielding, own: false,
                           number: id.flatMap { batting.player($0)?.number } ?? index + 10, kind: "runner",
                           colors: InplayColors(id.flatMap { cast.runners[$0.uuidString]?.appearance }))
@@ -509,7 +509,7 @@ import SwiftUI
         }
         for bases in [event?.basesBefore ?? game.bases, event?.basesAfter ?? game.bases] {
             for (index, id) in bases.enumerated() where id != nil {
-                collect(point: DetailedFieldRules.bases[index + 1], motion: .init(facing: .north, stage: .ready),
+                collect(point: DetailedFieldRules.bases[index + 1], motion: FieldSpriteAnimation.lead(at: index + 1),
                         teamOwn: !ownFielding, own: false, number: id.flatMap { batting.player($0)?.number } ?? index + 10, kind: "runner",
                           colors: InplayColors(id.flatMap { cast.runners[$0.uuidString]?.appearance }))
             }

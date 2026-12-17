@@ -65,6 +65,94 @@ import CryptoKit
         }
     }
 
+    func testRunnerReadsPitcherAndAfterCatchTurnsOnlyOnTheSavedBreak() throws {
+        XCTAssertEqual((1...3).map { FieldSpriteAnimation.lead(at: $0).facing }, [.west, .south, .east])
+        let play = fly(speed: 100), hold = fly(speed: 0)
+        let runner = try XCTUnwrap(play.runners.first { $0.from == 3 })
+        let waiting = try XCTUnwrap(hold.runners.first { $0.from == 3 })
+        let departure = try XCTUnwrap(zip(runner.nodes, runner.nodes.dropFirst()).first { $0.0.point != $0.1.point }).0.at
+        func sample(_ t: Double) -> FieldSpriteMotion {
+            let frame = FieldSpriteAnimation.runner(runner, play: play, time: t)
+            XCTAssertEqual(frame.point, DetailedFieldRules.bases[3])
+            return frame.motion
+        }
+        XCTAssertNotEqual(sample(0).facing, sample(play.flight).facing)
+        XCTAssertGreaterThan(sample(departure - 0.01).runnerCompression, sample(play.flight).runnerCompression)
+        XCTAssertEqual(sample(departure - 0.01).facing, sample(departure).facing)
+        XCTAssertEqual(sample(departure).runnerPose, .accelerate)
+        XCTAssertEqual(FieldSpriteAnimation.runner(waiting, play: hold, time: departure).motion.runnerPose, .settled)
+        XCTAssertEqual(play.runs, 1)
+        XCTAssertEqual(hold.runs, 0)
+    }
+
+    func testRunnerReturnWaitsForThrowAndRundownPlantsWithoutInventingABagTouch() throws {
+        var match = InplayIntegrationTests().makeMatch(role: .batter)
+        match.runnerProfiles = [FieldRunnerProfile(speed: 80, own: true, id: "lead-1"), nil, nil]
+        let pick = try XCTUnwrap(MatchRunningRules.play(match: match, kind: .pickoff, id: "running:1"))
+        let returning = try XCTUnwrap(pick.runners.first)
+        let start = try XCTUnwrap(returning.nodes.dropLast().last).at
+        let ready = FieldSpriteAnimation.runner(returning, play: pick, time: pick.releaseAt)
+        XCTAssertEqual(ready.motion.facing, FieldSpriteAnimation.lead(at: 1).facing)
+        XCTAssertNotEqual(ready.point, DetailedFieldRules.bases[1])
+        let deep = FieldSpriteAnimation.runner(returning, play: pick, time: start - 0.001)
+        XCTAssertEqual(deep.point, ready.point)
+        XCTAssertNotEqual(deep.motion.facing, ready.motion.facing)
+        XCTAssertNotEqual(deep.motion.runnerPose, .slide)
+        let back = FieldSpriteAnimation.runner(returning, play: pick, time: returning.arrival)
+        XCTAssertEqual(back.point, DetailedFieldRules.bases[1])
+        XCTAssertEqual(back.motion.runnerPose, .slide)
+        XCTAssertNil(back.motion.runnerStride)
+        match.runnerProfiles = [FieldRunnerProfile(speed: 0, own: true, id: "lead-2"), nil, nil]
+        let chase = try XCTUnwrap(MatchRunningRules.play(match: match, kind: .steal, id: "running:2", aggressive: true))
+        let turn = try XCTUnwrap(chase.runningEvent?.turnAt), runner = try XCTUnwrap(chase.runners.first)
+        let plant = FieldSpriteAnimation.runner(runner, play: chase, time: turn)
+        XCTAssertEqual(plant.motion.runnerPose, .turn)
+        XCTAssertLessThan(try XCTUnwrap(plant.motion.runnerStride).weight, 0.2)
+        XCTAssertEqual(plant.point, FieldNode.sample(runner.nodes, at: turn))
+        let last = FieldSpriteAnimation.runner(runner, play: chase, time: chase.duration)
+        XCTAssertEqual(last.point, runner.nodes.last?.point)
+        XCTAssertNotEqual(last.point, DetailedFieldRules.bases[1])
+        try chase.validate()
+        try pick.validate()
+    }
+
+    func testRunnerHomeRunRelaxesAfterLaunchWhileKeepingBasesAndMirroredFootfalls() throws {
+        let event = homeRunSample()
+        let runner = try XCTUnwrap(event.runners.first { $0.from == 0 })
+        let touch = try XCTUnwrap(runner.arrival(at: 1))
+        let lap = FieldSpriteAnimation.homeRunRunner(runner, time: touch - 0.55, reduced: false)
+        XCTAssertEqual(try XCTUnwrap(lap.motion.runnerStride).weight, 0.70, accuracy: 0.001)
+        for left in [false, true] {
+            for (time, frames) in [(1.46, 43...58), (touch - 0.55, 59...74), (touch, 75...90), (touch + 0.30, 91...106)] {
+                let sample = FieldSpriteAnimation.homeRunRunner(runner, time: time, reduced: false)
+                let hit = try XCTUnwrap(HitRunFrame.field(runner, left: left, homeRun: true,
+                                                        time: time, motion: sample.motion, reduced: false))
+                XCTAssertTrue(frames.contains(hit.index))
+                XCTAssertEqual(hit.left, left)
+                XCTAssertEqual(sample.point, FieldNode.sample(runner.nodes, at: time))
+            }
+        }
+    }
+
+
+    func testRunnerOpensTowardSecondBeforeTouchButOnlyForAThroughRoute() throws {
+        for scenario in [FieldVerificationScenario.single, .doubleHit] {
+            let play = try scenario.make(ownBatter: true)
+            let runner = try XCTUnwrap(play.runners.first { $0.from == 0 })
+            let first = try XCTUnwrap(runner.arrival(at: 1))
+            let t = first - 0.32
+            let sample = FieldSpriteAnimation.runner(runner, play: play, time: t)
+            XCTAssertEqual(sample.point, FieldNode.sample(runner.nodes, at: t))
+            for left in [false, true] {
+                let pose = try XCTUnwrap(HitRunFrame.field(runner, left: left, homeRun: false,
+                                                         time: t, motion: sample.motion, reduced: false))
+                XCTAssertTrue((runner.destination == 1 ? 43...58 : 75...90).contains(pose.index))
+                XCTAssertNil(HitRunFrame.field(runner, left: left, homeRun: false,
+                                                time: t, motion: sample.motion, reduced: true))
+            }
+        }
+    }
+
     private func sixPlays() throws -> [InplayReplay] {
         let fast = FieldRunnerProfile(speed: 100)
         let basesFull = DetailedFieldRules.resolve(half: 0, order: 0, landing: .init(x: 0, y: 27), flight: 1.2,

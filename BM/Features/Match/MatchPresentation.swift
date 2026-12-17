@@ -514,9 +514,7 @@ enum MatchArt {
             let offset=sample.bodyOffset(for:motion)
             var layer=c;layer.opacity *= sample.weight
             layer.translateBy(x:point.x+offset.x*scale,y:point.y+offset.y*scale)
-            if kind == "runner" && motion.runnerPose == .tagUp {
-                layer.scaleBy(x:1,y:0.90)
-            }
+            if kind == "runner" { layer.scaleBy(x: 1, y: 1 - motion.runnerCompression) }
             if sample.mirrored {layer.scaleBy(x:-1,y:1)}
             let rect=CGRect(x:-f.pivot[0]*u,y:-f.pivot[1]*u,width:f.rect[2]*u,height:f.rect[3]*u)
             let downsample = f.file == FieldingArt.file && u < 1
@@ -1265,6 +1263,8 @@ struct FieldSpriteMotion {
         homeOpacity * (retired ? 0.38 : 1)
     }
 
+    // Compress about the planted foot in both renderers, never move the saved base.
+    var runnerCompression = 0.0
     var plantedAfterSlide = false
     var reducedArrival=false
     var errorPose:FieldErrorPose = .none
@@ -1290,9 +1290,8 @@ struct FieldSpriteMotion {
         }
         let lean=stage == .followThrough ? facing.vector.x*sin(progress * .pi)*2:stage == .run ? facing.vector.x*1.2:0
         let bob=stage == .run ? -abs(cos(gait))*1.4:stage == .catchBall && !airCatch && !chestCatch ? sin(progress * .pi/2)*3:stage == .gather && !airCatch && !chestCatch ? (1-progress)*3:0
-        let crouch=runnerPose == .tagUp ? 2.0:0
         let drive=runnerPose == .accelerate ? 2*(1-arrivalProgress):runnerPose == .decelerate ? -1.5:0
-        return CGPoint(x:lean+facing.vector.x*drive,y:bob+crouch)
+        return CGPoint(x:lean+facing.vector.x*drive,y:bob)
     }
     func throwingHand(left:Bool) -> CGPoint {
         let side=(left ? -1.0:1)*(facing.back ? 1:-1)
@@ -1382,6 +1381,12 @@ enum FieldSpriteAnimation {
     private static func heading(_ leg:RunnerLeg) -> FieldFacing {
         .direction(dx:leg.1.point.x-leg.0.point.x,dy:leg.1.point.y-leg.0.point.y)
     }
+    static func lead(at base: Int) -> FieldSpriteMotion {
+        let foot = DetailedFieldRules.bases[base], mound = DetailedFieldRules.positions[0]
+        return .init(facing: .direction(dx: mound.x - foot.x, dy: mound.y - foot.y),
+                     stage: .ready, runnerPose: .settled, runnerCompression: 0.08)
+    }
+
     private static func runnerMotion(_ legs:[RunnerLeg],time:Double,point:FieldPoint,reduced:Bool,
                                      starting:Double?=nil) -> FieldSpriteMotion {
         var distance=0.0,last:FieldFacing = .south
@@ -1402,7 +1407,7 @@ enum FieldSpriteAnimation {
                 guard incoming.1.at == outgoing.0.at else {continue}
                 let before=heading(incoming),after=heading(outgoing)
                 let delta=abs(before.rawValue-after.rawValue)
-                guard delta>0 && delta != 4 else {continue}
+                guard delta > 0 else { continue }
                 let legTime = incoming.1.at - incoming.0.at
                 guard legTime > 0 else { continue }
                 let speed = incoming.0.point.distance(to: incoming.1.point) / legTime
@@ -1413,7 +1418,8 @@ enum FieldSpriteAnimation {
                 facing = .turn(from:before,to:after,fraction:(relative+radius)/(2*radius))
                 pose = .turn
                 let plant = 1 - abs(relative) / radius
-                weight = 1 - 0.34 * plant * plant * (3 - 2 * plant)
+                // Plant more firmly when the path doubles back in a rundown.
+                weight = 1 - (delta == 4 ? 0.88 : 0.48) * plant * plant * (3 - 2 * plant)
                 break
             }
             if let starting {
@@ -1422,21 +1428,53 @@ enum FieldSpriteAnimation {
             }
             let stride=FieldRunnerStride(distance:distance+leg.0.point.distance(to:point),weight:weight)
             return .init(facing:facing,stage:reduced ? .ready:.run,gait:reduced ? 0:stride.angle,runnerPose:pose,
-                         arrivalProgress:starting ?? 0,runnerStride:reduced ? nil:stride)
+                         arrivalProgress:starting ?? 0,
+                         runnerCompression: reduced ? 0 : (1 - weight) * 0.14,
+                         runnerStride:reduced ? nil:stride)
         }
         return .init(facing:last,stage:.ready,runnerPose:.settled)
     }
     static func homeRunRunner(_ runner:DetailedRunner,time:Double,reduced:Bool) -> RunnerSample {
         let point=FieldNode.sample(runner.nodes,at:time)
-        let motion=runnerMotion(runnerLegs(runner.nodes),time:time,point:point,reduced:reduced || time<0.45)
-        return .init(point:point,motion:motion)
+        let legs = runnerLegs(runner.nodes)
+        var motion = runnerMotion(legs, time: time, point: point, reduced: reduced || time < 0.45)
+        if let first = legs.first, time < first.0.at {
+            motion.facing = .north
+        } else if !reduced, let stride = motion.runnerStride {
+            // Ease out of the initial drive into a relaxed lap. Keep the same footfall phase.
+            let ease = min(1, max(0, (time - 0.45) / 1.4))
+            motion.runnerStride = .init(distance: stride.distance, weight: stride.weight * (1 - 0.30 * ease))
+        }
+        return .init(point: point, motion: motion)
     }
     static func runner(_ runner:DetailedRunner,play:MatchDetailedPlay,time:Double,reduced:Bool=false) -> RunnerSample {
         let legs=runnerLegs(runner.nodes),awarded=play.pitchEvent?.kind == .hitByPitch
         var point=FieldNode.sample(runner.nodes,at:time)
-        if !awarded,play.fly?.caught == true,runner.from>0,legs.first.map({time<$0.0.at}) ?? true {
-            let facing=FieldFacing.direction(dx:play.landing.x-point.x,dy:play.landing.y-point.y)
-            return .init(point:point,motion:.init(facing:facing,stage:.ready,runnerPose:.tagUp))
+        let waiting = legs.first.map { time < $0.0.at } ?? true
+        let tagUp = play.fly?.caught == true && play.misplay == nil && runner.destination > runner.from
+        let pickoff = play.runningEvent?.kind == .pickoff && runner.from == 1
+        if !awarded, runner.from > 0, waiting {
+            if pickoff {
+                var stance = lead(at: runner.from)
+                if !reduced, let first = legs.first, time > play.releaseAt {
+                    let turn = (time - play.releaseAt) / max(0.001, first.0.at - play.releaseAt)
+                    stance.facing = .turn(from: stance.facing, to: heading(first), fraction: turn)
+                    stance.runnerCompression += 0.04 * turn
+                }
+                return .init(point: point, motion: stance)
+            }
+            let tracking = !reduced && (time < play.flight || !tagUp)
+            let ball = tracking ? FieldNode.sample(play.ball, at: time) : play.landing
+            var look = FieldFacing.direction(dx: ball.x - point.x, dy: ball.y - point.y)
+            var bend = tagUp ? 0.10 : 0.04
+            if tagUp, !reduced, let first = legs.first, time > play.flight {
+                // Only wind up after the actual catch, during the recorded pause.
+                let windup = (time - play.flight) / max(0.001, first.0.at - play.flight)
+                look = .turn(from: look, to: heading(first), fraction: windup)
+                bend += 0.04 * windup
+            }
+            return .init(point: point, motion: .init(facing: look, stage: .ready,
+                         runnerPose: tagUp ? .tagUp : .settled, runnerCompression: bend))
         }
         var starting:Double?
         if !awarded,let first=legs.first,time>=first.0.at,time<min(first.0.at+0.32,first.1.at) {
@@ -1466,12 +1504,17 @@ enum FieldSpriteAnimation {
         }
         guard reachesBase else {return result}
         let arrival=runner.arrival
-        let slides = [2,3].contains(runner.destination)
+        let returning = runner.from == 1 && runner.destination == 1 && !runner.out &&
+            (pickoff || play.runningEvent?.kind == .rundown) && !legs.isEmpty
+        let slides = [2,3].contains(runner.destination) || returning
+        // A short dive back cannot start before the runner breaks for the bag.
+        let approach = returning ? min(0.34, max(0, arrival - (legs.last?.0.at ?? arrival))) : 0.34
         result.motion.plantedAfterSlide = slides && time >= arrival + 0.24
-        if slides && time>=arrival-0.34 && time<arrival+0.24 {
+        if slides && time >= arrival - approach && time < arrival + 0.24 {
+            result.motion.runnerCompression = 0
             result.motion.runnerPose = .slide
             result.motion.runnerStride = nil
-            result.motion.arrivalProgress=max(0,min(1,(time-arrival+0.34)/0.58))
+            result.motion.arrivalProgress=max(0,min(1,(time-arrival+approach)/(approach+0.24)))
             if reduced {result.motion.stage = .ready;result.motion.reducedArrival=true}
         } else if runner.from == 0 && runner.destination == 1 && !runner.out && time>=arrival {
             let window=max(0.001,min(0.4,play.duration-arrival))
@@ -1481,6 +1524,7 @@ enum FieldSpriteAnimation {
             result.motion.arrivalProgress=p
             result.motion.reducedArrival=reduced
             if !reduced,let last=legs.last {
+                result.motion.facing = .turn(from: heading(last), to: .west, fraction: max(0, 2 * p - 1))
                 let length=last.0.point.distance(to:last.1.point)
                 // First-base overrun is visual only; the next play still starts on its saved bag.
                 let overshoot=1.8*(1-pow(1-p,3))
@@ -4234,7 +4278,7 @@ enum InplayFairCamera {
                 }
                 let f=sample.frame,u=sample.unit*scale,offset=sample.bodyOffset(for:motion)
                 node.body.anchorPoint=CGPoint(x:f.pivot[0]/f.rect[2],y:1-f.pivot[1]/f.rect[3]);node.body.size=CGSize(width:f.rect[2]*u,height:f.rect[3]*u)
-                node.body.position=CGPoint(x:offset.x*scale,y:-offset.y*scale);node.body.xScale=sample.mirrored ? -1:1;node.body.yScale=actor.kind == "runner" && motion.runnerPose == .tagUp ? 0.9:1
+                node.body.position=CGPoint(x:offset.x*scale,y:-offset.y*scale);node.body.xScale=sample.mirrored ? -1:1;node.body.yScale=actor.kind == "runner" ? 1 - motion.runnerCompression : 1
             }
             #if DEBUG
             node.contact.isHidden=true

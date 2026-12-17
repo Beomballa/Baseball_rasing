@@ -118,19 +118,23 @@ struct HitRunFrame: Equatable {
         // Land on a planted sample at first. Never restart the gait at a corner.
         let cycles = max(1, ((touch - drop - launch) * (homeRun ? 1.53 : 2.06)).rounded())
         let delta = time - touch
-        // Integrate a linear slowdown to rest without reversing the last step.
-        let elapsed = motion.runnerPose == .decelerate ? delta * (1 - motion.arrivalProgress * 0.5) : delta
+        // Match the cubic overrun of the foot. Slow to zero without a second push off the bag.
+        let p = motion.arrivalProgress
+        let elapsed = motion.runnerPose == .decelerate ? delta * (1 - p + p * p / 3) : delta
         // Ease the inside foot through the bag and recover the same cadence on the exit.
         // The phase at contact and the clock on either side of this step are unchanged.
         let stepTime = (touch - drop - launch) / (2 * cycles)
-        let corner = runner.destination > 1 ? max(0, 1 - abs(delta) / stepTime) : 0
-        let cadence = elapsed * (1 - 0.25 * corner * corner)
+        // Open the torso on the approach step, not after the foot has landed.
+        let approach = min(0.42, 1.6 * stepTime)
+        let window = delta < 0 ? approach : stepTime
+        let corner = runner.destination > 1 ? max(0, 1 - abs(delta) / window) : 0
+        let cadence = elapsed * (1 - 0.42 * corner * corner)
         let phase = cadence * cycles / (touch - drop - launch) + 0.09
         let step = Int((phase - floor(phase)) * 16)
         let startFrame: Int
         let turn = min(0.24, stepTime)
-        if runner.destination > 1 && delta >= -turn { startFrame = delta < turn ? 75 : 91 }
-        else { startFrame = homeRun ? 59 : 43 }
+        if runner.destination > 1 && delta >= -approach { startFrame = delta < turn ? 75 : 91 }
+        else { startFrame = homeRun && age > launch + 2 * stepTime ? 59 : 43 }
         return Self(left: left, index: startFrame + min(15, step), leavingBox: 1, batAge: age < 1.4 ? age : nil)
     }
 
