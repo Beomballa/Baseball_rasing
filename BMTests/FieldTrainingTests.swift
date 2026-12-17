@@ -3494,7 +3494,8 @@ import CryptoKit
     func testAllPlayBoundaryFramesAreFiniteOpaqueAndPreserveSavedRules() throws {
         for pitcher in [false,true] {
             let fixtures=try MatchReplayFixture.make(pitcher:pitcher)
-            XCTAssertEqual(fixtures.count,10)
+            XCTAssertEqual(fixtures.count, 14)
+            XCTAssertEqual(fixtures.map(\.name), FieldVerificationScenario.allCases.map(\.rawValue) + ["홈런"])
             for fixture in fixtures {
                 if let play=fixture.field {
                     try play.validate();let original=play
@@ -3560,6 +3561,44 @@ import CryptoKit
 }
 
 @MainActor final class MatchMotionPreparationTests:XCTestCase {
+    func testReplayPreparationReusesExactPixelsWithoutSharingDifferentKitsOrNumbers() async throws {
+        FieldRasterArt.resetCacheForVerification()
+        defer { FieldRasterArt.resetCacheForVerification() }
+        let sample = try XCTUnwrap(FieldRasterArt.samples(.init(facing: .north, stage: .ready), kind: "fielder", left: false).first)
+        func request(_ number: Int, _ color: Int) -> FieldRasterArt.Request {
+            .init(sample: sample, kit: color, skin: 0xefbe91, hair: 0x263b48, number: number, back: true)
+        }
+        let a = request(17, 0x246860), b = request(23, 0x246860), c = request(17, 0x815526)
+        let cold = await FieldRasterArt.prepare([a.key: a])
+        let image = try XCTUnwrap(cold?.images[a.key])
+        let warm = await FieldRasterArt.prepare([a.key: a, b.key: b, c.key: c])
+        XCTAssertEqual(warm?.images.count, 3)
+        XCTAssertTrue(warm?.images[a.key] === image)
+        XCTAssertFalse(warm?.images[b.key] === image)
+        XCTAssertFalse(warm?.images[c.key] === image)
+        let cancelled = Task { @MainActor in await FieldRasterArt.prepare([a.key: a]) }
+        cancelled.cancel()
+        let result = await cancelled.value
+        XCTAssertNil(result)
+    }
+
+    func testContactWaitHoldsTheLastPitchWithoutAdvancingTheFirstFieldFrame() {
+        for rate in [1.0, 2.0, 4.0] {
+            let step = ManagerSpectatorPlayback.displayStep(from: 0, to: 0.016, rate: rate)
+            let held = ManagerSpectatorPlayback.advanceToContact(elapsed: 0.899, step: step,
+                pitchOffset: 0.9, waitingForField: true)
+            XCTAssertEqual(held, 0.9.nextDown)
+            XCTAssertEqual(ManagerSpectatorPlayback.advanceToContact(elapsed: held, step: step,
+                pitchOffset: 0.9, waitingForField: true), held)
+            XCTAssertEqual(ManagerSpectatorPlayback.advanceToContact(elapsed: held, step: step,
+                pitchOffset: 0.9, waitingForField: false), held + step)
+            XCTAssertEqual(ManagerSpectatorPlayback.advanceToContact(elapsed: 0, step: step,
+                pitchOffset: 0, waitingForField: true), step)
+            XCTAssertEqual(ManagerSpectatorPlayback.advanceToContact(elapsed: 1, step: step,
+                pitchOffset: 0.9, waitingForField: true), 1 + step)
+        }
+    }
+
     func testConcurrentRasterPreparationMatchesSerialPixelsAcrossTeamsAndHands() async throws {
         var requests:[String:FieldRasterArt.Request]=[:]
         var expected:[String:Data]=[:]

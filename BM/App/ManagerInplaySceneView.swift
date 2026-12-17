@@ -53,6 +53,7 @@ import SwiftUI
     var stadiumOverlay: AnyView? = nil
     var pitch: ManagerSpectatorPlayback.PitchFrame? = nil
     var onPitchPreparationCompleted: (Int) -> Void = { _ in }
+    var onFieldPrepared: (Int) -> Void = { _ in }
     var stillFrameTime: Double? = nil
     var cameraMode: InplayFairCamera = .fixed
     var showsPitchReceipt = true
@@ -174,6 +175,7 @@ import SwiftUI
                     cameraMode: stillFrameTime == nil ? cameraMode : .fixed,
                     stillFrameTime: stillFrameTime, cameraStop: scene.stopAt,
                     onPreparationCompleted: { report in
+                        if stillFrameTime == nil, report.eventID == play.eventID { onFieldPrepared(event.number) }
                         #if DEBUG
                         fieldPreparation = report
                         fieldPreparationTime = stillFrameTime

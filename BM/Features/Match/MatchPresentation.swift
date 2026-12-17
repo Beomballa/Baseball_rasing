@@ -285,10 +285,17 @@ enum MatchArt {
         #endif
         guard let url=Bundle.main.url(forResource:request.frame.file,withExtension:nil,subdirectory:"MatchArt"),
               let original=UIImage(contentsOfFile:url.path)?.cgImage,let result=build(request,original:original) else {return nil}
+        remember(result, for: key)
+        return result
+    }
+
+    private static func remember(_ image: UIImage, for key: NSString) {
+        guard let pixels = image.cgImage else { return }
+        let cost = pixels.bytesPerRow * pixels.height
         #if DEBUG
-        cacheMetrics.insert(result,cost:result.cgImage!.bytesPerRow*result.cgImage!.height)
+        cacheMetrics.insert(image, cost: cost)
         #endif
-        cache.setObject(result,forKey:key,cost:result.cgImage!.bytesPerRow*result.cgImage!.height);return result
+        cache.setObject(image, forKey: key, cost: cost)
     }
     struct Request:Sendable {
         let frame:Frame
@@ -311,12 +318,34 @@ enum MatchArt {
             return style?.pro == nil ? legacyKey : "\(legacyKey):\(garmentBack):\(garmentMirrored)"
         }
     }
-    // Immutable images cross the worker boundary, then live only for this replay.
+    // Only immutable pixels are shared. The scene, cast and clock belong to the current replay.
     struct Prepared:Sendable {
         let images:[String:UIImage]
         var bytes:Int {images.values.reduce(0) {$0+($1.cgImage.map {$0.bytesPerRow*$0.height} ?? 0)}}
     }
     static func prepare(_ requests:[String:Request]) async -> Prepared? {
+        guard !Task.isCancelled else { return nil }
+        var ready: [String: UIImage] = [:]
+        let missing = requests.filter { key, _ in
+            guard let image = cache.object(forKey: key as NSString) else { return true }
+            ready[key] = image
+            return false
+        }
+        if missing.isEmpty { return Prepared(images: ready) }
+        guard let built = await rasterize(missing), !Task.isCancelled else { return nil }
+        for (key, image) in built.images {
+            // A concurrent pitch preview may have completed the same uniform while we suspended.
+            if let existing = cache.object(forKey: key as NSString) {
+                ready[key] = existing
+            } else {
+                remember(image, for: key as NSString)
+                ready[key] = image
+            }
+        }
+        return Prepared(images: ready)
+    }
+
+    private static func rasterize(_ requests: [String: Request]) async -> Prepared? {
         let worker=Task.detached(priority:.userInitiated) { () -> Prepared? in
             let ordered=requests.sorted(by:{$0.key<$1.key})
             // Bound raster work to two workers so cold images finish during ball flight.
@@ -1438,9 +1467,9 @@ enum FieldSpriteAnimation {
         }
         return result
     }
-    static func motion(_ play:MatchDetailedPlay,index:Int,time:Double) -> FieldSpriteMotion {
+    static func motion(_ play:MatchDetailedPlay,index:Int,time:Double, throwsInPlay: [ThrowEvent]? = nil) -> FieldSpriteMotion {
         if let error=FieldMisplayAnimation.motion(play,index:index,time:time) {return error}
-        var result=fieldingMotion(play,index:index,time:time)
+        var result=fieldingMotion(play,index:index,time:time,events:throwsInPlay ?? throwsIn(play))
         if index == play.fielder { result.defense = FieldingMotion.pose(play, time: time) }
         // Read the incoming throw before the transfer. The saved receive frame still owns contact.
         if play.misplay == nil, play.runningEvent == nil, play.special == nil,
@@ -1502,9 +1531,8 @@ enum FieldSpriteAnimation {
         else {result.receivePose = .recover}
         return result
     }
-    private static func fieldingMotion(_ play:MatchDetailedPlay,index:Int,time:Double) -> FieldSpriteMotion {
+    private static func fieldingMotion(_ play:MatchDetailedPlay,index:Int,time:Double,events:[ThrowEvent]) -> FieldSpriteMotion {
         let nodes=play.fielders[index],at=FieldNode.sample(nodes,at:time)
-        let events=throwsIn(play)
         var motion=travel(nodes,time:time)
         if index == play.fielder, time < play.pickupAt {
             if motion.stage == .ready {
@@ -2008,9 +2036,17 @@ private struct InplayGraphicOverlay<Content:View>:View {
         if layout == .portrait,let art=InplayPortraitStadiumArt.artwork(for:stadium) {return art.image}
         return InplayWideStadiumArt.artwork(for:stadium)?.image ?? image
     }
+    // A preloader or a live scene may still own this texture after an artwork cache eviction.
+    private static weak var activeTexture: SKTexture?
+    private static var activeVenue: (stadium: StadiumIdentity, layout: InplayFieldLayout)?
     static func backgroundTexture(for stadium:StadiumIdentity,layout:InplayFieldLayout = .wide) -> SKTexture? {
-        if layout == .portrait,let art=InplayPortraitStadiumArt.artwork(for:stadium) {return art.texture}
-        return InplayWideStadiumArt.artwork(for:stadium)?.texture ?? baseTexture
+        if let activeVenue, activeVenue.stadium == stadium, activeVenue.layout == layout,
+           let activeTexture { return activeTexture }
+        let portrait = layout == .portrait ? InplayPortraitStadiumArt.artwork(for: stadium)?.texture : nil
+        let texture = portrait ?? InplayWideStadiumArt.artwork(for: stadium)?.texture ?? baseTexture
+        activeVenue = (stadium, layout)
+        activeTexture = texture
+        return texture
     }
 
     static func prewarm(_ stadium:StadiumIdentity,layout:InplayFieldLayout = .wide) async -> Bool {
@@ -2229,12 +2265,14 @@ private struct InplayGraphicOverlay<Content:View>:View {
     func actors(_ play:MatchDetailedPlay,time:Double,reduced:Bool,finished:Bool,backupRoutes:[Int:FieldBackupRoutes.Route]? = nil) -> [Actor] {
         let defenseOwn=ownTeamFielding ?? !play.ownBatter
         let routes = backupRoutes ?? FieldBackupRoutes.make(play)
+        let throwsInPlay = FieldSpriteAnimation.throwsIn(play)
         var actors:[Actor]=[]
+        actors.reserveCapacity(play.fielders.count + play.runners.count)
         for index in play.fielders.indices {
             let own=defenseOwn && (ownPosition.map {DetailedFieldRules.names[index] == $0} ?? (play.ownDefense && index==play.fielder))
             let backup = routes[index]
             let point = FieldNode.sample(backup?.nodes ?? play.fielders[index], at: time)
-            let motion = backup?.motion(at: time) ?? FieldSpriteAnimation.motion(play,index:index,time:time)
+            let motion = backup?.motion(at: time) ?? FieldSpriteAnimation.motion(play,index:index,time:time,throwsInPlay:throwsInPlay)
             let kit = uniform(cast.defense[DetailedFieldRules.names[index]], own: own, fallback: index + 1)
             actors.append((point,motion,own,defenseOwn,kit.number,false,index == 1 ? "catcher":"fielder",kit.colors))
         }
@@ -2313,6 +2351,16 @@ private struct InplayGraphicOverlay<Content:View>:View {
         return true
     }
 
+    // Ready and running samples are a complete set for one projected heading.
+    // Special poses still go through the full contact and transfer selection.
+    private struct StrideSelection: Hashable {
+        let kind: String
+        let own, teamOwn, running, includeStill: Bool
+        let number: Int
+        let colors: InplayColors
+        let heading: FieldFacing
+    }
+
     private struct Selection:Hashable {
         let file:String
         let rect:[Double]
@@ -2326,13 +2374,14 @@ private struct InplayGraphicOverlay<Content:View>:View {
         let ownStyle=appearance.uniformStyle,opponentStyle=appearance.opponentUniformStyle
         let size=layout.sceneSize
         let steps=Int(ceil(duration*120))
+        var strides = Set<StrideSelection>()
         #if DEBUG
         var chunkStart=MatchRenderMetrics.begin()
         MatchRenderMetrics.mark("field.plan.begin")
         #endif
         for index in 0...steps {
             guard !Task.isCancelled else {return nil}
-            if index%32 == 0 {
+            if index > 0 && index%32 == 0 {
                 #if DEBUG
                 MatchRenderMetrics.end("fieldPlanChunk",started:chunkStart)
                 #endif
@@ -2344,6 +2393,15 @@ private struct InplayGraphicOverlay<Content:View>:View {
             }
             for actor in actorsAt(min(duration,Double(index)/120)) {
                 var motion=InplayFieldProjection.motion(actor.motion,at:actor.point,size:size)
+                if (motion.stage == .ready || motion.stage == .run),
+                   motion.runnerPose != .slide, motion.defense == nil, motion.errorPose == .none,
+                   !motion.awaitingTransfer, motion.baseReceive == .none,
+                   motion.platePose == nil, motion.bagPose == nil {
+                    let stride = StrideSelection(kind: actor.kind, own: actor.own, teamOwn: actor.teamOwn,
+                        running: motion.stage == .run, includeStill: motion.runnerStride != nil,
+                        number: actor.number, colors: actor.colors, heading: motion.facing)
+                    guard strides.insert(stride).inserted else { continue }
+                }
                 let style=actor.teamOwn ? ownStyle:opponentStyle
                 // Keep every timeline sample and all transition poses. Ready/release do not depend on stage progress.
                 let poses: [Double]
@@ -2622,7 +2680,7 @@ struct DetailedFieldReplayBoard:View {
             #endif
             GeometryReader {geometry in
                 if usesSpriteKit {
-                    if let scene {InplayFieldSurface(scene:scene,scoreText:scoreText,finished:finished,reduced:reduced,effectsReduced:effectsReduced,previewTime:previewTime ?? (!animated ? play.duration:nil),preparing:animated && previewTime == nil && start == nil,showsContactPoints:showsContactPoints,
+                    if let scene {InplayFieldSurface(scene:scene,scoreText:scoreText,finished:finished,reduced:reduced,effectsReduced:effectsReduced,previewTime:previewTime ?? (!animated ? play.duration:nil),showsContactPoints:showsContactPoints,
                         cameraMode:cameraMode, cameraStop:cameraStop)}
                     else {InplayPreparationView(stadium:stadium,scoreText:scoreText,homeRun:false,layout:layout)}
                 } else {
@@ -3129,6 +3187,7 @@ struct HomeRunReplayBoard:View {
     var fillsAvailableHeight=false
     var replayScoreboard: PlayerInplayScoreboard? = nil
     var cameraMode: InplayFairCamera = .fixed
+    var onFieldReady: @MainActor () -> Void = {}
     var onProgress:@MainActor (Double) -> Void = { _ in }
     var onResolved:@MainActor () -> Void = {}
     var complete:@MainActor () -> Void = {}
@@ -3172,7 +3231,7 @@ struct HomeRunReplayBoard:View {
             MatchRenderMetrics.mark("requestBegin")
             #endif
             let images:FieldRasterArt.Prepared?
-            if let preparation,preparation.eventID==replay.eventID {images=await preparation.images(for:replay.eventID)}
+            if let preparation,preparation.eventID==replay.eventID,preparation.layout==layout {images=await preparation.images(for:replay.eventID)}
             else {
                 guard let requests=await sprites.requests(duration:replay.duration,reduced:false,layout:layout,actorsAt:{replay.actors(sprites,time:$0,reduced:false,finished:false)}) else {return}
                 images=await FieldRasterArt.prepare(requests)
@@ -3213,6 +3272,7 @@ struct HomeRunReplayBoard:View {
             MatchRenderMetrics.motionPolicy=MatchRenderMetrics.MotionPolicy(effectiveReduced:reduced,effectsReduced:effectsReduced,swiftUIReduced:systemReduced,uiReduced:UIAccessibility.isReduceMotionEnabled,lowPower:ProcessInfo.processInfo.isLowPowerModeEnabled)
             MatchRenderMetrics.prepared(seconds:preparationDelay,images:images)
             #endif
+            onFieldReady()
             start=ProcessInfo.processInfo.systemUptime;resolved=false
             scene?.setClock(start:start!,handoff:playbackHandoff,reduced:reduced)
             guard animated,previewTime == nil else {return}
@@ -3260,7 +3320,7 @@ struct HomeRunReplayBoard:View {
             }
             GeometryReader {geometry in
                 if usesSpriteKit {
-                    if let scene {InplayFieldSurface(scene:scene,scoreText:scoreText,finished:finished,reduced:reduced,effectsReduced:effectsReduced,previewTime:previewTime ?? (!animated ? event.duration:nil),preparing:animated && previewTime == nil && start == nil, cameraMode:cameraMode)}
+                    if let scene {InplayFieldSurface(scene:scene,scoreText:scoreText,finished:finished,reduced:reduced,effectsReduced:effectsReduced,previewTime:previewTime ?? (!animated ? event.duration:nil), cameraMode:cameraMode)}
                     else {InplayPreparationView(stadium:stadium,scoreText:scoreText,homeRun:true,layout:layout)}
                 } else {
                     #if DEBUG
@@ -3779,6 +3839,7 @@ enum InplayFairCamera {
     func setContactPoints(_ value:Bool) {showsContactPoints=value;display(time:displayedTime,finished:finished)}
     #endif
     var canvasFrame:CGRect = .zero
+    private var hasDisplayedFrame = false
     private(set) var displayedTime=0.0
     private(set) var textureChanges=0
     private(set) var fallbackTextures=0
@@ -3923,6 +3984,8 @@ enum InplayFairCamera {
     func setReduced(_ value:Bool) {
         guard reduced != value else { return }
         reduced = value
+        // A frozen replay only owns its saved poses. Let preload select its first time.
+        guard hasDisplayedFrame else { return }
         display(time: displayedTime, finished: finished)
     }
     func setEffectsReduced(_ value:Bool) {
@@ -4007,6 +4070,7 @@ enum InplayFairCamera {
         return play.fielders.indices.first {index in sprites.ownPosition.map {DetailedFieldRules.names[index] == $0} ?? (play.ownDefense && index == play.fielder)}
     }
     func display(time:Double,finished:Bool) {
+        hasDisplayedFrame = true
         displayedTime=time
         let samples=replay.actors(sprites,time:time,reduced:reduced,finished:finished,backupRoutes:backupRoutes)
         updateActors(samples)
@@ -4152,7 +4216,6 @@ private struct InplayFieldSurface:View {
     let reduced:Bool
     let effectsReduced:Bool
     let previewTime:Double?
-    var preparing=false
     var showsContactPoints=false
     let cameraMode: InplayFairCamera
     var cameraStop: Double? = nil
@@ -4190,9 +4253,6 @@ private struct InplayFieldSurface:View {
                 .onChange(of:frameRate) {_,value in MatchRenderMetrics.recordCadence(value,scene:scene)}
                 #endif
                 .onDisappear {scene.isPaused=true}
-                .overlay {
-                    if preparing {Text("수비 화면 준비 중").font(.caption.monospaced().bold()).foregroundStyle(GameTheme.paper).padding(8).background(GameTheme.navy).accessibilityIdentifier("inplayRendererPreparing")}
-                }
         }
     }
 }

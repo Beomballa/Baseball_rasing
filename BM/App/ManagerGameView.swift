@@ -81,6 +81,7 @@ private enum ManagerFieldSubstitutionMode {
     @State private var scoreboardOverride: Bool?
     @State private var emittedCueIDs = Set<String>()
     @State private var preparedPitchEvent: Int?
+    @State private var preparedFieldEvent: Int?
     @State private var terminalVoiceUntil = 0.0
     @State private var cachedProjection: ManagerSpectatorPlayback.PreparedProjection?
     @State private var projectionRevision = -1
@@ -360,6 +361,7 @@ private enum ManagerFieldSubstitutionMode {
                                    width: width, managedTeamID: world.controlledClubID,
                                    stadiumOverlay: AnyView(stadiumScoreboard(shown, fieldWidth: width)), pitch: showsChangedLineup ? nil : pitchFrame,
                                    onPitchPreparationCompleted: { preparedPitchEvent = $0 },
+                                   onFieldPrepared: { preparedFieldEvent = $0 },
                                    stillFrameTime: terminalStill && !replaying ? min(sceneElapsed, sceneDuration) : nil,
                                    cameraMode: replaying ? .replay : .live)
                 .overlay {
@@ -2089,7 +2091,10 @@ private enum ManagerFieldSubstitutionMode {
             let now = ProcessInfo.processInfo.systemUptime
             let previousElapsed = elapsed
             let rate = elapsed < pitchOffset ? Double(speed) : ManagerSpectatorPlayback.playbackRate(for: selectedEvent, selectedSpeed: speed)
-            elapsed += ManagerSpectatorPlayback.displayStep(from: previousTick, to: now, rate: rate)
+            let step = ManagerSpectatorPlayback.displayStep(from: previousTick, to: now, rate: rate)
+            let needsField = selectedEvent?.presentation?.play != nil && preparedFieldEvent != selectedEvent?.number
+            elapsed = ManagerSpectatorPlayback.advanceToContact(elapsed: elapsed, step: step,
+                pitchOffset: pitchOffset, waitingForField: needsField)
             emitCues(previous: previousElapsed, current: elapsed)
             previousTick = now
         }

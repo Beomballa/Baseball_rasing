@@ -8,6 +8,13 @@ enum ManagerSpectatorPlayback {
         return step.isFinite ? min(0.2, max(0, step)) : 0
     }
 
+    /// Keep the last pitch visible across a cold field load. Never rewind a seek or hold a legacy record.
+    static func advanceToContact(elapsed: Double, step: Double, pitchOffset: Double, waitingForField: Bool) -> Double {
+        let next = elapsed + step
+        guard waitingForField, pitchOffset > 0, elapsed < pitchOffset, next >= pitchOffset else { return next }
+        return pitchOffset.nextDown
+    }
+
     /// The ledger stores pitch order, not pitch timestamps. Show the real count
     /// before the deciding pitch rather than dividing field animation time into pitches.
     static func countBeforeFinalPitch(_ pitches: [ManagerMatchPitch]) -> (balls: Int, strikes: Int) {

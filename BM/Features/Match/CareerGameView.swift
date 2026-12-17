@@ -129,6 +129,7 @@ struct CareerGameView: View {
     @State private var arrivedSnapshot: CareerMatch?
     @State private var activeHighlights: MatchHighlights?
     @State private var liveReplayPass = 0
+    @State private var fieldFrameReady = false
     @State private var fieldResolved = false
     @State private var fieldHandoff:FieldContactHandoff?
     @State private var fieldPreparation:FieldReplayPreparation?
@@ -1352,12 +1353,19 @@ struct CareerGameView: View {
             }.background(GameTheme.navy.ignoresSafeArea())
                 .accessibilityElement(children: .contain).accessibilityIdentifier(identifier)
         }
+        // Keep the pitch on screen while SpriteKit mounts and verifies the first field frames.
+        // The mounted board must still receive updates; its clock starts only after startup.
+        .opacity(fieldFrameReady ? 1 : 0.01)
+        .allowsHitTesting(fieldFrameReady)
+        .accessibilityHidden(!fieldFrameReady)
+        .onDisappear { fieldFrameReady = false }
     }
     private var replayAgainButton: some View {
         Button("다시 보기") {
             fieldHandoff = nil
             arrivedSnapshot = nil
             fieldResolved = false
+            fieldFrameReady = false
             liveReplayPass += 1
         }.buttonStyle(MatchPixelButtonStyle()).accessibilityIdentifier("inplayReplayAgain")
     }
@@ -1449,7 +1457,10 @@ struct CareerGameView: View {
                 scoreText: "H \((arrivedSnapshot ?? match).homeScore) : \((arrivedSnapshot ?? match).awayScore) A",
                 handoff: fieldHandoff, playbackMode: fieldPlaybackMode, preparesMotion: preparesFieldMotion,
                 preparation: fieldPreparation, canvasWidth: width, layout:commonFieldLayout, fillsAvailableHeight:!typeSize.isAccessibilitySize, showsHitReceipt: false, officialRecordLabel: displaySnapshot.match?.officialLabel(for:play),
-                replayScoreboard: scoreDisplay(for: play, match: match), cameraMode: .live, onProgress: { time in
+                replayScoreboard: scoreDisplay(for: play, match: match), cameraMode: .live,
+                onPreparationCompleted: { report in
+                    if report.eventID == replay?.eventID { fieldFrameReady = true }
+                }, onProgress: { time in
                     if let event = activeRunningEvent, event.id == play.eventID, let saved = displaySnapshot.match {
                         arrivedSnapshot = event.displayMatch(at: time, saved: saved)
                     } else if let saved = displaySnapshot.match,play.review != nil {
@@ -1483,7 +1494,10 @@ struct CareerGameView: View {
                 scoreText: "H \((arrivedSnapshot ?? match).homeScore) : \((arrivedSnapshot ?? match).awayScore) A",
                 handoff: fieldHandoff, playbackMode: fieldPlaybackMode, preparesMotion: preparesFieldMotion,
                 preparation: fieldPreparation, playsSound: true, canvasWidth: width, layout:commonFieldLayout, fillsAvailableHeight:!typeSize.isAccessibilitySize,
-                replayScoreboard: scoreDisplay(for: event, match: match), cameraMode: .live, onProgress: {time in
+                replayScoreboard: scoreDisplay(for: event, match: match), cameraMode: .live,
+                onFieldReady: {
+                    if event.eventID == homeRunReplay?.eventID { fieldFrameReady = true }
+                }, onProgress: {time in
                     if let saved=displaySnapshot.match {arrivedSnapshot=event.reviewDisplayMatch(at:time,saved:saved)}
                 }, onResolved: {
                     #if DEBUG
