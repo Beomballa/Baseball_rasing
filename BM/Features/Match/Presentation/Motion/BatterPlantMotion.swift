@@ -120,10 +120,16 @@ struct HitRunFrame: Equatable {
         let delta = time - touch
         // Integrate a linear slowdown to rest without reversing the last step.
         let elapsed = motion.runnerPose == .decelerate ? delta * (1 - motion.arrivalProgress * 0.5) : delta
-        let phase = elapsed * cycles / (touch - drop - launch) + 0.09
+        // Ease the inside foot through the bag and recover the same cadence on the exit.
+        // The phase at contact and the clock on either side of this step are unchanged.
+        let stepTime = (touch - drop - launch) / (2 * cycles)
+        let corner = runner.destination > 1 ? max(0, 1 - abs(delta) / stepTime) : 0
+        let cadence = elapsed * (1 - 0.25 * corner * corner)
+        let phase = cadence * cycles / (touch - drop - launch) + 0.09
         let step = Int((phase - floor(phase)) * 16)
         let startFrame: Int
-        if runner.destination > 1 && delta >= -0.12 { startFrame = delta < 0.19 ? 75 : 91 }
+        let turn = min(0.24, stepTime)
+        if runner.destination > 1 && delta >= -turn { startFrame = delta < turn ? 75 : 91 }
         else { startFrame = homeRun ? 59 : 43 }
         return Self(left: left, index: startFrame + min(15, step), leavingBox: 1, batAge: age < 1.4 ? age : nil)
     }

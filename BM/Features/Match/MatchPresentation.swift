@@ -218,6 +218,8 @@ enum MatchArt {
         if kind == "runner" && motion.runnerPose == .slide {
             let phase=motion.reducedArrival ? 0.5:motion.arrivalProgress
             poses=[(phase<0.24 ? "slideEnter":phase<0.82 ? "slideHold":"slideRecover",1)]
+        } else if kind == "fielder" && motion.awaitingTransfer {
+            poses = [("baseReach", 1)]
         } else if let platePose {
             poses = [(platePose.rawValue, 1)]
         } else if let bagPose {
@@ -1126,12 +1128,13 @@ enum FieldPlatePose: String {
         guard runner.destination == 4,
               play.misplay == nil, play.pitchEvent == nil, play.runningEvent == nil,
               play.special == nil, play.appeal == nil,
-              time >= min(play.ballAt, runner.arrival) - 0.55,
+              time >= min(play.ballAt, runner.arrival) - (play.force ? 0.72 : 0.55),
               runner.nodes.contains(where: { $0.point == DetailedFieldRules.bases[3] }),
               FieldNode.sample(play.fielders[1], at: time) == DetailedFieldRules.bases[4] else { return nil }
         let ball = play.ballAt, control = play.controlAt
-        if time < ball - 0.32 { return .plateSquare }
-        if time < ball - 0.15 { return .platePlant }
+        // On a force the catcher can set the back foot while the throw is still coming in.
+        if time < ball - (play.force ? 0.44 : 0.32) { return .plateSquare }
+        if time < ball - (play.force ? 0.21 : 0.15) { return .platePlant }
         if time < ball { return .plateReach }
         if time < ball + 0.05 { return .plateSecure }
         // A force needs only the catch. Don't sweep an empty plate on a late relay.
@@ -1209,6 +1212,7 @@ struct FieldSpriteMotion {
     var plantedAfterSlide = false
     var reducedArrival=false
     var errorPose:FieldErrorPose = .none
+    var awaitingTransfer = false
     var relayTransfer=false
     var throwTransfer: FieldThrowTransfer?
     var runnerStride:FieldRunnerStride? = nil
@@ -1221,7 +1225,7 @@ struct FieldSpriteMotion {
 
     var bodyOffset:CGPoint {
         // These frames already articulate knees/hips and anchor the contact cleat to the bag.
-        if defense != nil || runnerPose == .slide || bagPose != nil || platePose != nil || baseReceive != .none || errorPose != .none || relayTransfer || throwTransfer != nil {return .zero}
+        if awaitingTransfer || defense != nil || runnerPose == .slide || bagPose != nil || platePose != nil || baseReceive != .none || errorPose != .none || relayTransfer || throwTransfer != nil {return .zero}
         if let stride=runnerStride {
             let lift=0.38*pow(sin(stride.angle),2)*stride.weight
             let lean=runnerPose == .accelerate ? 0.85 : runnerPose == .decelerate ? -0.40 : 0.40
@@ -1342,12 +1346,17 @@ enum FieldSpriteAnimation {
                 let before=heading(incoming),after=heading(outgoing)
                 let delta=abs(before.rawValue-after.rawValue)
                 guard delta>0 && delta != 4 else {continue}
-                let radius=min(0.11,(incoming.1.at-incoming.0.at)/3,(outgoing.1.at-outgoing.0.at)/3)
+                let legTime = incoming.1.at - incoming.0.at
+                guard legTime > 0 else { continue }
+                let speed = incoming.0.point.distance(to: incoming.1.point) / legTime
+                let radius = min(0.30, FieldRunnerStride.distancePerStep / speed,
+                                 legTime / 3, (outgoing.1.at - outgoing.0.at) / 3)
                 let relative=time-outgoing.0.at
                 guard radius>0 && abs(relative)<radius else {continue}
                 facing = .turn(from:before,to:after,fraction:(relative+radius)/(2*radius))
                 pose = .turn
-                weight = 1-0.28*(1-abs(relative)/radius)
+                let plant = 1 - abs(relative) / radius
+                weight = 1 - 0.34 * plant * plant * (3 - 2 * plant)
                 break
             }
             if let starting {
@@ -1433,6 +1442,20 @@ enum FieldSpriteAnimation {
         if let error=FieldMisplayAnimation.motion(play,index:index,time:time) {return error}
         var result=fieldingMotion(play,index:index,time:time)
         if index == play.fielder { result.defense = FieldingMotion.pose(play, time: time) }
+        // Read the incoming throw before the transfer. The saved receive frame still owns contact.
+        if play.misplay == nil, play.runningEvent == nil, play.special == nil,
+           (play.relay?.fielder == index || (play.secondThrow != nil && index == play.receiver)) {
+            let receive = play.relay?.receiveAt ?? play.ballAt
+            let lead = min(0.54, receive - play.releaseAt)
+            if lead > 0, time >= receive - lead, time < receive {
+                let foot = FieldNode.sample(play.fielders[index], at: time)
+                let from = FieldNode.sample(play.ball, at: play.releaseAt)
+                let facing = FieldFacing.direction(dx: from.x - foot.x, dy: from.y - foot.y)
+                let incoming = (time - receive + lead) / lead
+                result.facing = .turn(from: result.facing, to: facing, fraction: incoming / 0.55)
+                result.awaitingTransfer = incoming >= 0.55 && result.stage != .run
+            }
+        }
         // An outgoing pivot owns its gather/windup; do not replace a double-play throw.
         guard ![FieldSpriteStage.windup,.release,.followThrough].contains(result.stage) else {return result}
         if result.throwTransfer == .pivot { return result }
@@ -1514,6 +1537,12 @@ enum FieldSpriteAnimation {
             else if time<event.releaseAt {motion.stage = .windup;motion.progress=(time-windup)/max(0.001,event.releaseAt-windup)}
             else if time<event.releaseAt+0.08 {motion.stage = .release;motion.progress=(time-event.releaseAt)/0.08}
             else {motion.stage = .followThrough;motion.progress=min(1,(time-event.releaseAt-0.08)/0.30)}
+            if motion.stage == .catchBall, time < event.caughtAt, index == play.fielder, index >= 6,
+               play.battedBall?.kind == .ground, play.misplay == nil, play.special == nil {
+                let contact = 0.12 / (catchEnd - event.caughtAt + 0.12)
+                let t = (time - event.caughtAt + 0.12) / 0.12
+                motion.progress = 0.25 + (contact - 0.25) * t
+            }
             let incoming=FieldNode.sample(play.ball,at:max(0,event.caughtAt-0.12))
             let catchFacing=FieldFacing.direction(dx:incoming.x-at.x,dy:incoming.y-at.y)
             if motion.stage == .catchBall {motion.facing=catchFacing}
@@ -1538,7 +1567,18 @@ enum FieldSpriteAnimation {
         }
         // Turn toward the incoming ball over the final two strides, before the catch pose.
         // Positions and arrival times remain the saved play's path.
-        if motion.stage == .run, index == play.fielder, time >= play.pickupAt - 0.32, time < play.pickupAt - 0.12 {
+        if index == play.fielder, index >= 6, play.battedBall?.kind == .ground,
+           play.misplay == nil, play.special == nil, time >= play.pickupAt - 0.56, time < play.pickupAt - 0.12 {
+            // Turn the last running step into a planted scoop, even if the ball has already stopped.
+            let remaining = play.pickupAt - time
+            let incoming = FieldNode.sample(play.ball, at: max(0, play.pickupAt - 0.12))
+            let facing = FieldFacing.direction(dx: incoming.x - play.landing.x, dy: incoming.y - play.landing.y)
+            motion.facing = .turn(from: motion.facing, to: facing, fraction: (0.56 - remaining) / 0.32)
+            if motion.stage == .ready && remaining <= 0.24 {
+                motion.stage = .catchBall
+                motion.progress = (0.24 - remaining) / 0.48
+            }
+        } else if motion.stage == .run, index == play.fielder, time >= play.pickupAt - 0.32, time < play.pickupAt - 0.12 {
             let incoming = FieldNode.sample(play.ball, at: max(0, play.pickupAt - 0.12))
             let facing = FieldFacing.direction(dx: incoming.x - at.x, dy: incoming.y - at.y)
             motion.facing = FieldFacing.turn(from: motion.facing, to: facing, fraction: (time - (play.pickupAt - 0.32)) / 0.20)
@@ -2195,7 +2235,20 @@ private struct InplayGraphicOverlay<Content:View>:View {
         for index in 0..<9 {
             let p=event.defender(index,at:time),previous=event.defender(index,at:max(0,time-0.08)),next=event.defender(index,at:time+0.08)
             let moving=index>=6 && time<event.flight && p.distance(to:next)>0.001
-            let motion=FieldSpriteMotion(facing:.direction(dx:next.x-previous.x,dy:next.y-previous.y),stage:moving && !reduced ? .run:.ready,gait:time*12)
+            var facing = FieldFacing.direction(dx: next.x - previous.x, dy: next.y - previous.y)
+            if index >= 6 && !moving && !reduced && time < event.flight + 1.22 && p != DetailedFieldRules.positions[index] {
+                // Keep watching the drive when the route ends. Do not snap back to a zero-vector stance.
+                let flightEnd = event.ball(at: event.flight)
+                let watch = FieldFacing.direction(dx: flightEnd.x - p.x, dy: flightEnd.y - p.y)
+                let start = DetailedFieldRules.positions[index]
+                let approach = FieldFacing.direction(dx: p.x - start.x, dy: p.y - start.y)
+                let last = event.defender(index, at: max(0, time - 0.32))
+                let earlier = event.defender(index, at: max(0, time - 0.64))
+                let stride = max(0.001, earlier.distance(to: last))
+                let tracking = FieldFacing.turn(from: approach, to: watch, fraction: 1 - last.distance(to: p) / stride)
+                facing = FieldFacing.turn(from: tracking, to: .south, fraction: (time - event.flight - 0.72) / 0.50)
+            }
+            let motion = FieldSpriteMotion(facing: facing, stage: moving && !reduced ? .run : .ready, gait: time * 12)
             let own=ownTeamFielding && event.ownDefender == index
             let kit = uniform(cast.defense[DetailedFieldRules.names[index]], own: own, fallback: index + 1)
             actors.append((p,motion,own,ownTeamFielding,kit.number,false,index == 1 ? "catcher":"fielder",kit.colors))
