@@ -38,6 +38,41 @@ import CryptoKit
         return [.field(left), .field(right), .field(dp), .field(relay), .field(basesFull), .homeRun(hr)]
     }
 
+    func testOutfieldGroundersWaitAtTheLandingThenFollowTheGloveThroughRelease() throws {
+        let hits = try sixPlays().prefix(2)
+        for replay in hits {
+            guard case .field(let play) = replay else { return XCTFail("좌우 2루타가 필요합니다") }
+            let index = play.fielder
+            XCTAssertGreaterThanOrEqual(index, 6)
+            XCTAssertGreaterThan(play.pickupAt - play.flight, 0.2)
+            for layout in [InplayFieldLayout.portrait, .wide] {
+                let size = layout.sceneSize
+                for left in [false, true] {
+                    func ball(_ time: Double) -> CGPoint {
+                        FieldBallPresentation.point(play, time: time, size: size, leftIndex: left ? index : nil)
+                    }
+                    let waiting = ball(play.pickupAt - 0.2)
+                    let ground = InplayFieldProjection.point(play.landing, size: size)
+                    XCTAssertEqual(waiting.x, ground.x, accuracy: 0.001)
+                    XCTAssertEqual(waiting.y, ground.y, accuracy: 0.001)
+                    for step in 0...32 {
+                        let t = play.pickupAt + (play.releaseAt-play.pickupAt)*Double(step)/32
+                        let foot = FieldNode.sample(play.fielders[index], at: t)
+                        let origin = InplayFieldProjection.point(foot, size: size)
+                        let pose = FieldSpriteAnimation.motion(play, index: index, time: t)
+                        let shown = InplayFieldProjection.motion(pose, at: foot, size: size)
+                        let grip = try XCTUnwrap(FieldRasterArt.contact(shown, kind: "fielder", left: left,
+                                                                       hand: shown.ballInThrowingHand))
+                        let scale = InplayFieldProjection.actorScale(foot, size: size)
+                        let actual = ball(t)
+                        XCTAssertEqual(actual.x, origin.x+(grip.x+shown.bodyOffset.x)*scale, accuracy: 0.01)
+                        XCTAssertEqual(actual.y, origin.y+(grip.y+shown.bodyOffset.y)*scale, accuracy: 0.01)
+                    }
+                }
+            }
+        }
+    }
+
     func testSixPlaysLiveKeepsBatterPathsAndHomeRunDiamondVisible() throws {
         for source in try sixPlays() {
             for size in [InplayFieldLayout.portrait.sceneSize, InplayFieldLayout.wide.sceneSize] {

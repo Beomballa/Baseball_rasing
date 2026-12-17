@@ -1851,20 +1851,40 @@ enum InplayFieldLayout: String {
 
 enum InplayFieldProjection {
     static func viewport(_ size:CGSize) -> CGRect {CGRect(origin:.zero,size:size)}
-    /// 승인 원화의 베이스·투수판에 표시 좌표만 맞추며 실제 경기 좌표는 유지한다.
+    // 90개 구장 원화에서 실측한 경고 트랙의 발 디딤선. 중앙부터 파울 폴까지
+    // |x| / y를 0.1씩 늘린 지점의 원본 y 픽셀이다. 같은 방향의 원화는 바닥을 공유한다.
+    private static let portraitTrack: [Double] = [533, 534, 534, 537, 541, 546, 553, 563, 575, 593, 619]
+    private static let wideTrack: [Double] = [260, 260, 262, 263, 266, 270, 274, 280, 286, 294, 305]
+
+    /// 2루 깊이까지는 승인된 내야 좌표를 그대로 쓰고, 바깥은 같은 방향의 담장에 맞춘다.
     static func point(_ p:FieldPoint,size:CGSize) -> CGPoint {
-        let d=DetailedFieldRules.diagonal
-        let portrait=size.height>size.width
-        let anchors:[(Double,Double)]=portrait
-            ? [(-6,0.86),(0,1209.0/1536),(18,956.0/1536),(d,928.0/1536),(2*d,828.0/1536),(74,0.35),(110,0.30),(160,0.23)]
-            : [(-6,0.89),(0,0.792),(18,0.5535),(d,0.541),(2*d,0.441),(74,0.27),(110,0.245),(160,0.15)]
-        let y=max(-6,p.y)
-        let upper=anchors.firstIndex(where:{$0.0 >= y}) ?? (anchors.count-1)
-        let i=max(1,upper),a=anchors[i-1],b=anchors[i]
-        let curve=min(1,abs(p.x)/max(1,y))*max(0,min(1,(y-2*d)/35))*0.045
-        let vertical=a.1+(b.1-a.1)*(y-a.0)/(b.0-a.0)+curve
-        let convergence=portrait ? 17.0:37.0
-        let horizontal=(portrait ? 0.5:0.499)+(portrait ? 312.0/1024:0.223)*(p.x/d)*(convergence+d)/(convergence+y)
+        let d = DetailedFieldRules.diagonal
+        let portrait = size.height > size.width
+        let y = max(-6, p.y)
+        let convergence = portrait ? 17.0 : 37.0
+        let horizontal = (portrait ? 0.5 : 0.499) + (portrait ? 312.0/1024 : 0.223) * (p.x/d) * (convergence+d)/(convergence+y)
+        let second = portrait ? 828.0/1536 : 0.441
+        let vertical: Double
+        if y <= 2*d {
+            let anchors: [(Double, Double)] = portrait
+                ? [(-6,0.86),(0,1209.0/1536),(18,956.0/1536),(d,928.0/1536),(2*d,second)]
+                : [(-6,0.89),(0,0.792),(18,0.5535),(d,0.541),(2*d,second)]
+            let i = max(1, anchors.firstIndex { $0.0 >= y } ?? (anchors.count-1))
+            let a = anchors[i-1], b = anchors[i]
+            vertical = a.1 + (b.1-a.1)*(y-a.0)/(b.0-a.0)
+        } else {
+            let slope = min(1, abs(p.x)/y)
+            let track = portrait ? portraitTrack : wideTrack
+            let sample = slope * Double(track.count-1)
+            let i = min(Int(sample), track.count-2)
+            let foot = track[i] + (track[i+1]-track[i]) * (sample-Double(i))
+            let edge = foot / (portrait ? 1536 : 1024)
+            let distance = FieldReviewRules.fenceDistance(direction: atan(slope)*180 / .pi)
+            let depth = distance / sqrt(1+slope*slope)
+            // 가로와 같은 원근으로 투영한다. 홈런 공은 담장을 지나서도 계속 진행한다.
+            let progress = (y-2*d)/(depth-2*d) * (depth+convergence)/(y+convergence)
+            vertical = second + (edge-second)*progress
+        }
         return CGPoint(x:horizontal*size.width,y:vertical*size.height)
     }
     static func actorScale(_ p:FieldPoint,size:CGSize) -> Double {
@@ -1906,7 +1926,8 @@ enum InplayFieldProjection {
         // While grounded, follow the glove and transfer, never interpolate to the release hand.
         let handlingGrounder = time >= play.flight && time < play.releaseAt &&
             play.battedBall?.kind == .ground && play.misplay == nil &&
-            (play.secondThrow != nil || FieldingMotion.pose(play, time: time) != nil)
+            ((play.fielder >= 6 && play.special == nil && play.review?.ruling == nil) ||
+             play.secondThrow != nil || FieldingMotion.pose(play, time: time) != nil)
         if !handlingGrounder, let segment=zip(play.ball,play.ball.dropFirst()).first(where:{time >= $0.0.at && time < $0.1.at && $0.0.point != $0.1.point}) {
             let a=handOffset(play,time:segment.0.at,size:size,leftIndex:leftIndex)
             let b=handOffset(play,time:segment.1.at,size:size,leftIndex:leftIndex)
