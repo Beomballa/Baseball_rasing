@@ -169,7 +169,7 @@ import SwiftUI
                     stadium: stadium, scoreText: "IN PLAY", previewTime: min(max(0, elapsed), scene.stopAt),
                     canvasWidth: max(1, width), layout: fieldLayout, showsHitReceipt: false,
                     showsPhase: false, contentPadding: 0, canvasIdentifier: "managerSpectatorCanvas",
-                    canvasOverlay: preparingPitch ? nil : stadiumOverlay,
+                    canvasOverlay: { preparingPitch ? nil : stadiumOverlay },
                     officialRecordLabel: elapsed >= scene.stopAt ? event.outcome.label : "인플레이",
                     cameraMode: stillFrameTime == nil ? cameraMode : .fixed,
                     stillFrameTime: stillFrameTime, cameraStop: scene.stopAt,
@@ -569,13 +569,17 @@ import SwiftUI
         let time = progress * visual.duration
         let sprites = FieldReplaySprites(appearance: appearance, jerseyNumber: number,
                                         ownPosition: ownFielding ? "P" : nil, throwingHand: "right", ownTeamFielding: ownFielding, cast: cast)
+        let size = fieldSize
+        let ball = InplayReplay.homeRun(visual).ballPoint(time: time, size: size, leftIndex: nil,
+            swingLeft: sprites.swingContact(reduced: reduceMotion))
+        let fixed = reduceMotion || dimFlashingLights || ProcessInfo.processInfo.isLowPowerModeEnabled
+        let transform = fixed ? .identity : cameraMode.homeRun(time: time, flight: visual.flight, size: size, ball: ball)
+        let camera = InplayBoardCamera()
+        let slot = InplayStadiumArt.scoreboard(stadium, in: size)?.frame
+        let crossing = !fixed && time <= visual.flight && slot?.insetBy(dx: -7, dy: -7).contains(ball) == true
+        camera.update(transform, size: size, crossing: crossing)
         return Canvas { context, size in
-                let ball = InplayReplay.homeRun(visual).ballPoint(time: time, size: size, leftIndex: nil,
-                    swingLeft: sprites.swingContact(reduced: reduceMotion))
-                let fixed = context
-                if !reduceMotion && !dimFlashingLights && !ProcessInfo.processInfo.isLowPowerModeEnabled {
-                    context.concatenate(cameraMode.homeRun(time: time, flight: visual.flight, size: size, ball: ball))
-                }
+                context.concatenate(transform)
                 let board = InplayStadiumArt.draw(in: context, size: size, stadium: stadium)
                 let actors = sprites.actors(visual, time: time, reduced: reduceMotion)
                 for actor in actors.sorted(by: { $0.point.y > $1.point.y }) {
@@ -583,7 +587,9 @@ import SwiftUI
                     drawActor(context, point: actor.point, motion: actor.motion, size: size, teamOwn: actor.teamOwn,
                               own: actor.own, number: actor.number, kind: actor.kind, colors: actor.colors)
                 }
-                InplayStadiumArt.drawScore(time < visual.flight ? "IN PLAY" : "HOME RUN", in: fixed, size: size, board: board, homeRun: true)
+                if stadiumOverlay == nil {
+                    InplayStadiumArt.drawScore(time < visual.flight ? "IN PLAY" : "HOME RUN", in: context, size: size, board: board, homeRun: true)
+                }
                 if time <= visual.flight {
                     PixelBaseball.draw(in: context, at: ball,
                                        diameter: max(6, size.width * 0.016))
@@ -597,7 +603,7 @@ import SwiftUI
                     homeRunEvent(event, stage: stage)
                 }
             }
-            .overlay { stadiumOverlay }
+            .overlay { stadiumOverlay.environment(camera) }
     }
 
     private func homeRunEvent(_ event: ManagerMatchEvent, stage: HomeRunPresentation.Stage) -> some View {

@@ -4085,6 +4085,99 @@ extension FieldTrainingTests {
         XCTAssertNil(InplayPortraitStadiumArt.venue(for:.legacy))
     }
 
+    func testCompactBoardFollowsFairBallPanThenRestoresVenueSlot() throws {
+        let camera = InplayBoardCamera()
+        let size = CGSize(width: 400, height: 600)
+        let screen = CGSize(width: 320, height: 480)
+        let slot = CGRect(x: 120, y: 60, width: 160, height: 40)
+        let pan = CGAffineTransform(a: 1.25, b: 0, c: 0, d: 1.25, tx: -80, ty: -45)
+        camera.update(pan, size: size, crossing: true)
+        let view = slot.applying(CGAffineTransform(scaleX: 0.8, y: 0.8))
+        let moved = view.applying(camera.transform(in: screen))
+        XCTAssertEqual(moved, CGRect(x: 56, y: 24, width: 160, height: 40))
+        XCTAssertTrue(camera.crossesBall)
+        camera.update(.identity, size: size, crossing: false)
+        XCTAssertTrue(camera.transform(in: screen).isIdentity)
+        XCTAssertFalse(camera.crossesBall)
+    }
+
+    func testInningBoardAndToggleClearHomeRunTitleAcrossVenues() throws {
+        let ids = try XCTUnwrap(InplayWideStadiumArt.catalog).venues.keys.sorted()
+        XCTAssertEqual(ids.count, 90)
+        for id in ids + ["unregistered-home"] {
+            let stadium = StadiumIdentity(homeTeamID: id)
+            for layout in [InplayFieldLayout.portrait, .wide] {
+                for width: CGFloat in [280, 320, 380, 600] {
+                    let size = CGSize(width: width, height: width / layout.aspectRatio)
+                    let field = CGRect(origin: .zero, size: size)
+                    let slot = InplayStadiumArt.scoreboard(stadium, in: size)?.frame
+                        ?? InplayStadiumArt.legacyScoreFrame(in: size, homeRun: true)
+                    let title = InplayScoreboardLayout.homeRunBanner(in: size, above: slot)
+                    XCTAssertTrue(field.contains(title))
+                    XCTAssertFalse(title.intersects(slot))
+                    for large in [false, true] {
+                        let board = InplayScoreboardLayout(size: size, slot: slot, row: large ? 36 : 22, largeText: large)
+                        let label = "\(id) \(size) large \(large)"
+                        XCTAssertTrue(field.contains(board.table), label)
+                        XCTAssertTrue(field.contains(board.collapse), label)
+                        XCTAssertEqual(board.collapse.size, CGSize(width: 44, height: 44))
+                        XCTAssertLessThanOrEqual(board.collapse.maxY, board.table.minY + 0.001, label)
+                        XCTAssertFalse(title.intersects(board.table), label)
+                        XCTAssertFalse(title.intersects(board.collapse), label)
+                    }
+                }
+            }
+        }
+    }
+
+    func testLiveHomeRunBannerStaysOnBoardWhileCameraReturnsFromFence() throws {
+        let runner = FieldRunnerProfile(speed: 60)
+        var event = homeRunSample(before: [runner, runner, nil])
+        event.scoreBefore = .init(home: 1, away: 0)
+        XCTAssertEqual(event.celebrationKind, .goAhead)
+        let original = event
+        let sprites = FieldReplaySprites(appearance: PlayerAppearance(), jerseyNumber: 27,
+                                        ownPosition: "P", throwingHand: "right", ownTeamFielding: true)
+        let stadium = StadiumIdentity(homeTeamID: "pro-stars")
+        for layout in [InplayFieldLayout.portrait, .wide] {
+            let scene = InplayFieldScene(replay: .homeRun(event), sprites: sprites, prepared: .init(images: [:]),
+                                         scoreText: "1 : 0", stadium: stadium, layout: layout, hasInningBoard: true)
+            let slot = try XCTUnwrap(InplayStadiumArt.scoreboard(stadium, in: scene.size)).frame
+            let frame = InplayScoreboardLayout.homeRunBanner(in: scene.size, above: slot)
+            let camera = try XCTUnwrap(scene.boardCamera)
+            XCTAssertNil(scene.childNode(withName: "//inplay-scoreboard"))
+            let sign = try XCTUnwrap(scene.childNode(withName: "//home-run-banner"))
+            let plate = try XCTUnwrap(sign.childNode(withName: "home-run-banner-plate") as? SKSpriteNode)
+            let title = try XCTUnwrap(sign.childNode(withName: "home-run-banner-title") as? SKLabelNode)
+            scene.setCamera(.live)
+            scene.display(time: event.flight - 0.01, finished: false)
+            XCTAssertTrue(sign.isHidden)
+            var tracked = false
+            for frameIndex in 0...30 {
+                scene.display(time: event.flight + Double(frameIndex)/30, finished: false)
+                tracked = tracked || !scene.fieldTransform.isIdentity
+                let viewSize = CGSize(width: 320, height: 320 / layout.aspectRatio)
+                let paint = try XCTUnwrap(InplayStadiumArt.scoreboard(stadium, in: viewSize)).frame
+                let actual = paint.applying(camera.transform(in: viewSize))
+                let expected = slot.applying(scene.fieldTransform)
+                XCTAssertEqual(actual.midX, expected.midX * 320 / scene.size.width, accuracy: 0.001)
+                XCTAssertEqual(actual.midY, expected.midY * 320 / scene.size.width, accuracy: 0.001)
+                XCTAssertEqual(actual.width, expected.width * 320 / scene.size.width, accuracy: 0.001)
+                XCTAssertFalse(sign.isHidden)
+                XCTAssertEqual(title.text, "GO-AHEAD HOME RUN")
+                XCTAssertTrue(plate.frame.contains(title.frame))
+                let center = scene.convert(CGPoint.zero, from: plate)
+                XCTAssertEqual(center.x, frame.midX, accuracy: 0.001)
+                XCTAssertEqual(scene.size.height - center.y, frame.midY, accuracy: 0.001)
+                XCTAssertEqual(plate.size, frame.size)
+            }
+            XCTAssertTrue(tracked)
+            XCTAssertTrue(scene.fieldTransform.isIdentity)
+            XCTAssertEqual(scene["//home-run-banner"].count, 1)
+            XCTAssertEqual(event, original)
+        }
+    }
+
     func testV189HomeRunBannerAndFireworksClearEveryRegisteredScoreboard() throws {
         let size = InplayFieldScene.fieldSize
         let schoolIDs = try SchoolCatalog.load().map(\.id)

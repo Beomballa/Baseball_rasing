@@ -2465,7 +2465,7 @@ struct DetailedFieldReplayBoard:View {
     var showsPhase = true
     var contentPadding: CGFloat = 4
     var canvasIdentifier = "fieldReplayCanvas"
-    var canvasOverlay: AnyView? = nil
+    var canvasOverlay: (() -> AnyView?)? = nil
     var officialRecordLabel: String? = nil
     var replayScoreboard: PlayerInplayScoreboard? = nil
     var cameraMode: InplayFairCamera = .fixed
@@ -2554,7 +2554,9 @@ struct DetailedFieldReplayBoard:View {
             MatchRenderMetrics.mark("imagesReady")
             #endif
             if usesSpriteKit {
-                let next=InplayFieldScene(replay:playback,sprites:sprites,prepared:images,scoreText:scoreText,stadium:stadium,backupRoutes:routes,officialRecordLabel:officialRecordLabel,layout:layout)
+                let next = InplayFieldScene(replay: playback, sprites: sprites, prepared: images, scoreText: scoreText,
+                                            stadium: stadium, backupRoutes: routes, officialRecordLabel: officialRecordLabel,
+                                            layout: layout, hasInningBoard: canvasOverlay != nil || replayScoreboard != nil)
                 #if DEBUG
                 MatchRenderMetrics.mark("sceneCreated")
                 #endif
@@ -2641,7 +2643,7 @@ struct DetailedFieldReplayBoard:View {
                 .accessibilityLabel(finished ? "도트 수비 주루 재생 · "+(officialRecordLabel ?? play.summary):"인플레이 · "+(play.runningEvent?.label ?? play.pitchEvent?.summary ?? (play.fly == nil ? "땅볼":"공중 타구")))
                 .accessibilityValue(finished ? officialRecordLabel ?? FieldReplayPresentation.errorDetail(play,ownTeamFielding:ownTeamFielding ?? !play.ownBatter) ?? "플레이 완료":"진행 \(Int(min(1,time/max(0.001,play.duration))*100))%")
                 .accessibilityIdentifier(canvasIdentifier).id("fieldGraphic")
-                .overlay { canvasOverlay.opacity(scene?.boardVisibility.crossesBall == true ? 0.22 : 1) }
+                .overlay { canvasOverlay?().environment(scene?.boardCamera) }
                 .overlay {
                     if let replayScoreboard {
                         InplayGraphicOverlay(layout: layout, interactive: true) {
@@ -2650,7 +2652,7 @@ struct DetailedFieldReplayBoard:View {
                                     origin: start.map { playbackHandoff?.startedAt ?? $0 },
                                     fixedTime: previewTime ?? (animated ? nil : play.duration),
                                     resolved: finished, homeRun: false, manual: $scoreboardOverride)
-                                    .opacity(scene?.boardVisibility.crossesBall == true ? 0.22 : 1)
+                                    .environment(scene?.boardCamera)
                             }
                         }
                     }
@@ -3183,7 +3185,8 @@ struct HomeRunReplayBoard:View {
             MatchRenderMetrics.mark("imagesReady")
             #endif
             if usesSpriteKit {
-                let next=InplayFieldScene(replay:replay,sprites:sprites,prepared:images,scoreText:scoreText,stadium:stadium,layout:layout)
+                let next = InplayFieldScene(replay: replay, sprites: sprites, prepared: images, scoreText: scoreText,
+                                            stadium: stadium, layout: layout, hasInningBoard: replayScoreboard != nil)
                 if playsSound,animated,previewTime == nil {
                     next.onHomeRunFenceCrossed={GameSound.shared.play(.crowd)}
                 }
@@ -3290,7 +3293,7 @@ struct HomeRunReplayBoard:View {
                                     origin: start.map { playbackHandoff?.startedAt ?? $0 },
                                     fixedTime: previewTime ?? (animated ? nil : event.duration),
                                     resolved: finished, homeRun: true, manual: $scoreboardOverride)
-                                    .opacity(scene?.boardVisibility.crossesBall == true ? 0.22 : 1)
+                                    .environment(scene?.boardCamera)
                             }
                         }
                     }
@@ -3726,11 +3729,7 @@ enum InplayFairCamera {
     private let stadium:StadiumIdentity
     private let officialRecordLabel:String?
     private var venueScoreboard:InplayStadiumArt.Scoreboard?
-    // Only notify the overlay at the two crossings, not on every SpriteKit frame.
-    @Observable final class BoardVisibility {
-        var crossesBall = false
-    }
-    let boardVisibility = BoardVisibility()
+    let boardCamera: InplayBoardCamera?
     private var boardBounds: CGRect = .zero
     private var stadiumDress:StadiumSceneDress?
     private var actors:[ActorNode]=[]
@@ -3790,11 +3789,13 @@ enum InplayFairCamera {
         self.init(replay:.homeRun(event),sprites:sprites,prepared:prepared,scoreText:scoreText,stadium:stadium)
     }
     init(replay:InplayReplay,sprites:FieldReplaySprites,prepared:FieldRasterArt.Prepared,scoreText:String,stadium:StadiumIdentity = .legacy,
-         backupRoutes:[Int:FieldBackupRoutes.Route]? = nil, officialRecordLabel:String? = nil, layout:InplayFieldLayout = .wide) {
+         backupRoutes:[Int:FieldBackupRoutes.Route]? = nil, officialRecordLabel:String? = nil, layout:InplayFieldLayout = .wide,
+         hasInningBoard: Bool = false) {
         let layout=InplayStadiumArt.layout(for:stadium,requested:layout)
         self.layout=layout
         self.replay=replay;self.sprites=sprites;self.prepared=prepared;self.stadium=stadium
         self.backupRoutes=backupRoutes ?? replay.backupRoutes;self.officialRecordLabel=officialRecordLabel
+        boardCamera = hasInningBoard ? InplayBoardCamera() : nil
         super.init(size:layout.sceneSize)
         scaleMode = .aspectFit;backgroundColor=UIColor(GameTheme.board);addChild(content)
         if let texture=InplayStadiumArt.backgroundTexture(for:stadium,layout:layout) {
@@ -3805,36 +3806,12 @@ enum InplayFairCamera {
         switch replay {case .field:isHomeRun=false;case .homeRun:isHomeRun=true}
         let scoreFrame=venueScoreboard?.frame ?? InplayStadiumArt.legacyScoreFrame(in:size,homeRun:isHomeRun)
         boardBounds = scoreFrame.insetBy(dx: -7, dy: -7)
+        // 이닝표가 있는 경기에서는 홈런 문구도 전광판과 같은 고정 좌표계를 쓴다.
         let dress = StadiumSceneDress(stadium: stadium, size: size, camera: .field,
-                                      hasVenueBackdrop: venueScoreboard != nil, scoreboardFrame: scoreFrame)
+                                      hasVenueBackdrop: venueScoreboard != nil, scoreboardFrame: scoreFrame,
+                                      bannerLayer: isHomeRun && hasInningBoard ? self : nil)
         dress.zPosition = 10;content.addChild(dress);stadiumDress=dress
-        // Keep the stadium board under its fixed, interactive SwiftUI scoreboard.
-        let scoreboard = SKNode()
-        addChild(scoreboard)
-        let board=SKShapeNode(rectOf:scoreFrame.size)
-        board.name="inplay-scoreboard"
-        board.position=convertPoint(CGPoint(x:scoreFrame.midX,y:scoreFrame.midY))
-        board.fillColor=UIColor(venueScoreboard?.fill ?? Color(hex:stadium.theme.panel))
-        board.strokeColor=UIColor(venueScoreboard?.trim ?? Color(hex:stadium.theme.trim))
-        board.lineWidth=venueScoreboard == nil ? 2:1
-        scoreboard.addChild(board)
-        if let venueScoreboard {
-            let name=SKLabelNode(fontNamed:"AppleSDGothicNeo-Bold")
-            name.name=venueScoreboard.venue.logoAsset == nil ? "inplay-school-name":"inplay-club-name"
-            name.text=venueScoreboard.venue.name
-            name.fontSize=venueScoreboard.nameFontSize;name.fontColor=UIColor(GameTheme.paper);name.verticalAlignmentMode = .center
-            name.position=convertPoint(venueScoreboard.namePosition);name.zPosition=1;scoreboard.addChild(name)
-            if let asset=venueScoreboard.venue.logoAsset,let frame=venueScoreboard.logoFrame {
-                let logo=SKSpriteNode(imageNamed:asset)
-                logo.name="inplay-club-logo";logo.size=frame.size
-                logo.texture?.filteringMode = .nearest
-                logo.position=convertPoint(CGPoint(x:frame.midX,y:frame.midY));logo.zPosition=1;scoreboard.addChild(logo)
-            }
-            score.position=convertPoint(venueScoreboard.scorePosition)
-        } else {
-            score.position=board.position
-        }
-        score.name="inplay-score";score.fontSize=max(12,size.width*0.028);score.fontColor=UIColor(GameTheme.paper);score.verticalAlignmentMode = .center;score.zPosition=1;scoreboard.addChild(score);setScore(scoreText)
+        if !hasInningBoard { installStandaloneBoard(frame: scoreFrame, text: scoreText) }
         target.strokeColor=UIColor(GameTheme.gold).withAlphaComponent(0.8);target.lineWidth=1;target.zPosition=2;content.addChild(target)
         for _ in replay.actors(sprites,time:0,reduced:false,finished:false,backupRoutes:self.backupRoutes) {let node=ActorNode();actors.append(node);content.addChild(node.root)}
         discardedBat.zPosition = 850
@@ -3954,6 +3931,35 @@ enum InplayFairCamera {
         if value {content.position = .zero;stadiumDress?.reduceEffects()}
         display(time:displayedTime,finished:finished)
     }
+    private func installStandaloneBoard(frame scoreFrame: CGRect, text scoreText: String) {
+        let scoreboard = SKNode()
+        addChild(scoreboard)
+        let board=SKShapeNode(rectOf:scoreFrame.size)
+        board.name="inplay-scoreboard"
+        board.position=convertPoint(CGPoint(x:scoreFrame.midX,y:scoreFrame.midY))
+        board.fillColor=UIColor(venueScoreboard?.fill ?? Color(hex:stadium.theme.panel))
+        board.strokeColor=UIColor(venueScoreboard?.trim ?? Color(hex:stadium.theme.trim))
+        board.lineWidth=venueScoreboard == nil ? 2:1
+        scoreboard.addChild(board)
+        if let venueScoreboard {
+            let name=SKLabelNode(fontNamed:"AppleSDGothicNeo-Bold")
+            name.name=venueScoreboard.venue.logoAsset == nil ? "inplay-school-name":"inplay-club-name"
+            name.text=venueScoreboard.venue.name
+            name.fontSize=venueScoreboard.nameFontSize;name.fontColor=UIColor(GameTheme.paper);name.verticalAlignmentMode = .center
+            name.position=convertPoint(venueScoreboard.namePosition);name.zPosition=1;scoreboard.addChild(name)
+            if let asset=venueScoreboard.venue.logoAsset,let frame=venueScoreboard.logoFrame {
+                let logo=SKSpriteNode(imageNamed:asset)
+                logo.name="inplay-club-logo";logo.size=frame.size
+                logo.texture?.filteringMode = .nearest
+                logo.position=convertPoint(CGPoint(x:frame.midX,y:frame.midY));logo.zPosition=1;scoreboard.addChild(logo)
+            }
+            score.position=convertPoint(venueScoreboard.scorePosition)
+        } else {
+            score.position=board.position
+        }
+        score.name="inplay-score";score.fontSize=max(12,size.width*0.028);score.fontColor=UIColor(GameTheme.paper);score.verticalAlignmentMode = .center;score.zPosition=1;scoreboard.addChild(score);setScore(scoreText)
+    }
+
     func setScore(_ text:String) {
         score.text=text
         if let venueScoreboard {score.fontSize=venueScoreboard.scoreFontSize(text)}
@@ -4050,8 +4056,9 @@ enum InplayFairCamera {
         case .homeRun(let event):
             fieldTransform = mode.homeRun(time: time, flight: event.flight, size: size, ball: ball)
         }
-        let crosses = mode != .fixed && !self.ball.isHidden && boardBounds.contains(ball.applying(fieldTransform))
-        if boardVisibility.crossesBall != crosses { boardVisibility.crossesBall = crosses }
+        // 공과 원화 슬롯은 같은 카메라를 따르므로 둘의 교차는 변환 전 좌표로 확인한다.
+        let crosses = mode != .fixed && !self.ball.isHidden && boardBounds.contains(ball)
+        boardCamera?.update(fieldTransform, size: size, crossing: crosses)
         content.setScale(fieldTransform.a)
         // SpriteKit measures y from the bottom, whereas the projection measures it from the top.
         content.position = CGPoint(x: fieldTransform.tx, y: size.height * (1 - fieldTransform.d) - fieldTransform.ty)

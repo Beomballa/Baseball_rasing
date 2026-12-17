@@ -259,6 +259,56 @@ struct InplayScoreboardDisplay: Equatable {
     var innings: Int { marks.count / 2 }
 }
 
+/// 구장 화면 전체를 매 프레임 다시 구성하지 않고 작은 전광판만 카메라를 관찰한다.
+@MainActor @Observable final class InplayBoardCamera {
+    private var projection = CGAffineTransform.identity
+    private(set) var crossesBall = false
+
+    func update(_ camera: CGAffineTransform, size: CGSize, crossing: Bool) {
+        var next = camera
+        next.tx /= max(1, size.width)
+        next.ty /= max(1, size.height)
+        if projection != next { projection = next }
+        if crossesBall != crossing { crossesBall = crossing }
+    }
+
+    func transform(in size: CGSize) -> CGAffineTransform {
+        var result = projection
+        result.tx *= size.width
+        result.ty *= size.height
+        return result
+    }
+}
+
+/// 구장 확대와 무관한 전광판 좌표계. 세로·가로 모두 원화 슬롯을 기준으로 펼친다.
+struct InplayScoreboardLayout {
+    let table: CGRect
+    let collapse: CGRect
+
+    static func homeRunBanner(in size: CGSize, above slot: CGRect) -> CGRect {
+        let scene = size.height > size.width ? InplayFieldLayout.portrait : .wide
+        let scale = size.width / scene.sceneSize.width
+        let height = min(28 * scale, slot.minY * 0.8)
+        return CGRect(x: size.width * 0.24, y: min(8 * scale, (slot.minY - height) / 2),
+                      width: size.width * 0.52, height: height)
+    }
+
+    init(size: CGSize, slot: CGRect, row: CGFloat, largeText: Bool) {
+        let width = min(320, max(1, size.width - 16) * (largeText ? 1 : 0.82))
+        let height = row * 3 + 8
+        let x = min(size.width - width - 4, max(4, slot.midX - width / 2))
+        let banner = Self.homeRunBanner(in: size, above: slot)
+        let top = max(44, banner.maxY + 4, slot.midY - height / 2)
+        table = CGRect(x: x, y: top, width: width, height: height)
+        // 작은 화면에서는 버튼이 회차나 홈런 문구를 덮지 않도록 옆으로 비킨다.
+        var button = CGRect(x: table.maxX - 44, y: top - 44, width: 44, height: 44)
+        if button.intersects(banner.insetBy(dx: -4, dy: -4)) {
+            button.origin.x = min(size.width - 44, banner.maxX + 4)
+        }
+        collapse = button
+    }
+}
+
 struct InplayStadiumScoreboard: View {
     enum Identifiers {
         case manager, player
@@ -283,6 +333,7 @@ struct InplayStadiumScoreboard: View {
     @ScaledMetric(relativeTo: .caption2) private var cellWidth: CGFloat = 26
     @ScaledMetric(relativeTo: .caption2) private var teamWidth: CGFloat = 94
 
+    @Environment(InplayBoardCamera.self) private var camera: InplayBoardCamera?
     private var expanded: Bool { manual ?? automatic }
     private var row: CGFloat { min(rowHeight, 36) }
     private var cell: CGFloat { min(cellWidth, 36) }
@@ -292,16 +343,18 @@ struct InplayStadiumScoreboard: View {
     var body: some View {
         let original = InplayStadiumArt.scoreboard(stadium, in: size)?.frame
             ?? fallbackFrame ?? CGRect(x: size.width * 0.3, y: 12, width: size.width * 0.4, height: 40)
-        let width = min(320, max(1, size.width - 16) * (typeSize.isAccessibilitySize ? 1 : 0.82))
-        let height = row * 3 + 8
-        let x = min(size.width - width / 2 - 4, max(width / 2 + 4, original.midX))
-        let y = max(height / 2 + 6, original.midY)
+        let layout = InplayScoreboardLayout(size: size, slot: original, row: row, largeText: typeSize.isAccessibilitySize)
         ZStack(alignment: .topLeading) {
             Rectangle().fill(ManagerInfoPalette.canvas).frame(width: original.width, height: original.height)
                 .position(x: original.midX, y: original.midY).allowsHitTesting(false).accessibilityHidden(true)
             if expanded {
-                inningBoard(width: width, height: height)
-                    .position(x: x, y: y)
+                // 불투명한 표 한 장만 확대한다. 이전 표가 남거나 배경이 비치지 않게 한다.
+                inningBoard(width: layout.table.width, height: layout.table.height)
+                    .position(x: layout.table.midX, y: layout.table.midY)
+                    .transition(reduceMotion ? .identity : .asymmetric(
+                        insertion: .scale(scale: 0.94, anchor: UnitPoint(
+                            x: layout.table.midX / max(1, size.width), y: layout.table.midY / max(1, size.height))),
+                        removal: .identity))
                 Button { manual = false } label: {
                     Image(systemName: "chevron.up").font(.system(size: 12, weight: .bold))
                         .foregroundStyle(ManagerInfoPalette.gold)
@@ -310,7 +363,8 @@ struct InplayStadiumScoreboard: View {
                         .contentShape(Rectangle())
                 }.buttonStyle(.plain)
                     .accessibilityLabel("전광판 축소").accessibilityIdentifier(identifiers.toggle)
-                    .position(x: min(size.width - 22, x + width / 2 - 22), y: max(22, y - height / 2 - 22))
+                    .position(x: layout.collapse.midX, y: layout.collapse.midY)
+                    .transition(.identity)
             } else {
                 VStack(spacing: 0) {
                     compactRow(display.away, height: max(1, (original.height - 4) / 2))
@@ -323,6 +377,7 @@ struct InplayStadiumScoreboard: View {
                     .accessibilityIdentifier(identifiers.board)
                     .allowsHitTesting(false)
                     .position(x: original.midX, y: original.midY)
+                    .transition(.identity)
                 Button { manual = true } label: {
                     Color.clear.frame(width: max(44, original.width), height: max(44, original.height))
                         .contentShape(Rectangle())
@@ -330,9 +385,13 @@ struct InplayStadiumScoreboard: View {
                     .accessibilityValue("원정 \(display.away.name) \(display.away.total), 홈 \(display.home.name) \(display.home.total)")
                     .accessibilityIdentifier(identifiers.toggle)
                     .position(x: original.midX, y: original.midY)
+                    .transition(.identity)
             }
         }.frame(width: size.width, height: size.height)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: expanded)
+            .transformEffect(expanded ? .identity : camera?.transform(in: size) ?? .identity)
+            .opacity(camera?.crossesBall == true ? 0.22 : 1)
+            .clipped()
     }
 
     private func compactRow(_ team: InplayScoreboardDisplay.Team, height: CGFloat) -> some View {
