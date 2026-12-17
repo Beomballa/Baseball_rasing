@@ -7,6 +7,129 @@ import CryptoKit
 @testable import BM
 
 @MainActor final class FieldTrainingTests: XCTestCase {
+    private func sixPlays() throws -> [InplayReplay] {
+        let fast = FieldRunnerProfile(speed: 100)
+        let basesFull = DetailedFieldRules.resolve(half: 0, order: 0, landing: .init(x: 0, y: 27), flight: 1.2,
+            runners: [fast, fast, FieldRunnerProfile(speed: 83)], batter: fast, outs: 1, stats: nil,
+            defending: true, ownBatter: false, doublePlayEnabled: true, relayEnabled: true)
+        let relay = DetailedFieldRules.resolveFly(half: 0, order: 0, landing: .init(x: 0, y: 100), flight: 7,
+            runners: [nil, nil, FieldRunnerProfile(speed: 50)], batter: FieldRunnerProfile(speed: 60),
+            outs: 0, stats: nil, defending: true, ownBatter: false, relayEnabled: true)
+        let left = try FieldVerificationScenario.doubleHit.make(ownBatter: true)
+        let hit = try XCTUnwrap(left.battedBall)
+        let shot = MatchBattedBall(kind: .ground, quality: 0.75, contact: 60, power: 60, speed: 35, angle: 0,
+            direction: -hit.direction, distance: hit.distance, flight: hit.flight)
+        var right = DetailedFieldRules.resolve(half: 0, order: 0, landing: shot.landing, flight: shot.flight,
+            runners: [FieldRunnerProfile(speed: 90), nil, nil], batter: FieldRunnerProfile(speed: 100, own: true),
+            outs: 0, stats: nil, defending: false, ownBatter: true, doublePlayEnabled: true, relayEnabled: true)
+        right.ball = shot.nodes + right.ball.filter { $0.at > shot.flight }
+        right.battedBall = shot
+        right.version = 5
+        let attempt = try FieldVerificationScenario.doublePlay.make()
+        let grounder = try XCTUnwrap(attempt.battedBall)
+        var dp = DetailedFieldRules.resolve(half: 0, order: 0, landing: grounder.landing, flight: grounder.flight,
+            runners: [FieldRunnerProfile(speed: 60), nil, nil], batter: FieldRunnerProfile(speed: 45),
+            outs: 0, stats: nil, defending: true, ownBatter: false, doublePlayEnabled: true, relayEnabled: true)
+        dp.ball = grounder.nodes + dp.ball.filter { $0.at > grounder.flight }
+        dp.battedBall = grounder
+        dp.version = 5
+        XCTAssertEqual(dp.outsAdded, 2)
+        let hr = try XCTUnwrap(MatchReplayFixture.make(pitcher: false).compactMap(\.homeRun).first)
+        return [.field(left), .field(right), .field(dp), .field(relay), .field(basesFull), .homeRun(hr)]
+    }
+
+    func testSixPlaysLiveKeepsBatterPathsAndHomeRunDiamondVisible() throws {
+        for source in try sixPlays() {
+            for size in [InplayFieldLayout.portrait.sceneSize, InplayFieldLayout.wide.sceneSize] {
+                let bounds = CGRect(origin: .zero, size: size)
+                for i in 0...Int(ceil(source.duration * 30)) {
+                    let t = min(source.duration, Double(i) / 30)
+                    let transform: CGAffineTransform
+                    let runners: [DetailedRunner]
+                    switch source {
+                    case .field(let play):
+                        transform = camera(.live, play, t, size)
+                        runners = play.runners
+                        if play.secondThrow != nil { XCTAssertTrue(transform.isIdentity) }
+                    case .homeRun(let event):
+                        let ball = HomeRunPresentation.ballPoint(event, time: t, size: size)
+                        transform = InplayFairCamera.live.homeRun(time: t, flight: event.flight, size: size, ball: ball)
+                        runners = event.runners
+                        if t <= event.flight { XCTAssertTrue(bounds.contains(ball.applying(transform))) }
+                        if t >= event.flight + 0.85 { XCTAssertTrue(transform.isIdentity) }
+                    }
+                    for runner in runners {
+                        let foot = InplayFieldProjection.point(FieldNode.sample(runner.nodes, at: t), size: size)
+                        let body = CGRect(x: foot.x - 14, y: foot.y - 36, width: 28, height: 42)
+                        XCTAssertTrue(bounds.contains(body.applying(transform)), "runner from \(runner.from) at \(t)")
+                    }
+                }
+            }
+        }
+    }
+
+    func testReplayFollowsActualTransferAndBothBagsWithoutMovingLiveInfield() throws {
+        let sources = try sixPlays()
+        for source in sources {
+            guard case let .field(play) = source else { continue }
+            try play.validate()
+            for size in [InplayFieldLayout.portrait.sceneSize, InplayFieldLayout.wide.sceneSize] {
+                let bounds = CGRect(origin: .zero, size: size)
+                let start: Double, stop: Double
+                if let second = play.secondThrow {
+                    start = play.ballAt
+                    stop = second.controlAt
+                } else if let relay = play.relay {
+                    start = relay.receiveAt
+                    stop = relay.releaseAt
+                } else if play.targetBase == 4 {
+                    start = play.ballAt
+                    stop = play.controlAt
+                } else {
+                    start = play.pickupAt
+                    stop = min(play.pickupAt + 0.15, play.releaseAt)
+                }
+                for i in 0...12 {
+                    let time = start + (stop - start) * Double(i) / 12
+                    let transform = camera(.replay, play, time, size)
+                    XCTAssertGreaterThan(transform.a, camera(.live, play, time, size).a)
+                    XCTAssertTrue(camera(.fixed, play, time, size).isIdentity)
+                    if play.secondThrow != nil {
+                        for base in [1,2] {
+                            let foot = InplayFieldProjection.point(DetailedFieldRules.bases[base], size: size)
+                            XCTAssertTrue(bounds.contains(foot.applying(transform)))
+                        }
+                    }
+                    let ball = FieldBallPresentation.point(play, time: time, size: size, leftIndex: nil)
+                    XCTAssertTrue(bounds.contains(ball.applying(transform)))
+                }
+            }
+        }
+    }
+
+    func testShortReplayReturnsSmoothlyAndFailedDoublePlayStaysOneOut() throws {
+        let attempt = try FieldVerificationScenario.doublePlay.make()
+        XCTAssertFalse(try XCTUnwrap(attempt.secondThrow).out)
+        XCTAssertEqual(attempt.outsAdded, 1)
+        let size = InplayFieldLayout.portrait.sceneSize
+        let center = CGPoint(x: size.width / 2, y: size.height / 2)
+        let plays = try sixPlays() + [.field(attempt)]
+        for source in plays {
+            guard case .field(let play) = source, play.force && (play.secondThrow != nil || play.targetBase == 4)
+                else { continue }
+            let saved = play
+            var previous = center
+            for i in 0...Int(ceil(play.duration * 30)) {
+                let t = min(play.duration, Double(i) / 30)
+                let current = center.applying(camera(.replay, play, t, size))
+                XCTAssertLessThan(hypot(current.x - previous.x, current.y - previous.y), size.height * 0.05)
+                previous = current
+            }
+            XCTAssertEqual(previous, center)
+            XCTAssertEqual(saved, play)
+        }
+    }
+
     private func cameraTagPlay() throws -> MatchDetailedPlay {
         let play = DetailedFieldRules.resolveFly(half: 0, order: 0, landing: .init(x: 10, y: 89.4), flight: 5.5,
             runners: [nil, nil, FieldRunnerProfile(speed: 60)], batter: FieldRunnerProfile(speed: 60),

@@ -3511,10 +3511,25 @@ enum InplayFairCamera {
             ty: pan(size.height, focus.y, keep.minY, keep.maxY))
     }
 
+    private static func playerBounds(_ foot: CGPoint) -> CGRect {
+        CGRect(x: foot.x - 18, y: foot.y - 43, width: 36, height: 54)
+    }
+
+    /// Retain the contact across the transfer. The camera only follows a second throw that was recorded.
+    private static func hold(_ time: Double, from start: Double, through end: Double,
+                             lead: Double, tail: Double) -> Double {
+        ease(1 + (time - start) / lead) * ease(1 + (end - time) / tail)
+    }
+
     func homeRun(time: Double, flight: Double, size: CGSize, ball: CGPoint) -> CGAffineTransform {
         guard self != .fixed, time > 0.52, time < flight + 0.85 else { return .identity }
         let tracking = Self.ease((time - 0.52) / 1.05) * Self.ease((flight + 0.85 - time) / 0.85)
-        let keep = CGRect(origin: ball, size: .zero).insetBy(dx: -10, dy: -10)
+        var keep = CGRect(origin: ball, size: .zero).insetBy(dx: -10, dy: -10)
+        // A runner disappearing after a score must not pull the camera away from the fence.
+        for base in DetailedFieldRules.bases.prefix(4) {
+            let foot = InplayFieldProjection.point(base, size: size)
+            keep = keep.union(Self.playerBounds(foot))
+        }
         return Self.frame(size: size, focus: ball, zoom: 1 + 0.54 * tracking, keep: keep)
     }
 
@@ -3527,48 +3542,72 @@ enum InplayFairCamera {
         let airborne = play.battedBall?.kind.airborne ?? (play.fly != nil)
         let outfield = depth > 48 && (airborne || play.relay != nil || depth > 72)
         let home = play.targetBase == 4 && play.targetRunner != nil && play.releaseAt < play.ballAt
+        if self == .replay, let second = play.secondThrow {
+            let weight = Self.hold(time, from: play.ballAt, through: second.controlAt, lead: 0.72, tail: 0.50)
+            let pivot = InplayFieldProjection.point(DetailedFieldRules.bases[2], size: size)
+            let first = InplayFieldProjection.point(DetailedFieldRules.bases[1], size: size)
+            let move = Self.ease((time - second.releaseAt) / max(0.01, second.ballAt - second.releaseAt))
+            let center = CGPoint(x: pivot.x + (first.x - pivot.x) * move, y: pivot.y + (first.y - pivot.y) * move)
+            let keep = Self.playerBounds(pivot).union(Self.playerBounds(first))
+                .union(CGRect(origin: ball, size: .zero).insetBy(dx: -10, dy: -10))
+            let ramp = Self.ease((time - 0.52) / 0.6) * Self.ease((end - time) / 0.68)
+            return Self.frame(size: size, focus: center, zoom: 1 + 0.68 * weight * ramp, keep: keep)
+        }
         guard outfield || (self == .replay && home) else { return .identity }
 
         // Let the contact handoff settle first. Open the shot for the throw, even on a relay.
         let start = Self.ease((time - 0.52) / 0.9)
-        let finish = Self.ease((end - time) / 0.40)
+        // A short force play may end only 0.4 s after the catch. Start pulling
+        // back during the approach rather than dropping the full zoom in the last frames.
+        let finish = Self.ease((end - time) / (self == .replay && home ? 0.76 : 0.40))
         let carry = outfield ? Self.ease((depth - 48) / 17) : 0
         let deep = Self.ease((depth - 85) / 19)
         let pickup = Self.ease((play.pickupAt + 0.45 - time) / 0.9)
-        let flightZoom = carry * (0.18 + 0.27 * deep)
+        let flank = Self.ease((abs(play.landing.x) - 22) / 22)
+        let flightZoom = carry * (0.18 + 0.27 * deep + 0.09 * flank)
         let throwZoom = 0.14 * max(carry, home ? Self.ease((time - play.releaseAt) / 0.65) : 0)
         var amount = flightZoom * pickup + throwZoom * (1 - pickup)
         var focus = CGPoint(x: ground.x, y: ground.y * 0.35 + ball.y * 0.65)
         var keep = CGRect(origin: ball, size: .zero).insetBy(dx: -10, dy: -10)
         if self == .replay {
             // A close-up belongs to an explicit replay, never to an automatic live result.
-            func accent(at moment: Double, before: Double, after: Double) -> Double {
-                let delta = time - moment
-                return Self.ease(1 - abs(delta) / (delta < 0 ? before : after))
-            }
             if outfield {
-                let catchWeight = accent(at: play.pickupAt, before: 0.90, after: 0.65)
-                amount += (1.24 - amount) * catchWeight
+                let transfer = min(0.18, max(0, play.releaseAt - play.pickupAt))
+                let weight = Self.hold(time, from: play.pickupAt, through: play.pickupAt + transfer,
+                                       lead: 1.0, tail: 0.96)
+                let foot = InplayFieldProjection.point(play.landing, size: size)
+                focus.x += (foot.x - focus.x) * weight
+                focus.y += (foot.y - focus.y) * weight
+                amount += (1.24 - amount) * weight
             }
             if let relay = play.relay {
-                amount += 0.40 * accent(at: relay.receiveAt, before: 0.55, after: 0.55)
+                let weight = Self.hold(time, from: relay.receiveAt, through: relay.releaseAt, lead: 0.65, tail: 0.68)
+                let handoff = InplayFieldProjection.point(relay.point, size: size)
+                focus.x += (handoff.x - focus.x) * weight
+                focus.y += (handoff.y - focus.y) * weight
+                amount += (0.84 - amount) * weight
             }
             if home {
-                let weight = accent(at: play.controlAt, before: 0.95, after: 0.78)
+                let weight = Self.hold(time, from: play.ballAt, through: play.controlAt + 0.13,
+                                       lead: 0.94, tail: 0.82)
                 let plate = InplayFieldProjection.point(DetailedFieldRules.bases[0], size: size)
                 focus.x += (plate.x - focus.x) * weight
                 focus.y += (plate.y - focus.y) * weight
                 amount += (1.0 - amount) * weight
             }
         }
-        for runner in play.runners where runner.from != 0 &&
-            (self == .live || (home && runner.from == play.targetRunner && time >= play.releaseAt)) {
+        if outfield {
+            keep = keep.union(CGRect(origin: ground, size: .zero).insetBy(dx: -9, dy: -9))
+        }
+        for runner in play.runners where self == .live ||
+            (home && runner.from == play.targetRunner && time >= play.releaseAt) {
             let foot = InplayFieldProjection.point(FieldNode.sample(runner.nodes, at: time), size: size)
             // Let the catch close-up open out before the runner constrains the shot.
             let weight = self == .live ? 1 : Self.ease((time - play.releaseAt) / 0.30)
-            let bounds = CGRect(x: ball.x + (foot.x - 16 - ball.x) * weight,
-                                y: ball.y + (foot.y - 40 - ball.y) * weight,
-                                width: 32 * weight, height: 49 * weight)
+            let player = Self.playerBounds(foot)
+            let bounds = CGRect(x: ball.x + (player.minX - ball.x) * weight,
+                                y: ball.y + (player.minY - ball.y) * weight,
+                                width: player.width * weight, height: player.height * weight)
             keep = keep.union(bounds)
         }
         return Self.frame(size: size, focus: focus, zoom: 1 + amount * start * finish, keep: keep)
