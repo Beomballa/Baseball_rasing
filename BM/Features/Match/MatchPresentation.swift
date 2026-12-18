@@ -2889,16 +2889,11 @@ struct DetailedFieldReplayBoard:View {
                     }
                     let ownIndex=defenseOwn ? play.fielders.indices.first {index in ownPosition.map {DetailedFieldRules.names[index] == $0} ?? (play.ownDefense && index == play.fielder)}:nil
                     let leftIndex=throwingHand == "left" ? ownIndex:nil
-                    @MainActor func ballPoint(_ t:Double) -> CGPoint {
-                        InplayReplay.field(play).ballPoint(time: t, size: size, leftIndex: leftIndex,
-                            swingLeft: sprites.swingContact(reduced: reduced))
-                    }
-                    let groundBall=point(FieldNode.sample(play.ball,at:time))
-                    context.fill(Path(ellipseIn:CGRect(x:groundBall.x-3,y:groundBall.y-1,width:6,height:2)),with:.color(.black.opacity(0.4)))
-                    for i in 1...3 where !effectsReduced && time<Double(play.ball.last?.at ?? 0) {
-                        let p=ballPoint(max(0,time-Double(i)*0.04))
-                        context.fill(Path(CGRect(x:p.x,y:p.y,width:2,height:2)),with:.color(GameTheme.paper.opacity(0.4)))
-                    }
+                    let swing = sprites.swingContact(reduced: reduced)
+                    let replay = InplayReplay.field(play)
+                    let center = replay.ballPoint(time: time, size: size, leftIndex: leftIndex, swingLeft: swing)
+                    let look = InplayBallLook.frame(replay, at: time, size: size, ball: center, actors: actors,
+                                                    leftIndex: leftIndex, swingLeft: swing, reduced: effectsReduced || finished)
                     if showsContactPoints {
                         for (index,actor) in actors.prefix(play.fielders.count).enumerated() {
                             let at=actor.point
@@ -2911,7 +2906,7 @@ struct DetailedFieldReplayBoard:View {
                             }
                         }
                     }
-                    PixelBaseball.draw(in:context,at:ballPoint(time),diameter:max(5,6*InplayFieldProjection.actorScale(FieldNode.sample(play.ball,at:time),size:size)))
+                    look.draw(in: context, at: center)
                     if let base = FieldReplayPresentation.hitSafeBase(play, time: time, finished: finished) {
                         let layout = FieldReplayPresentation.hitSafeLayout(base: base, size: size)
                         context.stroke(Path(ellipseIn: layout.bag), with: .color(GameTheme.growth), lineWidth: 1.5)
@@ -3073,9 +3068,9 @@ enum InplayFoulTrace {
         }
         let t = reduced ? 1 : min(1, elapsed / duration)
         let shadow = mix(CGPoint(x: home.x / size.width, y: home.y / size.height), landing, t)
-        let trail: [CGPoint] = reduced ? [] : (1...4).reversed().compactMap { index in
-            let age = elapsed - Double(index) * 0.038
-            return age >= 0 && age < duration ? ball(age / duration) : nil
+        let trail: [CGPoint] = reduced || t == 1 ? [] : (1...4).reversed().compactMap { index in
+            let age = elapsed - Double(index) / 30
+            return age >= 0 ? ball(age / duration) : nil
         }
         return Sample(ball: t == 1 ? landing : ball(t), ground: t == 1 ? landing : shadow, trail: trail, elapsed: elapsed, reduced: reduced, bunt: bunt)
     }
@@ -3116,21 +3111,15 @@ enum InplayFoulTrace {
         let radius = max(3.2, field.width * 0.009)
         let shadow = CGRect(x: ground.x - radius * 1.4, y: ground.y - radius * 0.56,
                             width: radius * 2.8, height: radius * 1.12)
-        context.fill(Path(ellipseIn: shadow), with: .color(.black.opacity(0.50)))
+        let path = sample.trail.map(location) + [ball]
+        let look = InplayBallLook(size: field, ball: ball, ground: ground, path: path,
+                                  remaining: duration - sample.elapsed, reduced: sample.reduced)
         if sample.landed {
             let impact = sample.reduced ? 1 : min(1, (sample.elapsed - duration) / 0.20)
             let ring = shadow.insetBy(dx: -radius * (1.1 + impact), dy: -radius * (0.9 + impact * 0.5))
             context.stroke(Path(ellipseIn: ring), with: .color(GameTheme.gold), lineWidth: 1.6)
         }
-        for (i, dot) in sample.trail.enumerated() {
-            let p = location(dot)
-            let r = radius * (0.26 + Double(i) * 0.09)
-            context.fill(Path(ellipseIn: CGRect(x: p.x - r, y: p.y - r, width: 2*r, height: 2*r)),
-                         with: .color(.white.opacity(0.35 + Double(i) * 0.14)))
-        }
-        let edge = CGRect(x: ball.x - radius, y: ball.y - radius, width: radius * 2, height: radius * 2)
-        context.stroke(Path(ellipseIn: edge), with: .color(GameTheme.navy.opacity(0.8)), lineWidth: 1.4)
-        PixelBaseball.draw(in: context, at: ball, diameter: radius * 2)
+        look.draw(in: context, at: ball)
     }
 }
 
@@ -3531,13 +3520,9 @@ struct HomeRunReplayBoard:View {
                         InplayStadiumArt.drawScore(scoreText,in:context,size:size,board:board,homeRun:true)
                         if time<=event.flight {
                             let p=HomeRunPresentation.ballPoint(event,time:time,size:size)
-                            for i in 1...3 where !effectsReduced {
-                                let tail=HomeRunPresentation.ballPoint(event,time:max(0,time-Double(i)*0.04),size:size)
-                                context.fill(Path(CGRect(x:tail.x,y:tail.y,width:2,height:2)),with:.color(GameTheme.paper.opacity(0.4)))
-                            }
-                            let diameter=max(6,size.width*0.016)
-                            context.fill(Path(ellipseIn:CGRect(x:p.x-diameter/2-1,y:p.y-diameter/2-1,width:diameter+2,height:diameter+2)),with:.color(GameTheme.navy))
-                            PixelBaseball.draw(in:context,at:p,diameter:diameter)
+                            InplayBallLook.frame(.homeRun(event), at: time, size: size, ball: p, actors: actors,
+                                                 leftIndex: nil, swingLeft: nil, reduced: effectsReduced)
+                                .draw(in: context, at: p)
                         }
                         if finished {
                             let banner = HomeRunPresentation.resultFrame(size: size)
@@ -3889,8 +3874,10 @@ enum InplayFairCamera {
     private let target=SKShapeNode(ellipseOf:CGSize(width:20,height:10))
     private let discardedBat = SKSpriteNode()
     private let ball=SKSpriteNode(texture:PixelBaseball.texture),ballShadow=SKShapeNode(ellipseOf:CGSize(width:6,height:2))
-    private let ballTrail=SKShapeNode()
-    private let trail=(0..<3).map {_ in SKSpriteNode(color:UIColor(GameTheme.paper).withAlphaComponent(0.4),size:CGSize(width:2,height:2))}
+    private let rim = SKShapeNode(circleOfRadius: 1)
+    private let halo = SKShapeNode(path: InplayBallLook.halo)
+    private let haloEdge = SKShapeNode(path: InplayBallLook.halo)
+    private let trail = (0..<4).map { _ in SKSpriteNode(color: UIColor(GameTheme.gold), size: .zero) }
     private let result=SKNode()
     private let hitSafe = SKNode()
     private let stadium:StadiumIdentity
@@ -3987,9 +3974,26 @@ enum InplayFairCamera {
         discardedBat.anchorPoint = HitRunArt.pivot
         discardedBat.size = HitRunArt.rect(foot: .zero, scale: InplayFieldProjection.actorScale(DetailedFieldRules.bases[0], size: size)).size
         content.addChild(discardedBat)
-        ballShadow.fillColor=UIColor.black.withAlphaComponent(0.4);ballShadow.strokeColor = .clear;ballShadow.zPosition=1900;content.addChild(ballShadow)
-        ballTrail.zPosition=1998;ballTrail.strokeColor=UIColor(GameTheme.paper).withAlphaComponent(0.65);ballTrail.lineWidth=2;ballTrail.lineCap = .round;content.addChild(ballTrail)
-        for node in trail {node.zPosition=1999;content.addChild(node)}
+        ballShadow.fillColor = .black
+        ballShadow.strokeColor = .clear
+        ballShadow.zPosition = 1900
+        content.addChild(ballShadow)
+        for node in trail {
+            node.anchorPoint = CGPoint(x: 0, y: 0.5)
+            node.zPosition = 1996
+            content.addChild(node)
+        }
+        for node in [haloEdge, halo] {
+            node.strokeColor = UIColor(node === halo ? GameTheme.gold : GameTheme.navy)
+            node.lineWidth = node === halo ? 1.6 : 3
+            node.lineCap = .round
+            node.zPosition = node === halo ? 1998 : 1997
+            content.addChild(node)
+        }
+        rim.fillColor = UIColor(GameTheme.navy)
+        rim.strokeColor = .clear
+        rim.zPosition = 1999
+        content.addChild(rim)
         ball.zPosition=2000;content.addChild(ball);configureResult();result.name="finalPlayResult";result.zPosition=3000;result.isHidden=true;content.addChild(result)
         configureHitSafe()
     }
@@ -4189,13 +4193,9 @@ enum InplayFairCamera {
             hitSafe.isHidden = safeBase == nil
             target.isHidden=time<play.pickupAt || play.releaseAt<=play.pickupAt || safeBase == targetBase
             target.position=convertPoint(InplayFieldProjection.point(DetailedFieldRules.bases[targetBase],size:size))
-            let ground=InplayFieldProjection.point(FieldNode.sample(play.ball,at:time),size:size)
-            ballShadow.isHidden=false;ballShadow.position=convertPoint(ground)
-            let diameter=max(5,6*InplayFieldProjection.actorScale(FieldNode.sample(play.ball,at:time),size:size));ball.size=CGSize(width:diameter,height:diameter)
-            ballVisible=play.pitchEvent?.kind != .hitByPitch;ballShadow.isHidden = !ballVisible
+            ballVisible=play.pitchEvent?.kind != .hitByPitch
         case .homeRun(let event):
-            target.isHidden=true;ballShadow.isHidden=true
-            let diameter=max(6,size.width*0.016);ball.size=CGSize(width:diameter,height:diameter)
+            target.isHidden=true
             ballVisible=time<=event.flight
             if time >= event.flight || finished {
                 stadiumDress?.celebrate(.homeRun, reduced: effectsReduced || previewTime != nil,
@@ -4206,13 +4206,11 @@ enum InplayFairCamera {
         ball.isHidden = !ballVisible
         let point = replay.ballPoint(time: time, size: size, leftIndex: leftIndex, swingLeft: swingLeft)
         ball.position = convertPoint(point)
+        let look = InplayBallLook.frame(replay, at: time, size: size, ball: point, actors: samples,
+                                        leftIndex: leftIndex, swingLeft: swingLeft,
+                                        reduced: effectsReduced || reduced || finished || !ballVisible)
+        updateBall(look)
         updateCamera(at: time, ball: point, finished: finished)
-        for node in trail {node.isHidden=true}
-        let trace=effectsReduced ? []:InplayBallTrail.points(replay:replay,time:time,size:size,leftIndex:leftIndex,swingLeft:swingLeft)
-        ballTrail.isHidden=trace.count < 2
-        if trace.count >= 2 {
-            let path=CGMutablePath();path.addLines(between:trace.map {convertPoint($0)});ballTrail.path=path
-        }
         result.isHidden = !finished || result.children.isEmpty
         if finished, case .field(let play) = replay, play.secondThrow?.out == true {
             stadiumDress?.celebrate(.doublePlay, reduced: effectsReduced)
@@ -4234,6 +4232,35 @@ enum InplayFairCamera {
         // SpriteKit measures y from the bottom, whereas the projection measures it from the top.
         content.position = CGPoint(x: fieldTransform.tx, y: size.height * (1 - fieldTransform.d) - fieldTransform.ty)
     }
+    private func updateBall(_ look: InplayBallLook) {
+        ball.size = CGSize(width: look.diameter, height: look.diameter)
+        ballShadow.position = convertPoint(look.ground)
+        ballShadow.isHidden = ball.isHidden || look.shadow <= 0
+        ballShadow.alpha = look.shadow
+        ballShadow.setScale(look.diameter / 6)
+        let radius = look.diameter / 2 + 0.65
+        rim.position = ball.position
+        rim.isHidden = ball.isHidden
+        rim.setScale(radius)
+        for node in [haloEdge, halo] {
+            node.position = ball.position
+            node.isHidden = look.arc <= 0
+            node.alpha = look.arc
+            node.setScale((radius + 2.2) / 7)
+            node.yScale = -node.xScale
+        }
+        for (index, node) in trail.enumerated() {
+            node.isHidden = index >= look.strokes.count
+            guard !node.isHidden else { continue }
+            let line = look.strokes[index]
+            let dx = line.to.x - line.from.x, dy = line.from.y - line.to.y
+            node.position = convertPoint(line.from)
+            node.size = CGSize(width: hypot(dx, dy), height: line.width)
+            node.zRotation = atan2(dy, dx)
+            node.alpha = line.opacity
+        }
+    }
+
     private func updateActors(_ samples:[FieldReplaySprites.Actor]) {
         discardedBat.isHidden = true
         let ownKit=sprites.appearance.uniformColor
@@ -4302,7 +4329,7 @@ enum InplayFairCamera {
     var ballVisible:Bool {!ball.isHidden}
     var resultVisible:Bool {!result.isHidden}
     var hitSafeVisible: Bool { hitSafe.parent != nil && !hitSafe.isHidden }
-    var effectsVisible:Bool {!ballTrail.isHidden || trail.contains {!$0.isHidden} || actors.contains {$0.dust.contains {!$0.isHidden}}}
+    var effectsVisible:Bool {!halo.isHidden || trail.contains {!$0.isHidden} || actors.contains {$0.dust.contains {!$0.isHidden}}}
     var targetPosition:CGPoint {target.position}
     var contactPointCount:Int {actors.filter {!$0.contact.isHidden}.count}
     #endif

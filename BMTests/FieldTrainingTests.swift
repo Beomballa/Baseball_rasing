@@ -153,6 +153,96 @@ import CryptoKit
         }
     }
 
+    func testBallContrastTracksAltitudeCrowdAndUniformWithoutASecondBall() {
+        let size = CGSize(width: 400, height: 600)
+        func look(_ y: Double, height: Double = 0, overlap: Double = 0, left: Double = 1,
+                  reduced: Bool = false) -> InplayBallLook {
+            let p = CGPoint(x: 200, y: y)
+            return InplayBallLook(size: size, ball: p, ground: CGPoint(x: p.x, y: p.y + height),
+                                  path: [CGPoint(x: 180, y: y), p], overlap: overlap, remaining: left, reduced: reduced)
+        }
+        let low = look(310), high = look(310, height: 110)
+        XCTAssertEqual(low.arc, 0)
+        XCTAssertGreaterThan(high.arc, low.arc)
+        XCTAssertLessThan(high.shadow, low.shadow)
+        XCTAssertGreaterThan(look(160).arc, 0)
+        XCTAssertGreaterThan(look(310, overlap: 0.8).arc, 0)
+        let approach = look(160, left: 0.08)
+        XCTAssertEqual(approach.arc, 0.5, accuracy: 0.001)
+        XCTAssertLessThan(approach.strokes.first?.opacity ?? 1, low.strokes.first?.opacity ?? 0)
+        for still in [look(160, left: 0), look(160, reduced: true)] {
+            XCTAssertEqual(still.arc, 0)
+            XCTAssertTrue(still.strokes.isEmpty)
+            XCTAssertGreaterThanOrEqual(still.diameter, low.diameter)
+        }
+    }
+
+    func testBallTrailFollowsOnlyRecentFastPositionsThroughBattedSamples() throws {
+        let size = InplayFieldLayout.portrait.sceneSize
+        let replay = try sixPlays()[1]
+        guard case .field(let play) = replay else { return XCTFail("땅볼 없음") }
+        let node = try XCTUnwrap(play.ball.first { $0.at >= 0.16 && $0.at < play.pickupAt })
+        let time = node.at + 0.001
+        let path = InplayBallTrail.points(replay: replay, time: time, size: size, leftIndex: nil)
+        XCTAssertEqual(path.last, replay.ballPoint(time: time, size: size, leftIndex: nil))
+        XCTAssertGreaterThan(path.count, 2)
+        XCTAssertLessThanOrEqual(path.count, 5)
+        XCTAssertEqual(try XCTUnwrap(path.dropLast().last), replay.ballPoint(time: time - 1.0 / 30, size: size, leftIndex: nil))
+        let ball = CGPoint(x: 200, y: 350)
+        let fast = InplayBallLook(size: size, ball: ball, ground: ball,
+            path: [180, 185, 190, 195, 200].map { CGPoint(x: $0, y: 350) }, remaining: 1, reduced: false)
+        XCTAssertEqual(fast.strokes.count, 4)
+        XCTAssertEqual(fast.strokes.first?.from, ball)
+        XCTAssertLessThan(try XCTUnwrap(fast.strokes.last?.width), try XCTUnwrap(fast.strokes.first?.width))
+        XCTAssertLessThan(try XCTUnwrap(fast.strokes.last?.opacity), try XCTUnwrap(fast.strokes.first?.opacity))
+        let slow = InplayBallLook(size: size, ball: ball, ground: ball,
+                                  path: [CGPoint(x: 197, y: 350), ball], remaining: 1, reduced: false)
+        XCTAssertTrue(slow.strokes.isEmpty)
+    }
+
+    func testBallTrailRestartsAtReleaseAndDoesNotBridgePossessionOrSeek() throws {
+        var passes = 0
+        for replay in try sixPlays() {
+            guard case .field(let play) = replay else { continue }
+            for size in [InplayFieldLayout.portrait.sceneSize, InplayFieldLayout.wide.sceneSize] {
+                func path(_ time: Double) -> [CGPoint] {
+                    InplayBallTrail.points(replay: replay, time: time, size: size, leftIndex: nil)
+                }
+                for pass in FieldSpriteAnimation.throwsIn(play) where pass.receivedAt > pass.releaseAt + 0.02 {
+                    passes += 1
+                    let t = pass.releaseAt + 0.02
+                    let after = path(t)
+                    XCTAssertEqual(after.first, replay.ballPoint(time: pass.releaseAt, size: size, leftIndex: nil))
+                    XCTAssertEqual(after.last, replay.ballPoint(time: t, size: size, leftIndex: nil))
+                    XCTAssertTrue(path(pass.receivedAt).isEmpty)
+                    XCTAssertTrue(path(pass.releaseAt).isEmpty)
+                    XCTAssertEqual(path(t), after)
+                }
+            }
+        }
+        XCTAssertGreaterThanOrEqual(passes, 4)
+    }
+
+    func testBallEmphasisLeavesFenceShadowBehindAndClearsAtFoulLanding() throws {
+        let size = InplayFieldLayout.portrait.sceneSize
+        let hr = try XCTUnwrap(MatchReplayFixture.make(pitcher: false).compactMap(\.homeRun).first)
+        let replay = InplayReplay.homeRun(hr)
+        func look(_ t: Double) -> InplayBallLook {
+            let p = replay.ballPoint(time: t, size: size, leftIndex: nil)
+            return .frame(replay, at: t, size: size, ball: p, actors: [], leftIndex: nil, swingLeft: nil, reduced: false)
+        }
+        XCTAssertGreaterThan(look(hr.flight * 0.55).arc, 0)
+        XCTAssertEqual(look(hr.fenceCrossedAt).shadow, 0)
+        XCTAssertEqual(look(hr.flight).arc, 0)
+        XCTAssertTrue(look(hr.flight).strokes.isEmpty)
+        for right in [true, false] {
+            let end = try XCTUnwrap(InplayFoulTrace.sample(at: InplayFoulTrace.duration,
+                from: CGPoint(x: 0.5, y: 0.78), towardRight: right))
+            XCTAssertEqual(end.ball, end.ground)
+            XCTAssertTrue(end.trail.isEmpty)
+        }
+    }
+
     private func sixPlays() throws -> [InplayReplay] {
         let fast = FieldRunnerProfile(speed: 100)
         let basesFull = DetailedFieldRules.resolve(half: 0, order: 0, landing: .init(x: 0, y: 27), flight: 1.2,

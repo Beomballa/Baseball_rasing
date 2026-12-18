@@ -1,28 +1,162 @@
 import SwiftUI
 
 @MainActor enum InplayBallTrail {
-    /// 현재 이동 구간의 지난 위치만 잇는다. 포구/보유 때와 새 송구 사이를 가로지르지 않는다.
-    static func points(replay:InplayReplay,time:Double,size:CGSize,leftIndex:Int?,swingLeft:Bool? = nil) -> [CGPoint] {
-        let start:Double
+    /// 구장 좌표계에서만 표본을 읽는다. 카메라 이동이나 이전 재생 프레임은 궤적에 포함하지 않는다.
+    static func flight(_ replay: InplayReplay, at time: Double) -> Range<Double>? {
+        guard time >= 0 else { return nil }
+        switch replay {
+        case .homeRun(let event):
+            return time < event.flight ? 0..<event.flight : nil
+        case .field(let play):
+            guard play.pitchEvent?.kind != .hitByPitch, time < play.duration else { return nil }
+            if let ruling = play.review?.ruling, ruling.kind == .foul, time >= ruling.at { return nil }
+            var start = 0.0
+            var end = play.pickupAt
+            if let error = play.misplay, time >= error.at, time < error.scatteredAt {
+                start = error.at
+                end = error.scatteredAt
+            } else if time >= play.pickupAt {
+                guard let pass = FieldSpriteAnimation.throwsIn(play).first(where: {
+                    $0.releaseAt <= time && time < $0.receivedAt
+                }) else { return nil }
+                start = pass.releaseAt
+                end = pass.receivedAt
+            }
+            // 촘촘한 바운드 표본은 연속으로 잇고, 멈춘 구간은 건너뛰지 않는다.
+            for (a, b) in zip(play.ball, play.ball.dropFirst()) where a.point == b.point {
+                if b.at <= time { start = max(start, b.at) }
+                else { end = min(end, a.at); break }
+            }
+            if let ruling = play.review?.ruling, ruling.kind == .foul { end = min(end, ruling.at) }
+            return time < end ? start..<end : nil
+        }
+    }
+
+    static func points(replay: InplayReplay, time: Double, size: CGSize, leftIndex: Int?, swingLeft: Bool? = nil) -> [CGPoint] {
+        guard let span = flight(replay, at: time), time > span.lowerBound else { return [] }
+        let now = replay.ballPoint(time: time, size: size, leftIndex: leftIndex, swingLeft: swingLeft)
+        return history(replay, time: time, size: size, leftIndex: leftIndex, swingLeft: swingLeft, ball: now, start: span.lowerBound)
+    }
+
+    static func history(_ replay: InplayReplay, time: Double, size: CGSize, leftIndex: Int?, swingLeft: Bool?,
+                        ball: CGPoint, start: Double) -> [CGPoint] {
+        func past(_ age: Double) -> CGPoint {
+            replay.ballPoint(time: max(start, time - age), size: size, leftIndex: leftIndex, swingLeft: swingLeft)
+        }
+        let elapsed = time - start
+        var path = [ball]
+        var length = min(size.width, size.height) * 0.065
+        var last = ball
+        for frame in 1...4 {
+            let age = min(elapsed, Double(frame) / 30)
+            let p = past(age)
+            let dx = p.x - last.x, dy = p.y - last.y
+            let step = hypot(dx, dy)
+            if step > length {
+                path.append(CGPoint(x: last.x + dx * length / step, y: last.y + dy * length / step))
+                break
+            }
+            path.append(p)
+            length -= step
+            if age >= elapsed || length <= 0 { break }
+            last = p
+        }
+        return path.reversed()
+    }
+}
+
+/// SpriteKit 실황과 Canvas 다시보기·홈런·파울에서 같은 공 중심과 강조 범위를 사용한다.
+@MainActor struct InplayBallLook {
+    struct Stroke {
+        let from, to: CGPoint
+        let width, opacity: Double
+    }
+    let ground: CGPoint
+    let diameter, arc, shadow: Double
+    let strokes: [Stroke]
+    static let halo: CGPath = {
+        let path = CGMutablePath()
+        for angle in [0.41, Double.pi + 0.41] {
+            path.move(to: CGPoint(x: 7 * cos(angle), y: 7 * sin(angle)))
+            path.addArc(center: .zero, radius: 7, startAngle: angle, endAngle: angle + 2.32, clockwise: false)
+        }
+        return path
+    }()
+
+    static func frame(_ replay: InplayReplay, at time: Double, size: CGSize, ball: CGPoint,
+                      actors: [FieldReplaySprites.Actor], leftIndex: Int?, swingLeft: Bool?, reduced: Bool) -> Self {
+        let ground: CGPoint
+        let shadowEnd: Double
         switch replay {
         case .field(let play):
-            guard let segment=zip(play.ball,play.ball.dropFirst()).first(where: {
-                $0.at <= time && time < $1.at && $0.point != $1.point
-            }) else {return []}
-            start=max(segment.0.at,time-0.14)
+            shadowEnd = .infinity
+            ground = InplayFieldProjection.point(FieldNode.sample(play.ball, at: time), size: size)
         case .homeRun(let event):
-            guard time > 0,time < event.flight else {return []}
-            start=max(0,time-0.14)
+            shadowEnd = event.fenceCrossedAt
+            ground = InplayFieldProjection.point(event.ball(at: time), size: size)
         }
-        guard time > start else {return []}
-        var points=(0...7).map {replay.ballPoint(time:start+(time-start)*Double($0)/7,size:size,leftIndex:leftIndex,swingLeft:swingLeft)}
-        var length=zip(points,points.dropFirst()).reduce(0.0) {total,pair in
-            total+hypot(pair.1.x-pair.0.x,pair.1.y-pair.0.y)
+        let span = InplayBallTrail.flight(replay, at: time)
+        var overlap = 0.0
+        var path: [CGPoint] = []
+        if !reduced, let span, time > span.lowerBound {
+            path = InplayBallTrail.history(replay, time: time, size: size, leftIndex: leftIndex,
+                                           swingLeft: swingLeft, ball: ball, start: span.lowerBound)
+            for actor in actors {
+                let foot = InplayFieldProjection.point(actor.point, size: size)
+                let scale = InplayFieldProjection.actorScale(actor.point, size: size)
+                let distance = hypot(foot.x - ball.x, foot.y - 17 * scale - ball.y)
+                overlap = max(overlap, 1 - distance / (28 * scale + 9))
+            }
         }
-        while points.count > 2,length > size.width*0.1 {
-            length -= hypot(points[1].x-points[0].x,points[1].y-points[0].y);points.removeFirst()
+        return Self(size: size, ball: ball, ground: ground, path: path, overlap: overlap,
+                    remaining: (span?.upperBound ?? time) - time, reduced: reduced, shadowTime: shadowEnd - time)
+    }
+
+    init(size: CGSize, ball: CGPoint, ground: CGPoint, path: [CGPoint], overlap: Double = 0,
+         remaining: Double, reduced: Bool, shadowTime: Double = .infinity) {
+        self.ground = ground
+        func unit(_ value: Double) -> Double { min(1, max(0, value)) }
+        let scale = max(0.8, min(size.width, size.height) / 400)
+        let lift = unit((ground.y - ball.y) / (0.18 * size.height))
+        let depth = ball.y / size.height
+        let fence = size.height > size.width ? 0.42 : 0.35
+        let contrast = max(unit((lift - 0.42) / 0.58), unit((fence - depth) / 0.085), overlap)
+        let fade = reduced ? 0 : unit(remaining / 0.16)
+        arc = contrast * fade
+        diameter = (7.6 + 1.3 * unit((0.64 - depth) / 0.28) + lift) * scale
+        shadow = (0.56 - 0.30 * lift) * unit(min(shadowTime, remaining) / 0.12)
+        guard fade > 0, let past = path.first else { strokes = []; return }
+        let speed = unit((hypot(ball.x - past.x, ball.y - past.y) / scale - 5) / 7)
+        guard speed > 0 else { strokes = []; return }
+        strokes = zip(path.reversed(), path.reversed().dropFirst()).enumerated().map { index, pair in
+            let taper = 1 - Double(index) / 4
+            return Stroke(from: pair.0, to: pair.1, width: 4.4 * scale * taper, opacity: 0.91 * fade * speed * taper)
         }
-        return points
+    }
+
+    func draw(in context: GraphicsContext, at ball: CGPoint) {
+        if shadow > 0 {
+            let r = diameter * 0.56
+            let rect = CGRect(x: ground.x - r, y: ground.y - r * 0.4, width: r * 2, height: r * 0.8)
+            context.fill(Path(ellipseIn: rect), with: .color(.black.opacity(shadow)))
+        }
+        for stroke in strokes {
+            var line = Path()
+            line.move(to: stroke.from)
+            line.addLine(to: stroke.to)
+            context.stroke(line, with: .color(GameTheme.gold.opacity(stroke.opacity)),
+                           style: StrokeStyle(lineWidth: stroke.width, lineCap: .round))
+        }
+        var local = context
+        local.translateBy(x: ball.x, y: ball.y)
+        let r = diameter / 2 + 0.65
+        local.fill(Path(ellipseIn: CGRect(x: -r, y: -r, width: 2*r, height: 2*r)), with: .color(GameTheme.navy))
+        if arc > 0 {
+            local.scaleBy(x: (r + 2.2) / 7, y: (r + 2.2) / 7)
+            local.stroke(Path(Self.halo), with: .color(GameTheme.navy.opacity(arc)), style: StrokeStyle(lineWidth: 3, lineCap: .round))
+            local.stroke(Path(Self.halo), with: .color(GameTheme.gold.opacity(arc)), style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
+        }
+        PixelBaseball.draw(in: context, at: ball, diameter: diameter)
     }
 }
 

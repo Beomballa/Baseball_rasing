@@ -593,8 +593,9 @@ import SwiftUI
                     InplayStadiumArt.drawScore(time < visual.flight ? "IN PLAY" : "HOME RUN", in: context, size: size, board: board, homeRun: true)
                 }
                 if time <= visual.flight {
-                    PixelBaseball.draw(in: context, at: ball,
-                                       diameter: max(6, size.width * 0.016))
+                    InplayBallLook.frame(.homeRun(visual), at: time, size: size, ball: ball, actors: actors,
+                                         leftIndex: nil, swingLeft: sprites.swingContact(reduced: reduceMotion),
+                                         reduced: fixed).draw(in: context, at: ball)
                 }
             }
             .frame(height: max(1, width) / fieldLayout.aspectRatio)
