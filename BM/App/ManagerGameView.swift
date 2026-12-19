@@ -355,6 +355,11 @@ private enum ManagerFieldSubstitutionMode {
         return !playing && sceneFinished && selectedEvent?.half == shown.half
     }
 
+    private var reactionProgress: Double? {
+        guard !reduceMotion, !showsChangedLineup, !terminalStill || replaying, let event = selectedEvent else { return nil }
+        return InplayReaction.managerProgress(event, elapsed: elapsed - pitchOffset)
+    }
+
     private func spectatorScene(_ official: ManagerMatchGame, shown: ManagerMatchGame, width: CGFloat) -> some View {
         VStack(spacing: 0) {
             ManagerInplaySceneView(game: official, event: showsChangedLineup ? nil : selectedEvent, elapsed: min(sceneElapsed, sceneDuration),
@@ -363,7 +368,8 @@ private enum ManagerFieldSubstitutionMode {
                                    onPitchPreparationCompleted: { preparedPitchEvent = $0 },
                                    onFieldPrepared: { preparedFieldEvent = $0 },
                                    stillFrameTime: terminalStill && !replaying ? min(sceneElapsed, sceneDuration) : nil,
-                                   cameraMode: replaying ? .replay : .live)
+                                   cameraMode: replaying ? .replay : .live,
+                                   reactionProgress: reactionProgress)
                 .overlay {
                     if showsStationaryRunners(shown) {
                         InplayRunnerMarkers(runners: InplayBaseRunner.manager(shown), overhead: true,

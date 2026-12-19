@@ -1584,6 +1584,15 @@ struct CareerGameView: View {
                     }
                 }
                 .overlay {
+                    if !reduced, judgment?.outcome == "삼진", replay == nil, homeRunReplay == nil,
+                       activePitchEvent?.kind != .uncaughtThird, foulFollow == nil, let before = visualSnapshot {
+                        let order = before.half.isMultiple(of: 2) ? before.awayOrder : before.homeOrder
+                        let left = player.role == .pitcher ? opponentSide == .left : OpponentBatterSide.at(order: order) == .left
+                        CareerReactionPlayback(reaction: .strikeout(pitchBatter(before),
+                            scoringPosition: before.bases.dropFirst().contains(true), left: left))
+                    }
+                }
+                .overlay {
                     if let flight = foulFollow, let before = visualSnapshot {
                         foulField(flight, match: before).allowsHitTesting(false)
                     }
@@ -1591,20 +1600,22 @@ struct CareerGameView: View {
                 .frame(maxWidth: .infinity).background(Color(hex: 0x102a3f))
         }
     }
+    private func pitchBatter(_ match: CareerMatch) -> InplayIdentity {
+        let look = renderAppearance
+        if player.role == .pitcher {
+            return .career(liveOpponentID(match) ?? "", teamID: look.opponentUniformTeamID ?? "", away: match.isHome)
+        } else if let teammateBatterID {
+            return .teammate(teammateBatterID, wearing: look)
+        } else {
+            return InplayIdentity(id: "", appearance: look, number: player.jerseyNumber)
+        }
+    }
     private func foulField(_ flight: InplayFoulTrace.Flight, match: CareerMatch) -> some View {
         let look = renderAppearance
         let cast = InplayCast.career(match, half: match.half, order: match.half.isMultiple(of: 2) ? match.awayOrder : match.homeOrder,
                                      runners: [], own: look, number: player.jerseyNumber, live: true)
-        let batter: InplayIdentity
-        if player.role == .pitcher {
-            batter = .career(liveOpponentID(match) ?? "", teamID: look.opponentUniformTeamID ?? "", away: match.isHome)
-        } else if let teammateBatterID {
-            batter = .teammate(teammateBatterID, wearing: look)
-        } else {
-            batter = InplayIdentity(id: "", appearance: look, number: player.jerseyNumber)
-        }
         return CareerFoulField(flight: flight, layout: commonFieldLayout, stadium: stadium, look: look, cast: cast,
-            defending: !match.offense, batter: batter,
+            defending: !match.offense, batter: pitchBatter(match),
             left: player.role == .pitcher ? opponentSide == .left : cast.batterLeft == true,
             runners: InplayBaseRunner.career(match, own: look, name: player.name, number: player.jerseyNumber))
     }

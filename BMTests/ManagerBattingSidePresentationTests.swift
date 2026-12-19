@@ -712,3 +712,124 @@ extension ManagerBattingSidePresentationTests {
         add(proof)
     }
 }
+
+extension ManagerBattingSidePresentationTests {
+    func testReactionManagerUsesOnlyEventTimeLineupScoreAndExistingReceipt() throws {
+        var live = try game(recorded: true)
+        for _ in 0..<90 where !live.complete {
+            try ManagerMatchEngine.advancePlateAppearance(&live, capturePresentation: true)
+        }
+        let saved = try JSONDecoder().decode(ManagerMatchGame.self, from: JSONEncoder().encode(live))
+        var strikeouts = 0, hits = 0
+        for event in saved.events {
+            let pose = InplayReaction.manager(saved, event: event)
+            let end = try XCTUnwrap(event.presentation).stopAt
+            XCTAssertNil(InplayReaction.managerProgress(event, elapsed: -1))
+            XCTAssertNil(InplayReaction.managerProgress(event, elapsed: end + 0.6))
+            if event.outcome == .strikeout {
+                strikeouts += 1
+                XCTAssertNil(InplayReaction.managerProgress(event, elapsed: 0))
+                XCTAssertNotNil(InplayReaction.managerProgress(event, elapsed: 1))
+                XCTAssertEqual(pose?.pose, event.basesBefore.dropFirst().contains { $0 != nil } ? .frustration : .strikeout)
+                XCTAssertEqual(pose?.left, !event.half.isMultiple(of: 2))
+            } else if event.outcome.hitBases > 0 && (event.outcome == .homeRun || event.basesAfter.contains(event.batterID)) {
+                hits += 1
+                XCTAssertNil(InplayReaction.managerProgress(event, elapsed: end - 0.01))
+                XCTAssertNotNil(InplayReaction.managerProgress(event, elapsed: end + 0.24))
+                if let partner = pose?.partner {
+                    XCTAssertTrue(event.scored.map(\.uuidString).contains(partner.id))
+                    XCTAssertNotEqual(partner.id, event.batterID.uuidString)
+                }
+            } else {
+                if event.outcome == .walk { XCTAssertNil(pose) }
+                continue
+            }
+            XCTAssertEqual(pose?.player.id, event.batterID.uuidString)
+        }
+        XCTAssertGreaterThan(strikeouts, 0)
+        XCTAssertGreaterThan(hits, 0)
+        XCTAssertEqual(live, saved)
+        try saved.validate()
+    }
+
+    func testReactionCareerRunnerAndHomerRespectScoreAndTeammateAvailability() throws {
+        let own = InplayIdentity(id: "batter", appearance: .creationDefault, number: 24)
+        let mate = InplayIdentity(id: "runner", appearance: .creationDefault, number: 7)
+        let cast = InplayCast(runners: [own.id: own, mate.id: mate])
+        let batter = FieldRunnerProfile(speed: 100, own: true, id: own.id)
+        let runner = FieldRunnerProfile(speed: 100, id: mate.id)
+        let hit = DetailedFieldRules.resolve(half: 1, order: 0, landing: FieldPoint(x: -16, y: 37), flight: 1,
+            runners: [nil,nil,nil], batter: batter, outs: 0, stats: nil, defending: false, ownBatter: true)
+        XCTAssertEqual(InplayReaction.field(hit, cast: cast)?.pose, .nod)
+        XCTAssertNil(InplayReaction.field(hit, cast: InplayCast()))
+        var homer = MatchHomeRun(half: 1, order: 0, seed: 42, power: 80, quality: 1, directionOffset: 0,
+            before: [nil,runner,nil], batter: batter, defenderSpeeds: Array(repeating: 60, count: 9))
+        XCTAssertEqual(InplayReaction.homeRun(homer, cast: cast)?.pose, .homer)
+        homer.scoreBefore = .init(home: 3, away: 4)
+        let reopened = try JSONDecoder().decode(MatchHomeRun.self, from: JSONEncoder().encode(homer))
+        let reaction = try XCTUnwrap(InplayReaction.homeRun(reopened, cast: cast))
+        XCTAssertEqual(reaction.pose, .highFive)
+        XCTAssertEqual(reaction.partner, mate)
+        XCTAssertEqual(InplayReaction.homeRun(homer, cast: InplayCast(runners: [own.id: own]))?.pose, .homer)
+        XCTAssertEqual(reopened, homer)
+    }
+
+    func testReactionFieldErrorAndDivingCatchKeepOriginalFielderAndLedger() throws {
+        let cast = InplayCast(defense: Dictionary(uniqueKeysWithValues: DetailedFieldRules.names.enumerated().map {
+            ($0.element, InplayIdentity(id: $0.element, appearance: .creationDefault, number: $0.offset + 1))
+        }))
+        for scenario in [FieldVerificationScenario.fieldError, .throwError] {
+            let play = try scenario.make()
+            let error = try XCTUnwrap(play.misplay)
+            let saved = play
+            let reaction = try XCTUnwrap(InplayReaction.field(play, cast: cast))
+            XCTAssertEqual(reaction.player.id, DetailedFieldRules.names[error.fielder])
+            XCTAssertEqual(reaction.pose, error.recoverer == error.fielder ? .reset : .regroup)
+            XCTAssertEqual(saved, play)
+        }
+        let dive = defensivePlay(power: 70, angle: 0.75, direction: 0.24)
+        let result = try XCTUnwrap(InplayReaction.field(dive, cast: cast))
+        XCTAssertEqual(result.pose, .catchFist)
+        XCTAssertEqual(result.player.id, DetailedFieldRules.names[dive.fielder])
+        XCTAssertNil(InplayReaction.field(try FieldVerificationScenario.groundOut.make(), cast: cast))
+    }
+
+    func testReactionAllDotTracksAndMirroredJerseysLoadFromBundle() throws {
+        let player = InplayIdentity(id: "7", appearance: .creationDefault, number: 27)
+        XCTAssertEqual(ReactionArt.turf.count, 5)
+        for pose in InplayReaction.Pose.allCases {
+            for frame in 0..<16 {
+                let image = try XCTUnwrap(ReactionArt.cel(player, row: pose.rawValue, frame: frame, left: pose.backdrop == 2))
+                XCTAssertEqual(image.size, CGSize(width: 144, height: 100))
+                if let mate = pose.teammateRow { XCTAssertNotNil(ReactionArt.cel(player, row: mate, frame: frame)) }
+            }
+        }
+    }
+}
+
+extension ManagerBattingSidePresentationTests {
+    func testReactionTieNeedsActualRBIAndOnlyUsesTheScoringTeammate() throws {
+        let hitter = InplayIdentity(id: "24", appearance: .creationDefault, number: 24)
+        let mate = InplayIdentity(id: "7", appearance: .creationDefault, number: 7)
+        let cast = InplayCast(runners: [hitter.id: hitter, mate.id: mate])
+        let runner = FieldRunnerProfile(speed: 100, id: mate.id)
+        var play = DetailedFieldRules.resolve(half: 1, order: 0, landing: FieldPoint(x: -16, y: 37), flight: 1,
+            runners: [nil,nil,runner], batter: FieldRunnerProfile(speed: 100, own: true, id: hitter.id),
+            outs: 0, stats: nil, defending: false, ownBatter: true)
+        XCTAssertEqual(play.rbi, 1)
+        XCTAssertEqual(InplayReaction.field(play, cast: cast)?.pose, .fist)
+        var before = InplayIntegrationTests().makeMatch()
+        before.half = 1
+        before.awayScore = 1
+        before.runnerProfiles = [nil, nil, runner]
+        var after = before
+        after.homeScore = 1
+        after.runnerProfiles = play.afterRunners
+        play.review = MatchFieldReview(before: MatchPitchState(before), after: MatchPitchState(after))
+        XCTAssertEqual(InplayReaction.field(play, cast: cast), InplayReaction(pose: .salute, player: hitter, partner: mate))
+        XCTAssertEqual(InplayReaction.field(play, cast: InplayCast(runners: [hitter.id: hitter]))?.pose, .fist)
+        let landing = play.landing
+        play.review?.ruling = MatchFieldRuling(kind: .foul, at: 1, point: landing)
+        XCTAssertNil(InplayReaction.field(play, cast: cast))
+    }
+}

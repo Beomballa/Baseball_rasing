@@ -249,7 +249,7 @@ struct HitRunFrame: Equatable {
         return result
     }
 
-    private static func makePalette(colors: InplayColors, number: Int, kit: Int, style: GameUniformStyle?) -> [UInt32] {
+    static func makePalette(colors: InplayColors, number: Int, kit: Int, style: GameUniformStyle?) -> [UInt32] {
         func color(_ hex: Int, _ light: Double = 1) -> UInt32 {
             func channel(_ shift: Int) -> UInt32 { UInt32(min(255, Double((hex >> shift) & 255) * light)) }
             return channel(16) | channel(8) << 8 | channel(0) << 16 | 0xff000000
@@ -265,6 +265,7 @@ struct HitRunFrame: Equatable {
             table[64 + i] = color(0xffb653, t * 1.35)
             table[80 + i] = color(style?.pants ?? 0xfff4df, t * 1.05)
             table[96 + i] = color(colors.skin, t)
+            table[112 + i] = color(0xd08145, t * 1.16)
         }
         let digits = [0o75557,0o26227,0o71747,0o71717,0o55711,0o74717,0o74757,0o71111,0o75757,0o75717]
         for i in 0..<30 {

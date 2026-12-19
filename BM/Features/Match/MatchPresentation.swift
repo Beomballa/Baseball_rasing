@@ -2856,6 +2856,12 @@ struct DetailedFieldReplayBoard:View {
                 .accessibilityLabel(finished ? "도트 수비 주루 재생 · "+(officialRecordLabel ?? play.summary):"인플레이 · "+(play.runningEvent?.label ?? play.pitchEvent?.summary ?? (play.fly == nil ? "땅볼":"공중 타구")))
                 .accessibilityValue(finished ? officialRecordLabel ?? FieldReplayPresentation.errorDetail(play,ownTeamFielding:ownTeamFielding ?? !play.ownBatter) ?? "플레이 완료":"진행 \(Int(min(1,time/max(0.001,play.duration))*100))%")
                 .accessibilityIdentifier(canvasIdentifier).id("fieldGraphic")
+                .overlay {
+                    if resolved, animated, previewTime == nil, !effectsReduced,
+                       let reaction = InplayReaction.field(play, cast: cast) {
+                        CareerReactionPlayback(reaction: reaction).id(play.eventID)
+                    }
+                }
                 .overlay { canvasOverlay?().environment(scene?.boardCamera) }
                 .overlay {
                     if let replayScoreboard {
@@ -3490,6 +3496,12 @@ struct HomeRunReplayBoard:View {
                     }
                 }
                 .accessibilityIdentifier("homeRunCanvas").id("fieldGraphic")
+                .overlay {
+                    if resolved, animated, previewTime == nil, !effectsReduced,
+                       let reaction = InplayReaction.homeRun(event, cast: cast) {
+                        CareerReactionPlayback(reaction: reaction).id(event.eventID)
+                    }
+                }
                 .overlay {
                     if let replayScoreboard {
                         InplayGraphicOverlay(layout: layout, interactive: true) {

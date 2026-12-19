@@ -56,6 +56,7 @@ import SwiftUI
     var onFieldPrepared: (Int) -> Void = { _ in }
     var stillFrameTime: Double? = nil
     var cameraMode: InplayFairCamera = .fixed
+    var reactionProgress: Double? = nil
     var showsPitchReceipt = true
     var previewFieldingPositions: [FieldPoint]? = nil
     @State private var preparedPitcher: FullBodyPitcherArt.FieldDelivery?
@@ -157,6 +158,12 @@ import SwiftUI
 
     private var showsBatter: Bool { preparingPitch || (event == nil && !game.complete) }
 
+    @ViewBuilder private var reaction: some View {
+        if let event, let reactionProgress {
+            ManagerReactionPlayback(game: game, event: event, progress: reactionProgress)
+        }
+    }
+
     private var preparingPitch: Bool {
         pitch.map { [.ready, .flight, .tracking, .call].contains($0.phase) } ?? false
     }
@@ -184,6 +191,7 @@ import SwiftUI
                 )
                 .id("manager-field-\(game.fixture.id)-\(event.number)-\(stillFrameTime == nil ? "timeline" : "final")")
                 // Mount once during the pitch prefix so field assets prepare before contact.
+                .overlay { reaction }
                 .opacity(preparingPitch ? 0 : 1)
                 .accessibilityHidden(preparingPitch)
                 .allowsHitTesting(!preparingPitch)
@@ -192,6 +200,7 @@ import SwiftUI
                 let follow = foulSample(in: fieldSize)
                 let camera = follow.map { InplayFoulTrace.transform($0, field: fieldSize, viewport: fieldSize) } ?? .identity
                 preparedField.background(ManagerInfoPalette.panel)
+                    .overlay { reaction }
                     .overlay {
                         stadiumOverlay?.transformEffect(camera)
                             .allowsHitTesting(follow == nil)
@@ -201,7 +210,7 @@ import SwiftUI
                 if showsPitchReceipt { pitchReceipt.padding(8) }
             } else if event?.presentation?.play == nil {
                 if let event, event.presentation != nil, event.outcome == .homeRun {
-                    homeRunField(event)
+                    homeRunField(event).overlay { reaction }
                 } else {
                     preparedField.overlay { stadiumOverlay }
                     if showsPitchReceipt { pitchReceipt.padding(8) }
