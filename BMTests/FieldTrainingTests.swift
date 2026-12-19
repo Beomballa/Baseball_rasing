@@ -243,6 +243,80 @@ import CryptoKit
         }
     }
 
+    func testReplayActorSamplingPreservesSeekingMotionPolicyAndCompleteArtKeys() async throws {
+        var sprites = FieldReplaySprites(appearance: PlayerAppearance.creationDefault.wearing(teamID: "pro-stars"),
+                                         jerseyNumber: 27, ownPosition: "SS", throwingHand: "left", ownTeamFielding: true)
+        sprites.cast.batterLeft = true
+        let plays = try sixPlays() + [.field(FieldVerificationScenario.throwError.make(ownBatter: false)),
+                                     .field(FieldVerificationScenario.tagUp.make(ownBatter: true))]
+        for replay in plays {
+            let routes = replay.backupRoutes
+            let sample = replay.actorSampler(sprites, backupRoutes: routes)
+            let duration = replay.duration
+            let times = [0, duration, duration / 3, 0.01, duration / 2, duration]
+            for reduced in [false, true] {
+                for time in times {
+                    let actual = sample(time, reduced, time == duration)
+                    let expected = replay.actors(sprites, time: time, reduced: reduced, finished: time == duration,
+                                                 backupRoutes: routes)
+                    XCTAssertEqual(actual.count, expected.count)
+                    for (a, b) in zip(actual, expected) {
+                        XCTAssertEqual(a.point, b.point)
+                        XCTAssertEqual(a.motion.stage, b.motion.stage)
+                        XCTAssertEqual(a.motion.facing, b.motion.facing)
+                        XCTAssertEqual(a.motion.progress, b.motion.progress)
+                        XCTAssertEqual(a.motion.gait, b.motion.gait)
+                        XCTAssertEqual(a.number, b.number)
+                        XCTAssertEqual(a.colors, b.colors)
+                        XCTAssertEqual(a.out, b.out)
+                    }
+                }
+            }
+            // The union of isolated poses must equal the timeline even as runners leave the frame.
+            var union = Set<String>()
+            for time in times {
+                let one = await sprites.requests(duration: 0, reduced: false) { _ in sample(time, false, false) }
+                union.formUnion(try XCTUnwrap(one).keys)
+            }
+            let all = await sprites.requests(duration: Double(times.count - 1) / 120, reduced: false) { t in
+                sample(times[Int((t * 120).rounded())], false, false)
+            }
+            XCTAssertFalse(union.isEmpty)
+            XCTAssertEqual(Set(try XCTUnwrap(all).keys), union)
+        }
+    }
+
+    func testInfieldProjectionKeepsEveryCalibrationSegmentAndHomeRunWatchEndsInPlace() throws {
+        let d = DetailedFieldRules.diagonal
+        let depths = [-6, 0, 18, d, 2*d]
+        for layout in [InplayFieldLayout.portrait, .wide] {
+            let size = layout.sceneSize
+            let rows = layout == .portrait ? [0.86, 1209.0/1536, 956.0/1536, 928.0/1536, 828.0/1536]
+                                           : [0.89, 0.792, 0.5535, 0.541, 0.441]
+            for i in 1..<depths.count {
+                for t in [0.0, 0.5, 1.0] {
+                    let y = depths[i-1] + t * (depths[i] - depths[i-1])
+                    let expected = rows[i-1] + t * (rows[i] - rows[i-1])
+                    let point = InplayFieldProjection.point(FieldPoint(x: 0, y: y), size: size)
+                    XCTAssertEqual(point.y / size.height, expected, accuracy: 0.0000001)
+                }
+            }
+        }
+        let hr = try XCTUnwrap(MatchReplayFixture.make(pitcher: false).compactMap(\.homeRun).first)
+        let sprites = FieldReplaySprites(appearance: PlayerAppearance(), jerseyNumber: 27, ownPosition: "SS",
+                                         throwingHand: "left", ownTeamFielding: true)
+        for time in [0, hr.flight * 0.5, hr.flight + 1.22, hr.duration] {
+            let actors = sprites.actors(hr, time: time, reduced: false)
+            for i in 0..<9 {
+                XCTAssertEqual(actors[i].point, hr.defender(i, at: time))
+                if i < 6 || time >= hr.flight + 1.22 {
+                    XCTAssertEqual(actors[i].motion.stage, .ready)
+                    XCTAssertEqual(actors[i].motion.facing, .south)
+                }
+            }
+        }
+    }
+
     private func sixPlays() throws -> [InplayReplay] {
         let fast = FieldRunnerProfile(speed: 100)
         let basesFull = DetailedFieldRules.resolve(half: 0, order: 0, landing: .init(x: 0, y: 27), flight: 1.2,

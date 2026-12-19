@@ -84,7 +84,8 @@ import SwiftUI
     }()
 
     static func frame(_ replay: InplayReplay, at time: Double, size: CGSize, ball: CGPoint,
-                      actors: [FieldReplaySprites.Actor], leftIndex: Int?, swingLeft: Bool?, reduced: Bool) -> Self {
+                      actors: [FieldReplaySprites.Actor], leftIndex: Int?, swingLeft: Bool?, reduced: Bool,
+                      homeRunFenceTime: Double? = nil) -> Self {
         let ground: CGPoint
         let shadowEnd: Double
         switch replay {
@@ -92,7 +93,7 @@ import SwiftUI
             shadowEnd = .infinity
             ground = InplayFieldProjection.point(FieldNode.sample(play.ball, at: time), size: size)
         case .homeRun(let event):
-            shadowEnd = event.fenceCrossedAt
+            shadowEnd = homeRunFenceTime ?? event.fenceCrossedAt
             ground = InplayFieldProjection.point(event.ball(at: time), size: size)
         }
         let span = InplayBallTrail.flight(replay, at: time)

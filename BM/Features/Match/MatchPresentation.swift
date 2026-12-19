@@ -421,6 +421,11 @@ enum MatchArt {
         bytes.withUnsafeMutableBufferPointer { pixels in
         for y in 0..<h {
             let ny=Double(y)/height
+            let sleeveRow = pro && standingFielder && (0.40...0.52).contains(ny)
+            let pantsRow = !(pro && catcher) && ny > 0.56 && ny < 0.81
+            let hairRow = Double(y) > hairTop && Double(y) < hairBottom
+            let checkGlove = !runner && abs(Double(y) - gloveY) <= gloveRadiusY
+            let clothRow = needsClothMask && (0.30...0.65).contains(ny)
             for x in visible[y] {
             let i=(y*w+x)*4,a=Int(pixels[i+3])
             guard a>128 else {continue}
@@ -430,7 +435,7 @@ enum MatchArt {
             let nx=Double(x)/width
             var color:Int?,shade=1.0
             if b>40 && b>r*1.35 && b>g*1.08 {
-                if needsClothMask, (0.30...0.68).contains(nx), (0.30...0.65).contains(ny) {
+                if clothRow, (0.30...0.68).contains(nx) {
                     backCloth[y*w+x] = true
                     if back { sumX += Double(x); sumY += Double(y); clothCount += 1 }
                 }
@@ -445,13 +450,12 @@ enum MatchArt {
                 } else {color=kit}
                 shade=max(0.3,min(1.5,b/155))
             }
-            else if pro && standingFielder, let style = request.style, min(r,g,b) > 110, max(r,g,b)-min(r,g,b) < 65,
-                    (0.40...0.52).contains(ny), nx < 0.36 || nx > 0.64 {
+            else if sleeveRow, nx < 0.36 || nx > 0.64, let style = request.style,
+                    min(r,g,b) > 110, max(r,g,b)-min(r,g,b) < 65 {
                 color = style.sleeve(base: style.sleeves, y: 1)
                 shade = max(0.35, min(1.1, (r + g + b) / 735))
             }
-            else if let style=request.style, !(pro && catcher), min(r,g,b)>110, max(r,g,b)-min(r,g,b)<65,
-                    ny > 0.56, ny < 0.81 {
+            else if pantsRow, let style = request.style, min(r,g,b)>110, max(r,g,b)-min(r,g,b)<65 {
                 if pro && !catcher {
                     let (left, right) = bounds[y]
                     color = style.leg(base: style.pants, x: Double(x - left) / Double(right - left),
@@ -461,8 +465,10 @@ enum MatchArt {
                 shade=max(0.35,min(1.1,(r+g+b)/735))
             }
             // Keep the glove's brown leather independent from skin recoloring.
-            else if (runner || abs(Double(x)-gloveX)>gloveRadiusX || abs(Double(y)-gloveY)>gloveRadiusY) && r>185 && r>g*1.13 && g>b*1.12 && g>95 {color=skin;shade=max(0.45,min(1.2,r/240))}
-            else if Double(y)>hairTop && Double(y)<hairBottom && Double(x)>hairLeft && Double(x)<hairRight && r<65 && abs(r-g)<22 && abs(g-b)<22 {
+            else if r > 185, r > g*1.13, g > b*1.12, g > 95, !checkGlove || abs(Double(x)-gloveX) > gloveRadiusX {
+                color=skin;shade=max(0.45,min(1.2,r/240))
+            }
+            else if hairRow && Double(x)>hairLeft && Double(x)<hairRight && r<65 && abs(r-g)<22 && abs(g-b)<22 {
                 if back, let cut = request.cut,
                    (Double(y)-hairTop)/(hairBottom-hairTop) > PlayerMotionArt.napeDepth(style: cut, x: (Double(x)-hairLeft)/(hairRight-hairLeft)) {
                     color=skin
@@ -1363,7 +1369,9 @@ enum FieldSpriteAnimation {
     }
     static func travel(_ nodes:[FieldNode],time:Double) -> FieldSpriteMotion {
         var last:FieldFacing = .south
-        for (a,b) in zip(nodes,nodes.dropFirst()) where a.point != b.point {
+        for index in nodes.indices.dropFirst() {
+            let a = nodes[index - 1], b = nodes[index]
+            guard a.point != b.point else { continue }
             let direction=FieldFacing.direction(dx:b.point.x-a.point.x,dy:b.point.y-a.point.y)
             if time>=a.at && time<b.at {return .init(facing:direction,stage:.run,gait:time*17)}
             if time>=b.at {last=direction}
@@ -1541,7 +1549,13 @@ enum FieldSpriteAnimation {
     }
     static func motion(_ play:MatchDetailedPlay,index:Int,time:Double, throwsInPlay: [ThrowEvent]? = nil) -> FieldSpriteMotion {
         if let error=FieldMisplayAnimation.motion(play,index:index,time:time) {return error}
-        var result=fieldingMotion(play,index:index,time:time,events:throwsInPlay ?? throwsIn(play))
+        let events = throwsInPlay ?? throwsIn(play)
+        // A defender outside the ball exchange only follows the recorded route.
+        if index != play.fielder && index != play.receiver && index != play.relay?.fielder
+            && index != play.secondThrow?.receiver && !events.contains(where: { $0.fielder == index || $0.receiver == index }) {
+            return travel(play.fielders[index], time: time)
+        }
+        var result = fieldingMotion(play, index: index, time: time, events: events)
         if index == play.fielder { result.defense = FieldingMotion.pose(play, time: time) }
         // Read the incoming throw before the transfer. The saved receive frame still owns contact.
         if play.misplay == nil, play.runningEvent == nil, play.special == nil,
@@ -2001,11 +2015,19 @@ enum InplayFieldProjection {
         let second = portrait ? 828.0/1536 : 0.441
         let vertical: Double
         if y <= 2*d {
-            let anchors: [(Double, Double)] = portrait
-                ? [(-6,0.86),(0,1209.0/1536),(18,956.0/1536),(d,928.0/1536),(2*d,second)]
-                : [(-6,0.89),(0,0.792),(18,0.5535),(d,0.541),(2*d,second)]
-            let i = max(1, anchors.firstIndex { $0.0 >= y } ?? (anchors.count-1))
-            let a = anchors[i-1], b = anchors[i]
+            let a, b: (Double, Double)
+            let home = portrait ? 1209.0/1536 : 0.792
+            let mound = portrait ? 956.0/1536 : 0.5535
+            let first = portrait ? 928.0/1536 : 0.541
+            if y <= 0 {
+                a = (-6, portrait ? 0.86 : 0.89); b = (0, home)
+            } else if y <= 18 {
+                a = (0, home); b = (18, mound)
+            } else if y <= d {
+                a = (18, mound); b = (d, first)
+            } else {
+                a = (d, first); b = (2*d, second)
+            }
             vertical = a.1 + (b.1-a.1)*(y-a.0)/(b.0-a.0)
         } else {
             let slope = min(1, abs(p.x)/y)
@@ -2369,10 +2391,12 @@ private struct InplayGraphicOverlay<Content:View>:View {
         return (own ? jerseyNumber : fallback, InplayColors(own ? appearance : nil, includeCut: false))
     }
 
-    func actors(_ play:MatchDetailedPlay,time:Double,reduced:Bool,finished:Bool,backupRoutes:[Int:FieldBackupRoutes.Route]? = nil) -> [Actor] {
+    func actors(_ play: MatchDetailedPlay, time: Double, reduced: Bool, finished: Bool,
+                backupRoutes: [Int: FieldBackupRoutes.Route]? = nil,
+                throwsInPlay: [FieldSpriteAnimation.ThrowEvent]? = nil) -> [Actor] {
         let defenseOwn=ownTeamFielding ?? !play.ownBatter
         let routes = backupRoutes ?? FieldBackupRoutes.make(play)
-        let throwsInPlay = FieldSpriteAnimation.throwsIn(play)
+        let throwsInPlay = throwsInPlay ?? FieldSpriteAnimation.throwsIn(play)
         var actors:[Actor]=[]
         actors.reserveCapacity(play.fielders.count + play.runners.count)
         for index in play.fielders.indices {
@@ -2395,14 +2419,23 @@ private struct InplayGraphicOverlay<Content:View>:View {
         }
         return actors
     }
-    func actors(_ event:MatchHomeRun,time:Double,reduced:Bool) -> [Actor] {
+    func actors(_ event: MatchHomeRun, time: Double, reduced: Bool, runners: [DetailedRunner]? = nil) -> [Actor] {
         let ownTeamFielding=ownTeamFielding ?? false
         var actors:[Actor]=[]
+        actors.reserveCapacity(9 + (runners?.count ?? 4))
         for index in 0..<9 {
-            let p=event.defender(index,at:time),previous=event.defender(index,at:max(0,time-0.08)),next=event.defender(index,at:time+0.08)
-            let moving=index>=6 && time<event.flight && p.distance(to:next)>0.001
-            var facing = FieldFacing.direction(dx: next.x - previous.x, dy: next.y - previous.y)
-            if index >= 6 && !moving && !reduced && time < event.flight + 1.22 && p != DetailedFieldRules.positions[index] {
+            let p = event.defender(index, at: time)
+            var facing = FieldFacing.south
+            var moving = false
+            // Infielders hold their spot. The last outfield turn ends 0.72 + 0.50 s after flight.
+            let trackingFlight = index >= 6 && time < event.flight + 1.22
+            if trackingFlight {
+                let previous = event.defender(index, at: max(0, time - 0.08))
+                let next = event.defender(index, at: time + 0.08)
+                moving = time < event.flight && p.distance(to: next) > 0.001
+                facing = FieldFacing.direction(dx: next.x - previous.x, dy: next.y - previous.y)
+            }
+            if trackingFlight && !moving && !reduced && p != DetailedFieldRules.positions[index] {
                 // Keep watching the drive when the route ends. Do not snap back to a zero-vector stance.
                 let flightEnd = event.ball(at: event.flight)
                 let watch = FieldFacing.direction(dx: flightEnd.x - p.x, dy: flightEnd.y - p.y)
@@ -2419,7 +2452,7 @@ private struct InplayGraphicOverlay<Content:View>:View {
             let kit = uniform(cast.defense[DetailedFieldRules.names[index]], own: own, fallback: index + 1)
             actors.append((p,motion,own,ownTeamFielding,kit.number,false,index == 1 ? "catcher":"fielder",kit.colors))
         }
-        for runner in event.runners where time<=runner.arrival+0.6 || runner.from == 0 {
+        for runner in runners ?? event.runners where time<=runner.arrival+0.6 || runner.from == 0 {
             var (p,motion)=HomeRunPresentation.runner(runner,time:time,reduced:reduced)
             if let left = cast.batterLeft {
                 motion.hitRun = HitRunFrame.field(runner, left: left, homeRun: true, time: time,
@@ -2465,7 +2498,7 @@ private struct InplayGraphicOverlay<Content:View>:View {
         let own, teamOwn, running, includeStill: Bool
         let number: Int
         let colors: InplayColors
-        let heading: FieldFacing
+        var heading: FieldFacing
     }
 
     private struct Selection:Hashable {
@@ -2482,6 +2515,8 @@ private struct InplayGraphicOverlay<Content:View>:View {
         let size=layout.sceneSize
         let steps=Int(ceil(duration*120))
         var strides = Set<StrideSelection>()
+        // A slot may be reused by another runner. Compare its full rendering identity before skipping projection.
+        var previous: [(point: FieldPoint, pose: StrideSelection)?] = []
         #if DEBUG
         var chunkStart=MatchRenderMetrics.begin()
         MatchRenderMetrics.mark("field.plan.begin")
@@ -2498,16 +2533,24 @@ private struct InplayGraphicOverlay<Content:View>:View {
                 chunkStart=MatchRenderMetrics.begin()
                 #endif
             }
-            for actor in actorsAt(min(duration,Double(index)/120)) {
-                var motion=InplayFieldProjection.motion(actor.motion,at:actor.point,size:size)
+            let actors = actorsAt(min(duration, Double(index) / 120))
+            for (slot, actor) in actors.enumerated() {
+                var motion = actor.motion
                 if (motion.stage == .ready || motion.stage == .run),
                    motion.runnerPose != .slide, motion.defense == nil, motion.errorPose == .none,
                    !motion.bracing, !motion.awaitingTransfer, motion.baseReceive == .none,
                    motion.platePose == nil, motion.bagPose == nil {
-                    let stride = StrideSelection(kind: actor.kind, own: actor.own, teamOwn: actor.teamOwn,
+                    var stride = StrideSelection(kind: actor.kind, own: actor.own, teamOwn: actor.teamOwn,
                         running: motion.stage == .run, includeStill: motion.runnerStride != nil,
                         number: actor.number, colors: actor.colors, heading: motion.facing)
+                    if slot >= previous.count { previous.append(contentsOf: repeatElement(nil, count: actors.count - previous.count)) }
+                    if let last = previous[slot], last.point == actor.point, last.pose == stride { continue }
+                    previous[slot] = (actor.point, stride)
+                    stride.heading = InplayFieldProjection.facing(motion.facing, at: actor.point, size: size)
                     guard strides.insert(stride).inserted else { continue }
+                    motion.facing = stride.heading
+                } else {
+                    motion = InplayFieldProjection.motion(motion, at: actor.point, size: size)
                 }
                 let style=actor.teamOwn ? ownStyle:opponentStyle
                 // Keep every timeline sample and all transition poses. Ready/release do not depend on stage progress.
@@ -2554,6 +2597,12 @@ private struct InplayGraphicOverlay<Content:View>:View {
 }
 
 extension FieldReplaySprites {
+    func timelineRequests(for replay: InplayReplay, layout: InplayFieldLayout,
+                          backupRoutes: [Int: FieldBackupRoutes.Route]) async -> [String: FieldRasterArt.Request]? {
+        let sample = replay.actorSampler(self, backupRoutes: backupRoutes)
+        return await requests(duration: replay.duration, reduced: false, layout: layout) { sample($0, false, false) }
+    }
+
     /// Match both motion policies at the exact saved time; a frozen walk-off can precede play.duration.
     func requests(forStill replay: InplayReplay, at time: Double, layout: InplayFieldLayout,
                   backupRoutes: [Int: FieldBackupRoutes.Route]) async -> [String: FieldRasterArt.Request]? {
@@ -2581,9 +2630,8 @@ extension FieldReplaySprites {
         backupRoutes = routes
         task=Task(priority:.utility) {
             // 확정 뒤 짧은 묶음으로 준비한다. 각 묶음의 suspension이 표시 작업에 틈을 준다.
-            guard let requests=await sprites.requests(duration:replay.duration,reduced:false,layout:layout,actorsAt:{
-                replay.actors(sprites,time:$0,reduced:false,finished:false,backupRoutes:routes)
-            }),!Task.isCancelled else {return nil}
+            guard let requests = await sprites.timelineRequests(for: replay, layout: layout, backupRoutes: routes),
+                  !Task.isCancelled else { return nil }
             return await FieldRasterArt.prepare(requests)
         }
     }
@@ -2703,8 +2751,8 @@ struct DetailedFieldReplayBoard:View {
                         layout: layout, backupRoutes: routes) else { return }
                     requests = frame
                 } else {
-                    guard let timeline = await sprites.requests(duration: playback.duration, reduced: false, layout: layout,
-                        actorsAt: { playback.actors(sprites, time: $0, reduced: false, finished: false, backupRoutes: routes) }) else { return }
+                    guard let timeline = await sprites.timelineRequests(for: playback, layout: layout,
+                                                                        backupRoutes: routes) else { return }
                     requests = timeline
                 }
                 plannedAt = ProcessInfo.processInfo.systemUptime
@@ -3329,7 +3377,8 @@ struct HomeRunReplayBoard:View {
             let images:FieldRasterArt.Prepared?
             if let preparation,preparation.eventID==replay.eventID,preparation.layout==layout {images=await preparation.images(for:replay.eventID)}
             else {
-                guard let requests=await sprites.requests(duration:replay.duration,reduced:false,layout:layout,actorsAt:{replay.actors(sprites,time:$0,reduced:false,finished:false)}) else {return}
+                guard let requests = await sprites.timelineRequests(for: replay, layout: layout,
+                                                                     backupRoutes: replay.backupRoutes) else { return }
                 images=await FieldRasterArt.prepare(requests)
             }
             #if DEBUG
@@ -3671,6 +3720,23 @@ final class FieldCacheMetrics:NSObject,NSCacheDelegate,@unchecked Sendable {
         case .homeRun(let h):HomeRunPresentation.time(h,elapsed:elapsed,reduced:reduced)
         }
     }
+    typealias ActorSampler = @MainActor (_ time: Double, _ reduced: Bool, _ finished: Bool) -> [FieldReplaySprites.Actor]
+
+    // Only immutable inputs are shared across samples. Pose, clock and accessibility policy stay frame-local.
+    func actorSampler(_ sprites: FieldReplaySprites, backupRoutes: [Int: FieldBackupRoutes.Route]) -> ActorSampler {
+        switch self {
+        case .field(let play):
+            let events = FieldSpriteAnimation.throwsIn(play)
+            return { time, reduced, finished in
+                sprites.actors(play, time: time, reduced: reduced, finished: finished,
+                               backupRoutes: backupRoutes, throwsInPlay: events)
+            }
+        case .homeRun(let event):
+            let runners = event.runners
+            return { time, reduced, _ in sprites.actors(event, time: time, reduced: reduced, runners: runners) }
+        }
+    }
+
     func actors(_ sprites:FieldReplaySprites,time:Double,reduced:Bool,finished:Bool,backupRoutes:[Int:FieldBackupRoutes.Route]? = nil) -> [FieldReplaySprites.Actor] {
         switch self {
         case .field(let p):sprites.actors(p,time:time,reduced:reduced,finished:finished,backupRoutes:backupRoutes)
@@ -3868,7 +3934,8 @@ enum InplayFairCamera {
         }
     }
     private let replay:InplayReplay,sprites:FieldReplaySprites,prepared:FieldRasterArt.Prepared
-    private let backupRoutes: [Int: FieldBackupRoutes.Route]
+    private let sampleActors: InplayReplay.ActorSampler
+    private let homeRunFenceTime: Double?
     private let layout:InplayFieldLayout
     private let content=SKNode(),score=SKLabelNode(fontNamed:"Menlo-Bold")
     private let target=SKShapeNode(ellipseOf:CGSize(width:20,height:10))
@@ -3949,7 +4016,10 @@ enum InplayFairCamera {
         let layout=InplayStadiumArt.layout(for:stadium,requested:layout)
         self.layout=layout
         self.replay=replay;self.sprites=sprites;self.prepared=prepared;self.stadium=stadium
-        self.backupRoutes=backupRoutes ?? replay.backupRoutes;self.officialRecordLabel=officialRecordLabel
+        sampleActors = replay.actorSampler(sprites, backupRoutes: backupRoutes ?? replay.backupRoutes)
+        if case .homeRun(let event) = replay { homeRunFenceTime = event.fenceCrossedAt }
+        else { homeRunFenceTime = nil }
+        self.officialRecordLabel = officialRecordLabel
         boardCamera = hasInningBoard ? InplayBoardCamera() : nil
         super.init(size:layout.sceneSize)
         scaleMode = .aspectFit;backgroundColor=UIColor(GameTheme.board);addChild(content)
@@ -3968,7 +4038,7 @@ enum InplayFairCamera {
         dress.zPosition = 10;content.addChild(dress);stadiumDress=dress
         if !hasInningBoard { installStandaloneBoard(frame: scoreFrame, text: scoreText) }
         target.strokeColor=UIColor(GameTheme.gold).withAlphaComponent(0.8);target.lineWidth=1;target.zPosition=2;content.addChild(target)
-        for _ in replay.actors(sprites,time:0,reduced:false,finished:false,backupRoutes:self.backupRoutes) {let node=ActorNode();actors.append(node);content.addChild(node.root)}
+        for _ in sampleActors(0, false, false) {let node=ActorNode();actors.append(node);content.addChild(node.root)}
         discardedBat.zPosition = 850
         discardedBat.name = "releasedBat"
         discardedBat.anchorPoint = HitRunArt.pivot
@@ -4183,7 +4253,7 @@ enum InplayFairCamera {
     func display(time:Double,finished:Bool) {
         hasDisplayedFrame = true
         displayedTime=time
-        let samples=replay.actors(sprites,time:time,reduced:reduced,finished:finished,backupRoutes:backupRoutes)
+        let samples = sampleActors(time, reduced, finished)
         updateActors(samples)
         let ballVisible:Bool
         switch replay {
@@ -4208,7 +4278,8 @@ enum InplayFairCamera {
         ball.position = convertPoint(point)
         let look = InplayBallLook.frame(replay, at: time, size: size, ball: point, actors: samples,
                                         leftIndex: leftIndex, swingLeft: swingLeft,
-                                        reduced: effectsReduced || reduced || finished || !ballVisible)
+                                        reduced: effectsReduced || reduced || finished || !ballVisible,
+                                        homeRunFenceTime: homeRunFenceTime)
         updateBall(look)
         updateCamera(at: time, ball: point, finished: finished)
         result.isHidden = !finished || result.children.isEmpty
