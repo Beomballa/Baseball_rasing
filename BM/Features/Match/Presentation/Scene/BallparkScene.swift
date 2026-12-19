@@ -12,6 +12,8 @@ import SwiftUI
     private let catcher = SKSpriteNode()
     private let mitt = SKSpriteNode()
     private var pitcherFrames: [SKTexture] = []
+    private var swingLook: (appearance: PlayerAppearance, number: Int, left: Bool)?
+    private var swingImpact: CGPoint?
     private var batterFrames: [SKTexture] = []
     private var catcherFrames: [SKTexture] = []
     private var mittFrames: [SKTexture] = []
@@ -84,19 +86,20 @@ import SwiftUI
         let completion: (@MainActor () -> Void)?
     }
     private var contactFlight: ContactFlight?
-    private var foulFlight: (startedAt: Double, origin: CGPoint, right: Bool, bunt: Bool, reduced: Bool)?
+    private var foulFlight: InplayFoulTrace.Flight?
+    private var foulLanding: (@MainActor () -> Void)?
     private(set) var fieldHandoff: FieldContactHandoff?
     private var pitchFlight: PitchFlight?
     private var batterFlight: BatterFlight?
     private var batFinish: BatFinish?
     private var pitchReceipt: (deadline: Double, completion: (@MainActor () -> Void)?)?
 
-    #if DEBUG
-    var qaFoulTraceValue: String {
-        guard foulFlight != nil, !ball.isHidden else { return "" }
-        return "\(ball.position.x)/\(ball.position.y)/\(!foulTrail.isHidden)"
+    /// The same delivery clock owns contact, the field cut and the call.
+    func followFoul(onLanding: @escaping @MainActor () -> Void) -> InplayFoulTrace.Flight? {
+        guard let foulFlight else { return nil }
+        foulLanding = onLanding
+        return foulFlight
     }
-    #endif
 
     /// 입력 시간표과 시간이 뒤로 흐르지 않는 동일한 경과 시간 기준를 사용해 프레임마다 연출을 진행한다.
     override func update(_ currentTime: TimeInterval) {
@@ -248,12 +251,17 @@ import SwiftUI
         if let finish = batFinish, now >= finish.at {
             batFinish = nil
             batterFlight = nil
+            let hit = finish.play != nil || finish.homeRun != nil || ["파울", "안타", "홈런", "범타"].contains(finish.outcome)
+            if hit, finish.action == "swing", swingLook != nil, contactAt > 0, !failedCatch, !bodyHit {
+                swingImpact = CGPoint(x: destination.x / size.width, y: 1 - destination.y / size.height)
+            }
+            let origin = swingImpact ?? MatchPresentation.batContact(action: finish.action)
             if finish.action != "watch" { batterPose(finish.action == "bunt" ? 5 : 2) }
             if finish.action == "swing" { batRecovery = now }
             if finish.action == "watch" { batterPose(0) }
             if finish.play != nil || finish.homeRun != nil {
                 startContact(
-                    finish.play, homeRun: finish.homeRun, origin: MatchPresentation.batContact(action: finish.action),
+                    finish.play, homeRun: finish.homeRun, origin: origin,
                     reduced: finish.reduced, arrival: finish.arrival, completion: finish.completion, startedAt: now)
             } else {
                 pitchStage = .received
@@ -261,7 +269,7 @@ import SwiftUI
                 if failedCatch || bodyHit {
                     showMissedCatch(reduced: finish.reduced)
                 } else if finish.outcome == "파울" {
-                    startFoul(origin: MatchPresentation.batContact(action: finish.action),
+                    startFoul(origin: origin,
                               bunt: finish.action == "bunt", reduced: finish.reduced, now: now)
                 } else if ["안타", "홈런", "범타"].contains(finish.outcome) {
                     GameSound.shared.contact()
@@ -272,8 +280,7 @@ import SwiftUI
                 if ["안타", "홈런", "범타"].contains(finish.outcome) {
                     ball.removeAllActions()
                     receivedBall.isHidden = true
-                    let barrel = MatchPresentation.batContact(action: finish.action)
-                    ball.position = point(barrel.x, barrel.y)
+                    ball.position = point(origin.x, origin.y)
                     ball.isHidden = false
                     ball.run(
                         .sequence([
@@ -302,13 +309,22 @@ import SwiftUI
         ball.removeAllActions()
         receivedBall.isHidden = true
         // With no saved direction, use a consistent camera-relative presentation.
-        foulFlight = (now, origin, origin.x >= 0.5, bunt, reduced)
+        foulFlight = .init(startedAt: now, origin: origin, right: origin.x >= 0.5, bunt: bunt,
+                           reduced: InplayFoulTrace.reducedMotion(system: reduced))
         GameSound.shared.contact()
     }
 
     private func advanceFoulFlight(at now: Double) {
         guard let flight = foulFlight else { return }
-        guard let sample = InplayFoulTrace.sample(at: now - flight.startedAt, from: flight.origin,
+        let elapsed = now - flight.startedAt
+        if elapsed >= InplayFoulTrace.duration, let landing = foulLanding {
+            foulLanding = nil
+            if let receipt = pitchReceipt {
+                pitchReceipt = (max(receipt.deadline, now + InplayFoulTrace.hold), receipt.completion)
+            }
+            landing()
+        }
+        guard let sample = InplayFoulTrace.sample(at: elapsed, from: flight.origin,
                       towardRight: flight.right, bunt: flight.bunt, reduced: flight.reduced) else {
             foulFlight = nil
             foulTrail.isHidden = true
@@ -372,7 +388,8 @@ import SwiftUI
     /// 기존 연출을 취소하고 현재 선수·투타 시점의 배경과 도트 자산을 구성한다.
     func configure(
         hand: String, kit: Int, role: PlayerRole = .pitcher, appearance: PlayerAppearance? = nil, jerseyNumber: Int = 1,
-        batterSide: OpponentBatterSide = .left
+        batterSide: OpponentBatterSide = .left, opponent: InplayColors? = nil, cast: InplayCast = InplayCast(),
+        teammateBatter: InplayIdentity? = nil, delivery: FullBodyPitcherNode.Usage = .game
     ) {
         cancelDelivery()
         self.hand = hand
@@ -397,23 +414,29 @@ import SwiftUI
         field.xScale = role == .pitcher && hand == "left" ? -1 : 1
         addChild(field)
         let style = appearance ?? PlayerAppearance(kit: kit)
+        swingLook = nil
+        if role == .batter, let left = cast.batterLeft {
+            swingLook = (teammateBatter?.appearance ?? style, teammateBatter == nil ? jerseyNumber : -1, left)
+        }
         if role == .batter {
-            addBackgroundFielders(appearance: style)
+            addBackgroundFielders(appearance: style, cast: cast)
         }
         _ = BatterPlantMotion.geometry(progress: 0)
-        let nativePitcher = FullBodyPitcherNode(role:role,appearance:style,number:jerseyNumber,hand:hand)
+        let nativePitcher = FullBodyPitcherNode(role: role, appearance: style, number: jerseyNumber, hand: hand,
+            opponent: role == .batter ? opponent : nil, usage: delivery)
         pitcherFrames = nativePitcher != nil ? [] :
             role == .pitcher
             ? PlayerMotionArt.textures(role: role, appearance: style, number: jerseyNumber, hand: hand)
             : OpponentMotionArt.textures(
                 "opponent-pitcher-v52", columns: 4, rows: 2, ownKit: style.uniformColor,
-                teamColor: style.opponentUniformColor, style: style.opponentUniformStyle)
+                teamColor: style.opponentUniformColor, style: style.opponentUniformStyle, colors: opponent)
         batterFrames =
             role == .batter
-            ? PlayerMotionArt.textures(role: role, appearance: style, number: jerseyNumber, hand: hand)
+            ? PlayerMotionArt.textures(role: role, appearance: teammateBatter?.appearance ?? style,
+                                       number: teammateBatter == nil ? jerseyNumber : teammateBatter?.number, hand: hand)
             : OpponentMotionArt.textures(
                 "opponent-batter-v116", columns: 3, rows: 2, ownKit: style.uniformColor,
-                teamColor: style.opponentUniformColor, style: style.opponentUniformStyle, mirrored: batterSide == .right)
+                teamColor: style.opponentUniformColor, style: style.opponentUniformStyle, mirrored: batterSide == .right, colors: opponent)
         catcherFrames = OpponentMotionArt.textures(
             "catcher-parts", columns: 2, rows: 2, ownKit: style.uniformColor, opponent: false,
             teamColor: role == .pitcher ? style.uniformColor : style.opponentUniformColor,
@@ -544,17 +567,22 @@ import SwiftUI
     }
     func setAutomaticRunner(_ profile: FieldRunnerProfile?, battingOwn: Bool, appearance: PlayerAppearance, number: Int) {
         childNode(withName: "automaticRunner-2")?.removeFromParent()
-        guard ready, let profile, let sample = FieldRasterArt.samples(FieldSpriteMotion(facing: .south, stage: .ready), kind: "runner", left: false).first,
+        let look = profile.flatMap { runner in
+            runner.own ? appearance : runner.id.map { InplayIdentity.career($0, teamID: "").appearance }
+        }
+        let colors = InplayColors(look)
+        let lead = FieldSpriteAnimation.lead(at: 2)
+        guard ready, let profile, let sample = FieldRasterArt.samples(lead, kind: "runner", left: false).first,
               let image = FieldRasterArt.image(sample,
                 kit: battingOwn ? appearance.uniformColor : appearance.opponentUniformColor,
-                skin: profile.own ? PlayerAppearance.skinColors[appearance.skin] : 0xefbe91,
-                hair: profile.own ? PlayerAppearance.hairColors[appearance.hair] : 0x263b48,
+                skin: colors.skin, hair: colors.hair,
                 number: profile.own ? number : 0, back: false,
                 style: battingOwn ? appearance.uniformStyle : appearance.opponentUniformStyle) else { return }
         let texture = SKTexture(image: image); texture.filteringMode = .nearest
         let node = SKSpriteNode(texture: texture), frame = sample.frame
         let height = size.width * 0.045
         node.name = "automaticRunner-2"
+        node.yScale = 1 - lead.runnerCompression
         node.anchorPoint = CGPoint(x: frame.pivot[0] / frame.rect[2], y: 1 - frame.pivot[1] / frame.rect[3])
         node.size = CGSize(width: height * frame.rect[2] / frame.rect[3], height: height)
         node.position = role == .batter ? point(0.571, 0.233) : point(0.5, 0.26)
@@ -562,16 +590,15 @@ import SwiftUI
     }
 
 
-    private func addBackgroundFielders(appearance: PlayerAppearance) {
+    private func addBackgroundFielders(appearance: PlayerAppearance, cast: InplayCast) {
         let motion = FieldSpriteMotion(facing: .south, stage: .ready)
-        guard let sample = FieldRasterArt.samples(motion, kind: "fielder", left: false).first,
-            let image = FieldRasterArt.image(
-                sample, kit: appearance.opponentUniformColor, skin: 0xefbe91, hair: 0x263b48, number: 0, back: false,
-                style: appearance.opponentUniformStyle)
-        else { return }
-        let texture = SKTexture(image: image)
-        texture.filteringMode = .nearest
+        guard let sample = FieldRasterArt.samples(motion, kind: "fielder", left: false).first else { return }
         for (index, placement) in [(0.105, 0.295, 0.075), (0.637, 0.245, 0.045), (0.925, 0.295, 0.075)].enumerated() {
+            let colors = InplayColors(cast.defense[["LF", "CF", "RF"][index]]?.appearance)
+            guard let image = FieldRasterArt.image(sample, kit: appearance.opponentUniformColor,
+                skin: colors.skin, hair: colors.hair, number: 0, back: false, style: appearance.opponentUniformStyle) else { continue }
+            let texture = SKTexture(image: image)
+            texture.filteringMode = .nearest
             let height = size.width * placement.2
             let frame = sample.frame
             let node = SKSpriteNode(texture: texture)
@@ -643,7 +670,25 @@ import SwiftUI
             y: (1 - pose.hand.y - pitcher.anchorPoint.y) * pitcher.size.height)
         return pitcher.convert(local, to: self)
     }
+    private func displaySwing(_ phase: Double) -> Bool {
+        guard let look = swingLook else { return false }
+        let frame = HitRunFrame.swing(left: look.left, phase: phase)
+        guard let art = HitRunArt.resolve(frame, appearance: look.appearance, number: look.number) else { return false }
+        // The barrel, not the centre of the sheet, meets the existing contact point.
+        let impact = MatchPresentation.batContact(action: "swing")
+        let unit = size.width * HitRunArt.closeUnit
+        let barrel = HitRunArt.barrel(left: look.left)
+        batter.texture = art.texture
+        batter.warpGeometry = swingImpact.flatMap { frame.contactGrid(from: impact, to: $0) }
+        batter.anchorPoint = HitRunArt.pivot
+        batter.xScale = 1
+        batter.size = CGSize(width: 160 * unit, height: 144 * unit)
+        batter.position = point(impact.x - barrel.x * unit / size.width, impact.y + barrel.y * unit / size.height)
+        return true
+    }
+
     private func batterMotion(_ phase: Double) {
+        if displaySwing(phase) { return }
         let pose = BatterSequencePose(phase: phase)
         batterPose(pose.frame)
         if pose.frame == 1 { batter.warpGeometry = BatterPlantMotion.geometry(progress: pose.plant) }
@@ -652,6 +697,7 @@ import SwiftUI
         batter.position.x += pose.travel * size.width * direction
     }
     private func batterPose(_ frame: Int) {
+        if frame < 4 && displaySwing(Double(frame)) { return }
         guard batterFrames.indices.contains(frame) else { return }
         batter.texture = batterFrames[frame]
         batter.warpGeometry = nil
@@ -674,6 +720,7 @@ import SwiftUI
         failedCatch = false; bodyHit = false
         contactFlight = nil
         foulFlight = nil
+        foulLanding = nil
         foulTrail.isHidden = true
         fieldHandoff = nil
         pitchFlight = nil
@@ -682,6 +729,7 @@ import SwiftUI
         pendingBatDecision = nil
         pitchReceipt = nil
         contactAt = 0
+        swingImpact = nil
         preparationPhase = 0
         pitchWindup = nil
         preparationTimeline = nil

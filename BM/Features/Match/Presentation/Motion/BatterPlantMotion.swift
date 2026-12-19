@@ -1,4 +1,5 @@
 import SpriteKit
+import SwiftUI
 
 /// 같은 시계에서 준비→로드→착지→접촉→마무리를 전진시킨다. 판정 시각은 호출자가 유지한다.
 struct BatterSequencePose {
@@ -42,5 +43,236 @@ struct BatterSequencePose {
     /// 진행률을 0~1로 제한해 미리 만든 25단계 착지 격자 중 하나를 반환한다.
     static func geometry(progress: Double) -> SKWarpGeometryGrid {
         frames[Int((min(1, max(0, progress)) * 24).rounded())]
+    }
+}
+
+/// Atlas indices are display samples only. A seek anywhere in a saved play must give the same pose.
+struct HitRunFrame: Equatable {
+    let left: Bool
+    let index: Int
+    var leavingBox: Double = 0
+    var batAge: Double? = nil
+
+    static func swing(left: Bool, phase: Double) -> Self {
+        let t = min(3, max(0, phase))
+        let index = t < 2 ? Int(t * 8) : 16 + Int((t - 2) * 10)
+        return Self(left: left, index: index)
+    }
+
+    /// Only the exposed bat extends beyond columns 52/108 in the two contact frames.
+    /// Keep the hands, uniform and planted feet fixed while reaching the pitch.
+    @MainActor func contactGrid(from base: CGPoint, to target: CGPoint) -> SKWarpGeometryGrid? {
+        guard index == 16 || index == 17 else { return nil }
+        let hinge = left ? 52.0 : 108.0
+        let tip = 80 + HitRunArt.barrel(left: left).x
+        let direction = left ? -1.0 : 1.0
+        let reach = max(6, abs(tip - hinge) + direction * (target.x - base.x) / HitRunArt.closeUnit)
+        let rise = (base.y - target.y) / HitRunArt.closeUnit
+        // Preserve the bat length on inside pitches. Fade back on the follow-through.
+        let length = min(37, hypot(reach, rise))
+        let weight = index == 16 ? 1.0 : 0.5
+        var source: [SIMD2<Float>] = [], result: [SIMD2<Float>] = []
+        for y in [0.0, 1.0] {
+            for x in [0.0, hinge, 160.0] {
+                let exposed = max(0, direction * (x - hinge))
+                let normalized = SIMD2(Float(x / 160), Float(y))
+                source.append(normalized)
+                let dx = direction * exposed * (reach / length - 1) * weight
+                let dy = exposed * rise / length * weight
+                result.append(normalized + SIMD2(Float(dx / 160), Float(dy / 144)))
+            }
+        }
+        return SKWarpGeometryGrid(columns: 2, rows: 1, sourcePositions: source, destinationPositions: result)
+    }
+
+    static func field(_ runner: DetailedRunner, left: Bool, homeRun: Bool, time: Double,
+                      motion: FieldSpriteMotion, reduced: Bool) -> Self? {
+        guard !reduced, runner.from == 0, runner.destination >= 1,
+              let first = runner.nodes.firstIndex(where: { $0.point == DetailedFieldRules.bases[1] }),
+              first > 0, motion.runnerPose != .slide else { return nil }
+        let touch = runner.nodes[first].at
+        let start = runner.nodes.prefix(first).last(where: { $0.point == DetailedFieldRules.bases[0] })?.at ?? 0
+        guard touch > start else { return nil }
+        // Use the saved delay for the high finish. A homer holds the gaze into the first short step.
+        let drop = min(touch * 0.42, homeRun ? max(left ? 0.86 : 0.94, start) : max(left ? 0.49 : 0.55, start))
+        let finish = min(0.32, drop * 0.74)
+        if time < finish {
+            return swing(left: left, phase: 2 + max(0, time) / finish)
+        }
+        if time < drop {
+            let progress = (time - finish) / (drop - finish)
+            let lower = homeRun ? pow(progress, 2.5) : progress
+            return Self(left: left, index: 26 + Int((lower * 6).rounded()))
+        }
+        let age = time - drop
+        let launch = min(homeRun ? 0.46 : 0.36, (touch - drop) * 0.5)
+        if age < launch {
+            let p = age / launch
+            return Self(left: left, index: 33 + min(9, Int(10 * p)), leavingBox: p * p * (3 - 2 * p), batAge: age)
+        }
+        // From second onward the existing eight-direction runner owns slides and home plate.
+        if runner.destination > 1, let second = runner.arrival(at: 2), time >= second - 0.12 { return nil }
+        if time >= touch && motion.runnerPose == .settled {
+            return Self(left: left, index: 108, leavingBox: 1)
+        }
+        // Land on a planted sample at first. Never restart the gait at a corner.
+        let cycles = max(1, ((touch - drop - launch) * (homeRun ? 1.53 : 2.06)).rounded())
+        let delta = time - touch
+        // Match the cubic overrun of the foot. Slow to zero without a second push off the bag.
+        let p = motion.arrivalProgress
+        let elapsed = motion.runnerPose == .decelerate ? delta * (1 - p + p * p / 3) : delta
+        // Ease the inside foot through the bag and recover the same cadence on the exit.
+        // The phase at contact and the clock on either side of this step are unchanged.
+        let stepTime = (touch - drop - launch) / (2 * cycles)
+        // Open the torso on the approach step, not after the foot has landed.
+        let approach = min(0.42, 1.6 * stepTime)
+        let window = delta < 0 ? approach : stepTime
+        let corner = runner.destination > 1 ? max(0, 1 - abs(delta) / window) : 0
+        let cadence = elapsed * (1 - 0.42 * corner * corner)
+        let phase = cadence * cycles / (touch - drop - launch) + 0.09
+        let step = Int((phase - floor(phase)) * 16)
+        let startFrame: Int
+        let turn = min(0.24, stepTime)
+        if runner.destination > 1 && delta >= -approach { startFrame = delta < turn ? 75 : 91 }
+        else { startFrame = homeRun && age > launch + 2 * stepTime ? 59 : 43 }
+        return Self(left: left, index: startFrame + min(15, step), leavingBox: 1, batAge: age < 1.4 ? age : nil)
+    }
+
+    // Keep both camera paths aligned to the same pivot. Only the rendered foot moves out of the box.
+    func foot(at point: FieldPoint, size: CGSize) -> CGPoint {
+        let box = InplayFieldProjection.point(.init(x: left ? 1.8 : -1.8, y: -0.7), size: size)
+        let runner = InplayFieldProjection.point(point, size: size)
+        // A left-handed hitter starts on the first-base side of the saved home origin.
+        // Join the route tangentially instead of stepping back toward the plate.
+        var targetX = runner.x
+        if left, point.y < DetailedFieldRules.bases[1].y {
+            let home = InplayFieldProjection.point(DetailedFieldRules.bases[0], size: size)
+            let lead = box.x - home.x
+            let advance = max(0, runner.x - home.x)
+            if advance < 2 * lead { targetX = box.x + advance * advance / (4 * lead) }
+        }
+        return CGPoint(x: box.x + (targetX - box.x) * leavingBox, y: box.y + (runner.y - box.y) * leavingBox)
+    }
+
+    func bat(size: CGSize) -> (point: CGPoint, angle: Double, alpha: Double, scale: Double)? {
+        guard let age = batAge else { return nil }
+        let origin = footOfBox(size)
+        let u = InplayFieldProjection.actorScale(.init(x: 0, y: 0), size: size) * 0.18
+        let t = min(1, age / 0.41), sign = left ? -1.0 : 1.0
+        let x = sign * 7 + (left ? -74 : 13) * t
+        let y = -93 + (left ? 102 : 79) * pow(t, 1.46) - 4 * sin(.pi * min(1, max(0, (age - 0.41) / 0.15)))
+        let angle = sign * (-2.19 - (left ? 0.87 : 0.79) * t) + (left ? .pi : 0)
+        let length = 1 - (left ? 0.32 : 0.375) * t * t * (3 - 2 * t)
+        return (CGPoint(x: origin.x + x * u, y: origin.y + y * u), angle, min(1, (1.4 - age) * 3), length)
+    }
+
+    private func footOfBox(_ size: CGSize) -> CGPoint {
+        InplayFieldProjection.point(.init(x: left ? 1.8 : -1.8, y: -0.7), size: size)
+    }
+}
+
+/// The v09 sheet stores a material index per pixel. Hair shape is independent of the batting side.
+/// Slots 160...189 are the two 3×5 number masks, painted underneath the swinging arms.
+@MainActor final class HitRunArt {
+    static let pivot = CGPoint(x: 0.5, y: 11.0 / 144)
+    static let closeUnit = 0.0052
+    static func barrel(left: Bool) -> CGPoint {
+        CGPoint(x: left ? -53.9123 : 54.8, y: left ? 41.49 : 47.5)
+    }
+
+    static func fieldContact(left: Bool, size: CGSize) -> CGPoint {
+        let stance = ManagerBatterPresentation.stance(for: left ? .left : .right)
+        let foot = InplayFieldProjection.point(stance, size: size)
+        let scale = InplayFieldProjection.actorScale(stance, size: size)
+        let unit = rect(foot: foot, scale: scale).width / 160
+        let tip = barrel(left: left)
+        return CGPoint(x: foot.x + tip.x * unit, y: foot.y - tip.y * unit)
+    }
+
+    static func rect(foot: CGPoint, scale: Double) -> CGRect {
+        let unit = 0.36 * scale
+        return CGRect(x: foot.x - 80 * unit, y: foot.y - 133 * unit, width: 160 * unit, height: 144 * unit)
+    }
+    private static let cache = NSCache<NSString, HitRunArt>()
+    private static let sheet: [UInt8]? = {
+        guard let url = Bundle.main.url(forResource: "batter-inplay-v09", withExtension: "png", subdirectory: "MatchArt"),
+              let image = UIImage(contentsOfFile: url.path)?.cgImage,
+              image.width == 2560, image.height == 4032, image.bitsPerPixel == 8,
+              image.bytesPerRow == image.width, let data = image.dataProvider?.data,
+              CFDataGetLength(data) == image.width * image.height,
+              let bytes = CFDataGetBytePtr(data) else { return nil }
+        return Array(UnsafeBufferPointer(start: bytes, count: image.width * image.height))
+    }()
+
+    let image: UIImage
+    lazy var texture: SKTexture = {
+        let t = SKTexture(image: image)
+        t.filteringMode = .nearest
+        return t
+    }()
+    // The close-up keeps hard pixel edges. A separate field sampler avoids losing
+    // thin contours as the runner shrinks, without mutating a live batting node.
+    lazy var fieldTexture: SKTexture = {
+        let texture = SKTexture(image: image)
+        texture.filteringMode = .linear
+        return texture
+    }()
+    private init(_ image: UIImage) { self.image = image }
+
+    static func resolve(_ frame: HitRunFrame, appearance: PlayerAppearance, number: Int) -> HitRunArt? {
+        resolve(frame, colors: InplayColors(appearance), number: number, kit: appearance.uniformColor,
+                style: appearance.uniformStyle)
+    }
+
+    static func resolve(_ frame: HitRunFrame, colors: InplayColors, number: Int, kit: Int, style: GameUniformStyle?) -> HitRunArt? {
+        guard let sheet, (0...108).contains(frame.index) else { return nil }
+        let group = ((colors.cut ?? 0) >= 4 ? 2 : 0) + (frame.left ? 1 : 0)
+        let key = "\(group):\(frame.index):\(colors.key):\(number):\(kit):\(style?.id ?? "")" as NSString
+        if let value = cache.object(forKey: key) { return value }
+        let palette = makePalette(colors: colors, number: number, kit: kit, style: style)
+        let start = (group * 7 + frame.index / 16) * 144 * 2560 + frame.index % 16 * 160
+        var pixels = [UInt32](repeating: 0, count: 160 * 144)
+        for y in 0..<144 {
+            for x in 0..<160 {
+                pixels[y * 160 + x] = palette[Int(sheet[start + y * 2560 + x])]
+            }
+        }
+        let data = pixels.withUnsafeBytes { Data($0) }
+        guard let provider = CGDataProvider(data: data as CFData),
+              let cg = CGImage(width: 160, height: 144, bitsPerComponent: 8, bitsPerPixel: 32,
+                  bytesPerRow: 640, space: CGColorSpaceCreateDeviceRGB(),
+                  bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                  provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent) else { return nil }
+        let result = HitRunArt(UIImage(cgImage: cg))
+        cache.totalCostLimit = 16 * 1024 * 1024
+        cache.setObject(result, forKey: key, cost: data.count * 3)
+        return result
+    }
+
+    private static func makePalette(colors: InplayColors, number: Int, kit: Int, style: GameUniformStyle?) -> [UInt32] {
+        func color(_ hex: Int, _ light: Double = 1) -> UInt32 {
+            func channel(_ shift: Int) -> UInt32 { UInt32(min(255, Double((hex >> shift) & 255) * light)) }
+            return channel(16) | channel(8) << 8 | channel(0) << 16 | 0xff000000
+        }
+        var table = [UInt32](repeating: 0, count: 256)
+        let jersey = style?.body ?? kit
+        for i in 0..<16 {
+            let t = Double(i) / 15
+            if i < 15 { table[i + 1] = color(i < 4 ? 0x0b1621 : 0xfffaec, i < 4 ? 0.6 + 3 * t : t) }
+            table[16 + i] = color(jersey, 0.37 + t * 1.18)
+            table[32 + i] = color(style?.cap ?? kit, 0.4 + t * 1.25)
+            table[48 + i] = color(colors.hair, 0.35 + t * 1.35)
+            table[64 + i] = color(0xffb653, t * 1.35)
+            table[80 + i] = color(style?.pants ?? 0xfff4df, t * 1.05)
+            table[96 + i] = color(colors.skin, t)
+        }
+        let digits = [0o75557,0o26227,0o71747,0o71717,0o55711,0o74717,0o74757,0o71111,0o75757,0o75717]
+        for i in 0..<30 {
+            let digit = i < 15 ? number / 10 : number % 10
+            let visible = (0...99).contains(number) && (i >= 15 || number >= 10)
+            let ink = visible && digits[digit] & (1 << (14 - i % 15)) != 0
+            table[160 + i] = color(ink ? style?.ink ?? 0xfff6dc : jersey)
+        }
+        return table
     }
 }

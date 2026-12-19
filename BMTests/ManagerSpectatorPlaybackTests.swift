@@ -25,6 +25,32 @@ import XCTest
         XCTAssertEqual(first.balls, 0); XCTAssertEqual(first.strikes, 0)
     }
 
+    func testRosterIdentityFollowsThePlayerAcrossTeamsAndPreservesTheGame() throws {
+        let game = try preparedGame()
+        let before = game
+        let original = try XCTUnwrap(game.away.players.first)
+        var moved = original
+        moved.teamID = game.home.teamID
+        moved.number = 99
+        let a = InplayIdentity.manager(original, away: true)
+        let b = InplayIdentity.manager(moved)
+        XCTAssertEqual(a.id, b.id)
+        XCTAssertEqual(InplayColors(a.appearance), InplayColors(b.appearance))
+        XCTAssertEqual(a.appearance.eyeShape, b.appearance.eyeShape)
+        XCTAssertEqual(b.appearance, ManagerRosterPortrait.appearance(moved))
+        XCTAssertEqual(b.number, 99)
+        XCTAssertNotEqual(a.appearance.uniformTeamID, b.appearance.uniformTeamID)
+        let cast = InplayCast.manager(game: game, event: nil, batting: game.away, defending: game.home)
+        XCTAssertEqual(cast.defense.count, 9)
+        for (position, id) in game.home.lineup.defense {
+            guard position != "P" else { continue }
+            let player = try XCTUnwrap(game.home.player(id))
+            XCTAssertEqual(cast.defense[position]?.appearance, ManagerRosterPortrait.appearance(player))
+            XCTAssertEqual(cast.defense[position]?.number, player.number)
+        }
+        XCTAssertEqual(game, before)
+    }
+
     private func preparedGame() throws -> ManagerMatchGame {
         let career = ManagerCareer(id: UUID(uuidString: "A3610000-0000-4000-8000-000000000001")!, name: "표시 검증",
             teamID: "pro-stars", leagueID: "domestic-first", startDate: "2026-04-01", gameDate: "2026-04-01")
@@ -425,7 +451,7 @@ import XCTest
         let before = [(0, 0), (1, 0), (1, 1), (1, 2), (1, 2), (2, 2)]
         let after = [(1, 0), (1, 1), (1, 2), (1, 2), (2, 2)]
         for index in pitches.indices {
-            let start = Double(index) * 1.6
+            let start = Double(index) * 1.6 + Double(pitches.prefix(index).filter { $0 == .foul }.count) * 1.2
             let ready = try XCTUnwrap(ManagerSpectatorPlayback.pitchFrame(of: sample.event, elapsed: start + 0.001))
             XCTAssertEqual(ready.index, index); XCTAssertEqual(ready.number, index + 1)
             XCTAssertEqual(ready.phase, .ready)
@@ -436,13 +462,13 @@ import XCTest
             XCTAssertEqual(flight.balls, ready.balls); XCTAssertEqual(flight.strikes, ready.strikes)
             XCTAssertGreaterThan(flight.localProgress, 0); XCTAssertLessThan(flight.localProgress, 1)
             if index < pitches.count - 1 {
-                let called = try XCTUnwrap(ManagerSpectatorPlayback.pitchFrame(of: sample.event, elapsed: start + 0.901))
+                let called = try XCTUnwrap(ManagerSpectatorPlayback.pitchFrame(of: sample.event, elapsed: start + (pitches[index] == .foul ? 2.101 : 0.901)))
                 XCTAssertEqual(called.phase, .call)
                 XCTAssertEqual(called.balls, after[index].0); XCTAssertEqual(called.strikes, after[index].1)
             }
         }
-        XCTAssertEqual(ManagerSpectatorPlayback.pitchSequenceOffset(of: sample.event), 8.9, accuracy: 0.000001)
-        XCTAssertEqual(ManagerSpectatorPlayback.totalDuration(of: sample.event), 14.9, accuracy: 0.000001)
+        XCTAssertEqual(ManagerSpectatorPlayback.pitchSequenceOffset(of: sample.event), 11.3, accuracy: 0.000001)
+        XCTAssertEqual(ManagerSpectatorPlayback.totalDuration(of: sample.event), 17.3, accuracy: 0.000001)
         XCTAssertEqual(sample.game, original)
     }
 
@@ -450,7 +476,7 @@ import XCTest
         let pitches = [ManagerMatchPitch.calledStrike, .calledStrike] + Array(repeating: .foul, count: 9) + [.swingingStrike]
         let sample = try sequence(pitches, outcome: .strikeout)
         for index in 2..<pitches.count - 1 {
-            let frame = try XCTUnwrap(ManagerSpectatorPlayback.pitchFrame(of: sample.event, elapsed: Double(index) * 1.6 + 0.901))
+            let frame = try XCTUnwrap(ManagerSpectatorPlayback.pitchFrame(of: sample.event, elapsed: 3.2 + Double(index - 2) * 2.8 + 2.101))
             XCTAssertEqual(frame.number, index + 1); XCTAssertEqual(frame.phase, .call)
             XCTAssertEqual(frame.balls, 0); XCTAssertEqual(frame.strikes, 2); XCTAssertEqual(frame.caption, "파울")
         }
@@ -460,20 +486,42 @@ import XCTest
         XCTAssertEqual(cues.filter { $0.kind == .call(.strikeout) }.count, 1)
     }
 
+    func testClockNeverRewindsOrJumpsOverTheFoulAtFourTimesSpeed() throws {
+        let sample = try sequence([.foul, .ball, .inPlay], outcome: .homeRun)
+        for rate in [1.0, 2.0, 4.0] {
+            XCTAssertEqual(ManagerSpectatorPlayback.displayStep(from: 4, to: 4.016, rate: rate), 0.016 * rate, accuracy: 0.00001)
+            var t = 0.89
+            var samples = 0
+            for _ in 0..<11 {
+                t += ManagerSpectatorPlayback.displayStep(from: 4, to: 4.5, rate: rate)
+                if let at = ManagerSpectatorPlayback.pitchFrame(of: sample.event, elapsed: t)?.foulElapsed,
+                   at > 0, at < InplayFoulTrace.duration { samples += 1 }
+            }
+            XCTAssertGreaterThanOrEqual(samples, 2)
+            XCTAssertEqual(ManagerSpectatorPlayback.pitchFrame(of: sample.event, elapsed: t)?.number, 2)
+            XCTAssertEqual(ManagerSpectatorPlayback.displayStep(from: 4, to: 3.5, rate: rate), 0)
+        }
+    }
+
     func testFoulTraceUsesOnlySavedFoulCallAndResetsAtTheNextPitch() throws {
         let sample = try sequence([.foul, .foul, .foul, .swingingStrike], outcome: .strikeout)
         let saved = sample.game
         for index in 0...2 {
-            let start = Double(index) * 1.6
+            let start = Double(index) * 2.8
             let flight = try XCTUnwrap(ManagerSpectatorPlayback.pitchFrame(of: sample.event, elapsed: start + 0.8))
-            let call = try XCTUnwrap(ManagerSpectatorPlayback.pitchFrame(of: sample.event, elapsed: start + 1.25))
-            let next = try XCTUnwrap(ManagerSpectatorPlayback.pitchFrame(of: sample.event, elapsed: start + 1.65))
+            let tracking = try XCTUnwrap(ManagerSpectatorPlayback.pitchFrame(of: sample.event, elapsed: start + 1.25))
+            XCTAssertEqual(tracking.phase, .tracking)
+            XCTAssertEqual(tracking.strikes, index)
+            XCTAssertEqual(tracking.caption, "타구 추적")
+            let call = try XCTUnwrap(ManagerSpectatorPlayback.pitchFrame(of: sample.event, elapsed: start + 2.25))
+            let next = try XCTUnwrap(ManagerSpectatorPlayback.pitchFrame(of: sample.event, elapsed: start + 2.85))
             XCTAssertNil(flight.foulElapsed)
-            XCTAssertEqual(try XCTUnwrap(call.foulElapsed), 0.35, accuracy: 0.000001)
+            XCTAssertEqual(call.phase, .call)
+            XCTAssertEqual(try XCTUnwrap(call.foulElapsed), 1.35, accuracy: 0.000001)
             XCTAssertEqual(call.strikes, min(2, index + 1))
             XCTAssertEqual(next.number, index + 2); XCTAssertNil(next.foulElapsed)
         }
-        let finish = try XCTUnwrap(ManagerSpectatorPlayback.pitchFrame(of: sample.event, elapsed: 5.94))
+        let finish = try XCTUnwrap(ManagerSpectatorPlayback.pitchFrame(of: sample.event, elapsed: 9.54))
         XCTAssertNil(finish.foulElapsed)
 
         // Terminal foul metadata is explicit. No unrelated strikeout is shown as contact.
@@ -486,9 +534,12 @@ import XCTest
         XCTAssertNil(ManagerSpectatorPlayback.pitchFrame(of: bunt, elapsed: 4.31)?.foulElapsed)
         bunt.tactics = ManagerEventTactics(battingTeamID: sample.game.away.teamID, pitchingTeamID: sample.game.home.teamID,
                                           batting: .balanced, pitching: .balanced, attack: .bunt, batterID: event.batterID)
-        let terminal = try XCTUnwrap(ManagerSpectatorPlayback.pitchFrame(of: bunt, elapsed: 4.31))
+        let tracking = try XCTUnwrap(ManagerSpectatorPlayback.pitchFrame(of: bunt, elapsed: 4.31))
+        XCTAssertEqual(tracking.phase, .tracking)
+        XCTAssertEqual(tracking.strikes, 2)
+        let terminal = try XCTUnwrap(ManagerSpectatorPlayback.pitchFrame(of: bunt, elapsed: 5.51))
         XCTAssertEqual(terminal.caption, "파울 번트 · 삼진")
-        XCTAssertEqual(try XCTUnwrap(terminal.foulElapsed), 0.21, accuracy: 0.000001)
+        XCTAssertEqual(try XCTUnwrap(terminal.foulElapsed), 1.41, accuracy: 0.000001)
         XCTAssertEqual(ManagerBatterPresentation.frame(pitch: terminal, result: .foul, reduced: true, bunt: true), 5)
         XCTAssertEqual(sample.game, saved)
     }

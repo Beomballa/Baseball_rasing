@@ -378,14 +378,16 @@ enum StadiumCrowdArt {
         private let protectedFrames: [CGRect]
 
         // The scoreboard and this layout use the same top-origin scene coordinates.
-        init(size: CGSize, scoreboardFrame: CGRect?) {
+        init(size: CGSize, scoreboardFrame: CGRect?, fixedBanner: CGRect? = nil) {
             let unit = size.width / 390
             let sky = CGRect(x: 4 * unit, y: 4 * unit, width: size.width - 8 * unit,
                              height: size.height * 0.32 - 4 * unit)
             let board = scoreboardFrame?.insetBy(dx: -Self.scoreboardClearance, dy: -Self.scoreboardClearance)
             let preferredBanner = CGRect(x: size.width * 0.24, y: size.height * 0.125 - 14,
                                          width: size.width * 0.52, height: 28)
-            if let board, preferredBanner.intersects(board) {
+            if let fixedBanner {
+                bannerFrame = fixedBanner
+            } else if let board, preferredBanner.intersects(board) {
                 let above = board.minY - preferredBanner.height - 1
                 let below = board.maxY + 1
                 let hasRoomAbove = above >= sky.minY
@@ -459,10 +461,12 @@ enum StadiumCrowdArt {
     var effectNodeCount: Int { effects.children.count }
     var floodlightCount: Int { floodlights.count }
     var animatedLightCount: Int { (lamps.map { $0 as SKNode } + floodlights).filter { $0.hasActions() }.count }
-    init(stadium: StadiumIdentity, size: CGSize, camera: Camera, hasVenueBackdrop: Bool = false, scoreboardFrame: CGRect? = nil) {
+    init(stadium: StadiumIdentity, size: CGSize, camera: Camera, hasVenueBackdrop: Bool = false,
+         scoreboardFrame: CGRect? = nil, bannerLayer: SKNode? = nil) {
         self.stadium = stadium
         fieldSize = size
-        homeRunLayout = camera == .field ? HomeRunLayout(size: size, scoreboardFrame: scoreboardFrame) : nil
+        let fixedBanner = bannerLayer == nil ? nil : scoreboardFrame.map { InplayScoreboardLayout.homeRunBanner(in: size, above: $0) }
+        homeRunLayout = camera == .field ? HomeRunLayout(size: size, scoreboardFrame: scoreboardFrame, fixedBanner: fixedBanner) : nil
         super.init()
         name = "stadiumDress-" + stadium.theme.title
         let y: CGFloat = camera == .pitcher ? 0.25 : camera == .batter ? 0.166 : 0.15
@@ -547,7 +551,7 @@ enum StadiumCrowdArt {
             let text = SKLabelNode(fontNamed: "Menlo-Bold")
             text.name = "home-run-banner-title"
             text.text = "HOME RUN"
-            text.fontSize = 18
+            text.fontSize = min(18, homeRunLayout.bannerFrame.height * 0.7)
             text.fontColor = UIColor(GameTheme.gold)
             text.verticalAlignmentMode = .center
             text.zPosition = 1
@@ -555,9 +559,9 @@ enum StadiumCrowdArt {
             homeRunSign.addChild(plate)
             homeRunSign.addChild(text)
             homeRunSign.position = CGPoint(x: homeRunLayout.bannerFrame.midX, y: size.height - homeRunLayout.bannerFrame.midY)
-            homeRunSign.zPosition = 3
+            homeRunSign.zPosition = bannerLayer == nil ? 3 : 20
             homeRunSign.isHidden = true
-            addChild(homeRunSign)
+            (bannerLayer ?? self).addChild(homeRunSign)
         }
         effects.zPosition = 2
         addChild(effects)

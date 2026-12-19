@@ -2364,7 +2364,7 @@ extension ManualMatchTests {
             }
 
             let game = BallparkScene(size: CGSize(width: 320, height: 339))
-            game.configure(hand: hand, kit: 1, appearance: appearance, jerseyNumber: 54)
+            game.configure(hand: hand, kit: 1, appearance: appearance, jerseyNumber: 54, delivery: .practice)
             game.setStadium(StadiumIdentity(homeTeamID: "pro-harbors"))
             let matchRig = try XCTUnwrap(game.childNode(withName: "//fullBodyPitcher") as? FullBodyPitcherNode)
             let matchSprite = try XCTUnwrap(matchRig.childNode(withName: "pitcherWholeBody") as? SKSpriteNode)
@@ -2436,5 +2436,125 @@ extension ManualMatchTests {
         let bytes=MemoryLayout<CareerGameView.Body>.size
         XCTAssertLessThanOrEqual(bytes,256,"이벤트/시트를 한 body 타입에 누적해 실기기 스택 사용을 키우지 않는다")
         let a=XCTAttachment(string:"CareerGameView.Body value storage: \(bytes) bytes");a.name="P15 body storage";a.lifetime = .keepAlways;add(a)
+    }
+}
+
+extension ManualMatchTests {
+    func testV7InplayCamerasFollowTheDisplayedHandAndHoldThePlant() throws {
+        for role in [PlayerRole.pitcher, .batter] {
+            for hand in ["right", "left"] {
+                let appearance = PlayerAppearance(kit: 1).wearing(teamID: "kbo-3", away: true)
+                let clip = try XCTUnwrap(FullBodyPitcherArt.prepareGame(role: role, appearance: appearance,
+                    number: 18, hand: hand, opponent: nil))
+                let track = try XCTUnwrap(clip.refined)
+                XCTAssertEqual(track.camera.file, role == .pitcher ? "pitcher-inplay-v7-back" : "pitcher-inplay-v7-front")
+                XCTAssertEqual(clip.textures.count, track.progress.count)
+                let release = try XCTUnwrap(track.progress.firstIndex(of: 1))
+                let plant = try XCTUnwrap(track.progress.firstIndex(of: 0.88))
+                for frame in track.camera.frames[plant...] {
+                    XCTAssertEqual(frame.leadFoot, track.camera.frames[plant].leadFoot)
+                }
+                let scene = BallparkScene(size: CGSize(width: 320, height: 340))
+                scene.configure(hand: hand, kit: 1, role: role, appearance: appearance, jerseyNumber: 18)
+                scene.setStadium(StadiumIdentity(homeTeamID: "pro-harbors"))
+                let view = SKView(frame: CGRect(origin: .zero, size: scene.size))
+                view.presentScene(scene)
+                defer { scene.cancelDelivery(); view.presentScene(nil) }
+                let rig = try XCTUnwrap(scene.childNode(withName: "//fullBodyPitcher") as? FullBodyPitcherNode)
+                let sprite = try XCTUnwrap(rig.childNode(withName: "pitcherWholeBody") as? SKSpriteNode)
+                let ball = try XCTUnwrap(scene.childNode(withName: "baseball"))
+                XCTAssertEqual(scene.children.filter { $0.name == "baseball" }.count, 1)
+                XCTAssertTrue(sprite.texture === clip.textures[0])
+                XCTAssertTrue(ball.isHidden)
+                let timeline = MatchInputTimeline(startedAt: 100, windup: 1.2, duration: 1.5)
+                if role == .batter {
+                    XCTAssertTrue(scene.demonstrate(reduceMotion: false, inputTimeline: timeline))
+                }
+                // A fixed sampling clock for visual inspection, independent of display refresh.
+                var images: [UIImage] = []
+                var origin = 0.0
+                for tick in 0..<72 {
+                    if role == .batter {
+                        scene.advanceDelivery(at: timeline.releaseAt + Double(tick - 36) / 30)
+                    } else if tick < 36 {
+                        scene.preparePitch(phase: ManualMatchRules.releaseCenter * Double(tick) / 36, reduced: false)
+                    } else if tick == 36 {
+                        XCTAssertTrue(scene.demonstrate(reduceMotion: false, flightDuration: 1, preparedRelease: true))
+                        origin = ProcessInfo.processInfo.systemUptime
+                    } else {
+                        scene.advanceDelivery(at: origin + Double(tick - 36) / 30)
+                    }
+                    if tick == 36 {
+                        XCTAssertEqual(rig.frameIndex, release)
+                        XCTAssertTrue(sprite.texture === clip.textures[release])
+                        XCTAssertFalse(ball.isHidden)
+                        let fingers = rig.convert(rig.handPoint, to: scene)
+                        XCTAssertEqual(ball.position.x, fingers.x, accuracy: 0.001)
+                        XCTAssertEqual(ball.position.y, fingers.y, accuracy: 0.001)
+                    }
+                    if tick == 22 {
+                        XCTAssertGreaterThan(rig.leadFoot.y, 6)
+                    }
+                    images.append(UIImage(cgImage: try XCTUnwrap(view.texture(from: scene)?.cgImage())))
+                }
+                let format = UIGraphicsImageRendererFormat()
+                format.scale = 1
+                let sheet = UIGraphicsImageRenderer(size: CGSize(width: 2560, height: 3060), format: format).image { ctx in
+                    ctx.cgContext.interpolationQuality = .none
+                    for (i, image) in images.enumerated() {
+                        image.draw(in: CGRect(x: i % 8 * 320, y: i / 8 * 340, width: 320, height: 340))
+                    }
+                }
+                let attachment = XCTAttachment(image: sheet, quality: .original)
+                attachment.name = "v7-\(role.rawValue)-\(hand)-30hz"
+                attachment.lifetime = .keepAlways
+                add(attachment)
+            }
+        }
+    }
+
+    func testV7TeamNumberAndOpponentMaterialsKeepTheirIdentities() throws {
+        let home = PlayerAppearance(kit: 1).wearing(teamID: "kbo-3", away: false)
+        let away = PlayerAppearance(kit: 1).wearing(teamID: "kbo-3", away: true)
+        func pixels(_ look: PlayerAppearance, _ number: Int, _ hand: String, _ opponent: InplayColors? = nil) throws -> Data {
+            let clip = try XCTUnwrap(FullBodyPitcherArt.prepareGame(role: opponent == nil ? .pitcher : .batter,
+                appearance: look, number: number, hand: hand, opponent: opponent))
+            let index = try XCTUnwrap(clip.refined?.progress.firstIndex(of: 1))
+            let image = try XCTUnwrap(clip.textures[index].cgImage())
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        for hand in ["left", "right"] {
+            let sample = try pixels(home, 18, hand)
+            XCTAssertNotEqual(sample, try pixels(home, 54, hand))
+            XCTAssertNotEqual(sample, try pixels(away, 18, hand))
+            var rival = away
+            rival.skin = (away.skin + 1) % PlayerAppearance.skinColors.count
+            XCTAssertNotEqual(try pixels(home, 18, hand, InplayColors(away)),
+                              try pixels(home, 18, hand, InplayColors(rival)))
+        }
+    }
+
+    func testV7SpectatorPitchUsesFrontCameraReleaseAtAllScales() async throws {
+        let look = PlayerAppearance(kit: 1).wearing(teamID: "kbo-3", away: true)
+        let prepared = await FullBodyPitcherArt.prepareField(appearance: look)
+        let art = try XCTUnwrap(prepared)
+        let clip = try XCTUnwrap(FullBodyPitcherArt.prepareGame(role: .batter, appearance: look,
+            number: 18, hand: "right", opponent: InplayColors(look)))
+        let release = try XCTUnwrap(clip.refined?.progress.firstIndex(of: 1))
+        let hand = clip.camera.frames[release].hand
+        let mound = CGPoint(x: 150, y: 235)
+        for scale: CGFloat in [0.75, 1, 1.5] {
+            let bounds = art.bounds(at: mound, scale: scale)
+            let origin = art.origin(in: bounds)
+            XCTAssertEqual(bounds.minY + bounds.height * clip.camera.frames[0].rearFoot[1], mound.y, accuracy: 0.001)
+            XCTAssertEqual(origin.x, bounds.minX + hand[0] * bounds.width, accuracy: 0.001)
+            XCTAssertEqual(origin.y, bounds.minY + hand[1] * bounds.height, accuracy: 0.001)
+            XCTAssertTrue(bounds.contains(origin))
+        }
+        XCTAssertTrue(art.image(at: 1) === art.poses.first(where: { $0.time == 1 })?.image)
+        XCTAssertFalse(art.image(at: 0) === art.image(at: 0.6))
+        XCTAssertFalse(art.image(at: 1) === art.image(at: 1.4))
+        let reloaded = await FullBodyPitcherArt.prepareField(appearance: look)
+        XCTAssertTrue(art === reloaded)
     }
 }

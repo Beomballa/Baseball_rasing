@@ -152,12 +152,14 @@ struct ManagerSeasonPlay: Codable, Equatable {
             try require(receipt.approvedFuturePayrollLimit == ManagerFuturePayrollLimit.fromRoundCompletion(
                 in: world, command: receipt.command, resultRevision: receipt.resultRevision))
         }
-        try require(Set(matches.map { $0.game.fixture.id }).count == matches.count)
+        let matchesByID = Dictionary(matches.map { ($0.game.fixture.id, $0) }, uniquingKeysWith: { first, _ in first })
+        try require(matchesByID.count == matches.count)
         let prepIDs = world.preparation?.commandIDs ?? []
         try require(Set(receipts.map(\.id)).isDisjoint(with: Set(prepIDs)))
         try require(Set(receipts.map(\.id)).isDisjoint(with: Set(world.training?.receipts.map(\.id) ?? [])))
         try require(matches.filter { !$0.game.complete }.count <= 1)
         var expectedCursors: [String: UUID] = [:]
+        let rosters = ManagerMatchRosterValidator(world)
         for match in matches.sorted(by: { ($0.completedRevision ?? Int.max) < ($1.completedRevision ?? Int.max) }) {
             let game = match.game
             // World/date/roster/receipt/rotation checks below still run for every game.
@@ -181,8 +183,7 @@ struct ManagerSeasonPlay: Codable, Equatable {
             if let battingChanges = game.battingChanges {
                 try require(battingChanges.managedTeamID == (game.fixture.includes(world.controlledClubID) ? world.controlledClubID : nil))
             }
-            try game.home.validateRoster(in: world, historical: match.completedRevision != nil, startedRevision: match.startedRevision)
-            try game.away.validateRoster(in: world, historical: match.completedRevision != nil, startedRevision: match.startedRevision)
+            try rosters.validate(match)
             try game.home.validateBattingSideSnapshot(in: world, startedRevision: match.startedRevision)
             try game.away.validateBattingSideSnapshot(in: world, startedRevision: match.startedRevision)
             try require(match.startedRevision >= 1 && match.startedRevision <= world.revision)
@@ -243,6 +244,9 @@ struct ManagerSeasonPlay: Codable, Equatable {
         var progress: [UUID: Int] = [:]
         var substitutionCounts: [UUID: Int] = [:]
         var started = Set<UUID>()
+        var pitcherCommands: [UUID: [ManagerChangePitcherCommand]] = [:]
+        var tacticsCommands: [UUID: [ManagerSetTacticsCommand]] = [:]
+        var batterCommands: [UUID: [ManagerChangeBatterCommand]] = [:]
         for receipt in receipts {
             let command = receipt.command
             try require(command.expectedRevision >= previousRevision && command.expectedRevision < Int.max)
@@ -250,7 +254,7 @@ struct ManagerSeasonPlay: Codable, Equatable {
             try require(command.expectedGameDate == expectedDate)
             switch command {
             case .start(let value):
-                guard let match = match(fixtureID: value.fixtureID) else { throw ManagerWorldError.invalidFile }
+                guard let match = matchesByID[value.fixtureID] else { throw ManagerWorldError.invalidFile }
                 try require(started.insert(value.fixtureID).inserted && match.startCommand == value && match.startedRevision == receipt.resultRevision)
                 try require(receipt.resultingGameDate == expectedDate && receipt.resultEventCount == nil)
                 try require(receipt.closedDates.isEmpty && receipt.closedFixtureIDs.isEmpty)
@@ -259,7 +263,7 @@ struct ManagerSeasonPlay: Codable, Equatable {
                 try require(!matches.contains { $0.startedRevision <= value.expectedRevision && ($0.completedRevision ?? Int.max) > value.expectedRevision })
                 progress[value.fixtureID] = 0
             case .advance(let value):
-                guard let match = match(fixtureID: value.fixtureID), started.contains(value.fixtureID),
+                guard let match = matchesByID[value.fixtureID], started.contains(value.fixtureID),
                       let count = progress[value.fixtureID], count == value.expectedEventCount,
                       match.game.events.indices.contains(count) else { throw ManagerWorldError.invalidFile }
                 let half = match.game.events[count].half
@@ -273,7 +277,7 @@ struct ManagerSeasonPlay: Codable, Equatable {
                 }
                 progress[value.fixtureID] = end
             case .plateAppearance(let value):
-                guard let match = match(fixtureID: value.fixtureID), started.contains(value.fixtureID),
+                guard let match = matchesByID[value.fixtureID], started.contains(value.fixtureID),
                       let count = progress[value.fixtureID], count == value.expectedEventCount,
                       match.game.events.indices.contains(count), match.game.events[count].presentation != nil else {
                     throw ManagerWorldError.invalidFile
@@ -288,7 +292,8 @@ struct ManagerSeasonPlay: Codable, Equatable {
                 }
                 progress[value.fixtureID] = end
             case .changePitcher(let value):
-                guard let match = match(fixtureID: value.fixtureID), started.contains(value.fixtureID),
+                pitcherCommands[value.fixtureID, default: []].append(value)
+                guard let match = matchesByID[value.fixtureID], started.contains(value.fixtureID),
                       let count = progress[value.fixtureID], count == value.expectedEventCount,
                       let pitching = match.game.pitching else { throw ManagerWorldError.invalidFile }
                 try require(match.game.fixture.date == expectedDate && match.startedRevision <= value.expectedRevision)
@@ -300,7 +305,8 @@ struct ManagerSeasonPlay: Codable, Equatable {
                         && $0.outgoingID == value.outgoingPitcherID && $0.incomingID == value.incomingPitcherID
                 }.count == 1)
             case .setTactics(let value):
-                guard let match = match(fixtureID: value.fixtureID), started.contains(value.fixtureID),
+                tacticsCommands[value.fixtureID, default: []].append(value)
+                guard let match = matchesByID[value.fixtureID], started.contains(value.fixtureID),
                       let count = progress[value.fixtureID], count == value.expectedEventCount,
                       let tactics = match.game.tactics, tactics.managedTeamID == world.controlledClubID else {
                     throw ManagerWorldError.invalidFile
@@ -315,7 +321,8 @@ struct ManagerSeasonPlay: Codable, Equatable {
                         && $0 == value.instruction
                 }.count == 1)
             case .changeBatter(let value):
-                guard let match = match(fixtureID: value.fixtureID), started.contains(value.fixtureID),
+                batterCommands[value.fixtureID, default: []].append(value)
+                guard let match = matchesByID[value.fixtureID], started.contains(value.fixtureID),
                       let count = progress[value.fixtureID], count == value.expectedEventCount,
                       let changes = match.game.battingChanges, changes.managedTeamID == world.controlledClubID else {
                     throw ManagerWorldError.invalidFile
@@ -340,10 +347,7 @@ struct ManagerSeasonPlay: Codable, Equatable {
         for match in matches where match.game.fixture.includes(world.controlledClubID) {
             try require(started.contains(match.game.fixture.id) && progress[match.game.fixture.id] == match.game.events.count)
             let changes = match.game.pitching?.changes.filter { $0.source == .manual } ?? []
-            let commands: [ManagerChangePitcherCommand] = receipts.compactMap {
-                if case .changePitcher(let value) = $0.command, value.fixtureID == match.game.fixture.id { return value }
-                return nil
-            }
+            let commands = pitcherCommands[match.game.fixture.id] ?? []
             try require(changes.count == commands.count)
             for (change, command) in zip(changes, commands) {
                 try require(change.eventCount == command.expectedEventCount && change.teamID == world.controlledClubID
@@ -352,10 +356,7 @@ struct ManagerSeasonPlay: Codable, Equatable {
         }
         for match in matches where match.game.fixture.includes(world.controlledClubID) {
             let instructions = match.game.tactics?.changes ?? []
-            let commands: [ManagerSetTacticsCommand] = receipts.compactMap {
-                if case .setTactics(let value) = $0.command, value.fixtureID == match.game.fixture.id { return value }
-                return nil
-            }
+            let commands = tacticsCommands[match.game.fixture.id] ?? []
             try require(instructions.count == commands.count)
             for (instruction, command) in zip(instructions, commands) {
                 try require(instruction == command.instruction)
@@ -363,10 +364,7 @@ struct ManagerSeasonPlay: Codable, Equatable {
         }
         for match in matches where match.game.fixture.includes(world.controlledClubID) {
             let changes = match.game.battingChanges?.changes ?? []
-            let commands: [ManagerChangeBatterCommand] = receipts.compactMap {
-                if case .changeBatter(let value) = $0.command, value.fixtureID == match.game.fixture.id { return value }
-                return nil
-            }
+            let commands = batterCommands[match.game.fixture.id] ?? []
             try require(changes.count == commands.count)
             for (change, command) in zip(changes, commands) {
                 try require(change.commandID == command.id && change.eventCount == command.expectedEventCount
