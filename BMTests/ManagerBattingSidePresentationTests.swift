@@ -877,6 +877,55 @@ extension ManagerBattingSidePresentationTests {
         XCTAssertNil(scene.childNode(withName: "leadRunner-1"))
     }
 
+    func testBroadcastAutomaticContactRequiresNormalSpeedAndANewPlay() {
+        for live in [true, false] {
+            for reduced in [true, false] {
+                for speed in [1, 2, 4] {
+                    for enabled in [true, false] {
+                        XCTAssertEqual(BroadcastClip.allowsSlow(enabled: enabled, reduced: reduced, speed: speed, live: live),
+                                       live && !reduced && speed == 1 && enabled)
+                    }
+                }
+            }
+        }
+    }
+
+    func testBroadcastShowsOneRunAtEachHomeTouchAndFreezesTheReplayScore() throws {
+        let batting = FieldRunnerProfile(speed: 100, own: true, id: "B")
+        let runner = FieldRunnerProfile(speed: 100, id: "R")
+        var hr = MatchHomeRun(half: 15, order: 1, seed: 42, power: 80, quality: 1, directionOffset: 0,
+            before: [nil,runner,nil], batter: batting, defenderSpeeds: Array(repeating: 60, count: 9))
+        func clip() -> BroadcastClip {
+            .player(row: .init(half: hr.half, order: hr.order, title: "홈런", detail: "", tags: [], play: .homeRun(hr)),
+                    careerName: "김성민")
+        }
+        XCTAssertNil(clip().before)
+        XCTAssertTrue(clip().contacts.isEmpty)
+        hr.scoreBefore = .init(home: 1, away: 2)
+        let replay = clip()
+        let first = try XCTUnwrap(replay.clock.scoringTimes.first)
+        let last = try XCTUnwrap(replay.clock.scoringTimes.last)
+        XCTAssertLessThan(first, last)
+        XCTAssertEqual(replay.score(at: first - 0.001, slow: false)?.home, 1)
+        XCTAssertEqual(replay.score(at: first, slow: false)?.home, 2)
+        XCTAssertEqual(replay.score(at: last - 0.001, slow: false)?.home, 2)
+        XCTAssertEqual(replay.score(at: last, slow: false)?.home, 3)
+        XCTAssertEqual(replay.contacts, [.init(time: last, label: "역전 · 홈인")])
+        XCTAssertEqual(replay.score(at: 0, slow: true), replay.after)
+        XCTAssertEqual(replay.contribution, "김성민 · 홈런 · 2타점")
+        XCTAssertEqual(replay.after?.result(isHome: true), "승리")
+        XCTAssertEqual(replay.after?.result(isHome: false), "패배")
+        XCTAssertEqual(BroadcastClip.Score(away: 2, home: 2).result(isHome: false), "무승부")
+    }
+
+    func testBroadcastDoesNotAnnounceCatchBeforeTheRecordedOut() throws {
+        let play = defensivePlay(power: 70, angle: 0.75, direction: 0.24)
+        XCTAssertNotEqual(BroadcastClip.commentary(play, at: play.pickupAt - 0.01), "호수비로 잡아냅니다")
+        XCTAssertEqual(BroadcastClip.commentary(play, at: max(play.outAt, play.pickupAt)), "호수비로 잡아냅니다")
+        let error = try FieldVerificationScenario.fieldError.make()
+        XCTAssertNil(BroadcastClip.commentary(error, at: error.duration))
+    }
+
     func testBallparkConfirmedCatchAndNoFalseGlove() throws {
         let play = defensivePlay(power: 70, angle: 0.75, direction: 0.24), original = play
         XCTAssertTrue(BallparkMotion.greatCatch(play))

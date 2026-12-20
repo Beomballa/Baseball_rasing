@@ -177,6 +177,11 @@ final class MatchFieldReviewTests: XCTestCase {
         p.review?.after=MatchPitchState(m)
         let second=try XCTUnwrap(p.secondThrow),saved=m
         XCTAssertEqual(p.outsAdded,2)
+        let clip = BroadcastClip.player(row: .init(half: p.half, order: p.order, title: "", detail: "", tags: [], play: .field(p)))
+        XCTAssertEqual(clip.contacts.map(\.time), [p.outAt, second.controlAt])
+        XCTAssertEqual(clip.outs, 3)
+        XCTAssertNotEqual(BroadcastClip.commentary(p, at: second.controlAt - 0.001), "두 번째 아웃 · 병살")
+        XCTAssertEqual(BroadcastClip.commentary(p, at: second.controlAt), "두 번째 아웃 · 병살")
         let first=try XCTUnwrap(p.reviewDisplayMatch(at:p.controlAt+0.001,saved:m))
         XCTAssertEqual(first.half,0);XCTAssertEqual(first.outs,2)
         let beforeThird=try XCTUnwrap(p.reviewDisplayMatch(at:second.controlAt-0.001,saved:m))

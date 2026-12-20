@@ -127,7 +127,10 @@ struct CareerGameView: View {
     @State private var pitchCameraTask: Task<Void, Never>?
     @State private var judgment: ManualMatchResult?
     @State private var arrivedSnapshot: CareerMatch?
-    @State private var activeHighlights: MatchHighlights?
+    @State private var activeHighlights: [BroadcastClip]?
+    @AppStorage("bm.instantReplay.v1") private var automaticSlow = true
+    @State private var liveCutEventID: String?
+    @State private var instant: BroadcastClip?
     @State private var liveReplayPass = 0
     @State private var fieldFrameReady = false
     @State private var fieldResolved = false
@@ -625,6 +628,7 @@ struct CareerGameView: View {
                 activePitchEvent = pitchEvent
                 fieldPreparation?.cancel();fieldPreparation=nil
                 let inplay=homeRun.map {InplayReplay.homeRun($0)} ?? fieldPlay.map {InplayReplay.field($0)}
+                liveCutEventID = inplay?.eventID
                 if let inplay {
                     let fielding:Bool
                     switch inplay {case .field(let p):fielding=(p.half%2 == 0) == previous.isHome
@@ -703,12 +707,14 @@ struct CareerGameView: View {
         }
     }
     private func finishPitchEventPresentation() {
+        liveCutEventID = nil; instant = nil
         pitchCameraTask?.cancel(); pitchCameraTask = nil
         replay = nil; fieldHandoff = nil; presenting = false
         visualSnapshot = nil; arrivedSnapshot = nil; fieldResolved = false; activePitchEvent = nil; activeRunningEvent = nil
         recordRunningLifecycle("presentation-finished")
     }
     private func cancelInput() {
+        liveCutEventID = nil; instant = nil
         foulFollow = nil
         pitchCameraTask?.cancel(); pitchCameraTask = nil; activePitchEvent = nil; activeRunningEvent = nil
         fieldPreparation?.cancel();fieldPreparation=nil
@@ -1208,12 +1214,14 @@ struct CareerGameView: View {
         "\(DeliveryPresentation.call(result.outcome)) · \(MatchPresentation.pitchName(result)) · \(result.speed) km/h"
     }
     private func openSavedFieldPlay(_ play: MatchDetailedPlay, match: CareerMatch) {
+        liveCutEventID = nil; instant = nil
         let event = match.pitchEvents?.events.first { $0.id == play.eventID }
         activePitchEvent = event
         visualSnapshot = play.review?.before?.displayMatch(match) ?? event.map { $0.before.displayMatch(match) } ?? match
         presenting = true; fieldResolved = false; arrivedSnapshot = nil; fieldHandoff = nil; replay = play
     }
     private func openSavedHomeRun(_ event: MatchHomeRun, match: CareerMatch) {
+        liveCutEventID = nil; instant = nil
         visualSnapshot = event.review?.before?.displayMatch(match) ?? match; presenting = true; fieldResolved = false; fieldHandoff = nil; homeRunReplay = event
     }
     private func pitchEventName(_ id: String, match: CareerMatch) -> String {
@@ -1370,6 +1378,7 @@ struct CareerGameView: View {
             arrivedSnapshot = nil
             fieldResolved = false
             fieldFrameReady = false
+            liveCutEventID = nil
             liveReplayPass += 1
         }.buttonStyle(MatchPixelButtonStyle()).accessibilityIdentifier("inplayReplayAgain")
     }
@@ -1490,6 +1499,7 @@ struct CareerGameView: View {
                         pulseAt = Date()
                     }
                 }) {
+                    if presentSlow(play.eventID, half: play.half, order: play.order, play: .field(play)) { return }
                     guard play.pitchEvent == nil && play.runningEvent == nil && play.review == nil else { return }
                     replay = nil; fieldHandoff = nil; presenting = false
                     visualSnapshot = nil; arrivedSnapshot = nil; fieldResolved = false
@@ -1497,6 +1507,22 @@ struct CareerGameView: View {
                 .id(play.eventID + "/\(liveReplayPass)")
         }
     }
+    private func broadcastSource(_ match: CareerMatch) -> BroadcastSource {
+        .player(match, renderAppearance, player.jerseyNumber, highlightPosition(match),
+                player.throwingHandRaw, stadium, fieldPlaybackMode)
+    }
+
+    private func presentSlow(_ eventID: String, half: Int, order: Int, play: MatchHighlights.Play) -> Bool {
+        guard liveCutEventID == eventID else { return false }
+        liveCutEventID = nil
+        guard BroadcastClip.allowsSlow(enabled: automaticSlow, reduced: reduced || fieldPlaybackMode == .stills,
+                                       speed: 1, live: fieldResolved && !runningVoiceOver) else { return false }
+        let clip = BroadcastClip.player(row: .init(half: half, order: order, title: "", detail: "", tags: [], play: play))
+        guard !clip.contacts.isEmpty else { return false }
+        instant = clip
+        return true
+    }
+
     private func homeRunStage(_ event: MatchHomeRun, match: CareerMatch) -> some View {
         liveReplayStage(.homeRun(event), match: match, identifier: "homeRunStage") { width in
             HomeRunReplayBoard(event: event, appearance: renderAppearance, jerseyNumber: player.jerseyNumber,
@@ -1518,6 +1544,7 @@ struct CareerGameView: View {
                     fieldResolved = true
                     arrivedSnapshot = displaySnapshot.match.map {event.review?.after?.displayMatch($0) ?? $0}
                 }) {
+                    if presentSlow(event.eventID, half: event.half, order: event.order, play: .homeRun(event)) { return }
                     homeRunReplay = nil; fieldHandoff = nil; presenting = false
                     visualSnapshot = nil; arrivedSnapshot = nil; fieldResolved = false
                 }
@@ -1684,7 +1711,10 @@ struct CareerGameView: View {
                 ManagementPanel("경기 하이라이트") {
                     Text("홈런 \(highlights.homeRunCount)개 · 수비·주루 \(highlights.fieldCount)개")
                         .managementFont(.helper).foregroundStyle(GameTheme.boardMuted)
-                    Button("하이라이트 보기") { activeHighlights = highlights }
+                    Button("하이라이트 보기") {
+                    let names = MatchPitchEventNames(match: match, careerName: player.name)
+                    activeHighlights = highlights.rows.map { BroadcastClip.player(row: $0, names: names, careerName: player.name) }
+                }
                         .buttonStyle(MatchPixelButtonStyle(primary: true))
                         .accessibilityIdentifier("openMatchHighlights")
                 }
@@ -1781,7 +1811,10 @@ struct CareerGameView: View {
             GamePanel(title: "경기 하이라이트", onBoard: true) {
                 Text("홈런 \(highlights.homeRunCount)개 · 수비·주루 \(highlights.fieldCount)개")
                     .font(.subheadline).foregroundStyle(GameTheme.boardMuted)
-                Button("하이라이트 보기") { activeHighlights = highlights }
+                Button("하이라이트 보기") {
+                    let names = MatchPitchEventNames(match: match, careerName: player.name)
+                    activeHighlights = highlights.rows.map { BroadcastClip.player(row: $0, names: names, careerName: player.name) }
+                }
                     .buttonStyle(MatchPixelButtonStyle(primary: true)).accessibilityIdentifier("openMatchHighlights")
             }
             JournalDisclosure(title: "세부 경기 기록", identifier: "gameResultDetails") {
@@ -1963,10 +1996,20 @@ struct CareerGameView: View {
             if let replay,let saved=displaySnapshot.match {inplayStage(replay,match:visualSnapshot ?? saved)}
             if let homeRunReplay,let saved=displaySnapshot.match {homeRunStage(homeRunReplay,match:visualSnapshot ?? saved)}
             if let activeHighlights, let saved = displaySnapshot.match {
-                MatchHighlightsView(match: saved, highlights: activeHighlights, appearance: renderAppearance,
-                                    jerseyNumber: player.jerseyNumber, ownPosition: highlightPosition(saved),
-                                    throwingHand: player.throwingHandRaw, isHome: saved.isHome, stadium: stadium,
-                                    playbackMode: fieldPlaybackMode) { self.activeHighlights = nil }
+                MatchHighlightsView(source: broadcastSource(saved), clips: activeHighlights, schools: schools) { self.activeHighlights = nil }
+            }
+        }
+        .allowsHitTesting(instant == nil)
+        .accessibilityHidden(instant != nil)
+        .overlay {
+            if let instant, let saved = displaySnapshot.match {
+                BroadcastViewer(source: broadcastSource(saved), clip: instant, slow: true) {
+                    self.instant = nil
+                    if case .field(let play) = instant.row.play,
+                       play.pitchEvent != nil || play.runningEvent != nil || play.review != nil { return }
+                    replay = nil; homeRunReplay = nil; fieldHandoff = nil; presenting = false
+                    visualSnapshot = nil; arrivedSnapshot = nil; fieldResolved = false
+                }
             }
         }
         .toolbar((replay != nil || homeRunReplay != nil || activeHighlights != nil) ? .hidden:.visible,for:.navigationBar)
@@ -2009,6 +2052,7 @@ struct CareerGameView: View {
                             Button("중단 안내 다시 보기") { weatherNoticeEvent = stop; weatherNotice = true }
                                 .accessibilityIdentifier("weatherNoticeReplay")
                         }
+                        BroadcastSettings()
                         Picker("인플레이 재생",selection:Binding(get:{fieldPlaybackMode.menuValue},set:{fieldPlaybackRaw=$0})) {
                             ForEach(FieldPlaybackMode.allCases,id:\.rawValue) { mode in Text(mode.label).tag(mode.rawValue) }
                         }
@@ -2319,247 +2363,6 @@ struct CareerGameView: View {
         )
     }
 
-}
-
-private struct MatchHighlightsView: View {
-    let match: CareerMatch
-    let highlights: MatchHighlights
-    let appearance: PlayerAppearance
-    let jerseyNumber: Int
-    let ownPosition: String?
-    let throwingHand: String
-    let isHome: Bool
-    let stadium: StadiumIdentity
-    let playbackMode: FieldPlaybackMode
-    let close: () -> Void
-
-    @Environment(\.dynamicTypeSize) private var typeSize
-    @State private var filter = MatchHighlights.Filter.all
-    @State private var selectedRow: MatchHighlights.Row?
-    @AccessibilityFocusState(for: .voiceOver) private var focusedRow: String?
-
-    var body: some View {
-        let rows = highlights.rows(for: filter)
-        VStack(spacing: 0) {
-            MatchHighlightsHeader(title: "하이라이트", titleIdentifier: "matchHighlightsTitle", closeLabel: "결과로",
-                                  closeIdentifier: "closeMatchHighlights", close: close)
-            filterBar
-            HStack {
-                Text("\(rows.count)개").accessibilityIdentifier("matchHighlightsCount")
-                Spacer()
-                Text("경기 순서")
-            }
-            .font(.caption).foregroundStyle(GameTheme.boardMuted)
-            .padding(.horizontal, ManagementTheme.Space.compact)
-            .padding(.bottom, ManagementTheme.Space.inline)
-            Divider().overlay(GameTheme.boardLine)
-            ScrollView {
-                if rows.isEmpty {
-                    Text(filter == .all ? "이 경기에는 저장된 다시보기 장면이 없습니다." : "이 유형으로 저장된 장면이 없습니다.")
-                        .font(.subheadline).foregroundStyle(GameTheme.boardMuted)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(ManagementTheme.Space.screen)
-                        .accessibilityIdentifier("matchHighlightsEmpty")
-                } else {
-                    let innings = Dictionary(grouping: rows, by: \.half).sorted { $0.key < $1.key }
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(innings, id: \.key) { inning in
-                            if let first = inning.value.first {
-                                Text(first.inningLabel)
-                                    .font(.subheadline.bold()).foregroundStyle(GameTheme.gold)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(ManagementTheme.Space.inline)
-                                    .background(GameTheme.board)
-                                    .accessibilityAddTraits(.isHeader)
-                            }
-                            ForEach(inning.value) { row in
-                                rowButton(row)
-                            }
-                        }
-                    }
-                }
-            }
-            .id(filter)
-            .accessibilityIdentifier("matchHighlightsList")
-            .background(GameTheme.boardPanel)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .foregroundStyle(GameTheme.boardInk)
-        .background(GameTheme.board.ignoresSafeArea())
-        .allowsHitTesting(selectedRow == nil)
-        .accessibilityHidden(selectedRow != nil)
-        .overlay {
-            // Keep the filtered ScrollView mounted so closing a replay preserves its exact offset.
-            if let row = selectedRow {
-                MatchHighlightReplayScreen(match: match, row: row, appearance: appearance, jerseyNumber: jerseyNumber,
-                                           ownPosition: ownPosition, throwingHand: throwingHand,
-                                           ownTeamFielding: (row.half % 2 == 0) == isHome, stadium: stadium,
-                                           playbackMode: playbackMode) {
-                    selectedRow = nil
-                    focusedRow = row.id
-                }
-                .id(row.id)
-            }
-        }
-    }
-
-    private var filterBar: some View {
-        let layout = typeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(spacing: ManagementTheme.Space.micro))
-            : AnyLayout(HStackLayout(spacing: ManagementTheme.Space.micro))
-        return layout {
-            ForEach(MatchHighlights.Filter.allCases) { category in
-                Button(category.title) { filter = category }
-                    .buttonStyle(MatchPixelButtonStyle(primary: filter == category))
-                    .accessibilityAddTraits(filter == category ? .isSelected : [])
-                    .accessibilityIdentifier("matchHighlightsFilter-" + category.rawValue)
-            }
-        }.padding(ManagementTheme.Space.inline)
-    }
-
-    private func rowButton(_ row: MatchHighlights.Row) -> some View {
-        Button {
-            selectedRow = row
-        } label: {
-            VStack(alignment: .leading, spacing: ManagementTheme.Space.micro) {
-                HStack(alignment: .firstTextBaseline, spacing: ManagementTheme.Space.inline) {
-                    Text(row.title).font(.headline).fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
-                    Text("보기").font(.caption.bold()).foregroundStyle(GameTheme.gold)
-                }
-                if !row.detail.isEmpty {
-                    Text(row.detail).font(.subheadline).foregroundStyle(GameTheme.boardMuted)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                MatchHighlightTags(tags: row.tags)
-            }
-            .padding(.horizontal, ManagementTheme.Space.compact)
-            .padding(.vertical, ManagementTheme.Space.inline)
-            .frame(maxWidth: .infinity, minHeight: ManagementTheme.Control.hit, alignment: .leading)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(([row.inningLabel, row.title, row.detail] + row.tags).filter { !$0.isEmpty }.joined(separator: " · "))
-        .accessibilityHint("저장된 장면을 재생합니다.")
-        .accessibilityIdentifier("matchHighlight-" + row.id)
-        .accessibilityFocused($focusedRow, equals: row.id)
-        .overlay(alignment: .bottom) {
-            Divider().overlay(GameTheme.boardLine).allowsHitTesting(false).accessibilityHidden(true)
-        }
-    }
-}
-
-private struct MatchHighlightsHeader: View {
-    let title: String
-    let titleIdentifier: String
-    let closeLabel: String
-    let closeIdentifier: String
-    let close: () -> Void
-
-    @Environment(\.dynamicTypeSize) private var typeSize
-
-    var body: some View {
-        let layout = typeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: ManagementTheme.Space.micro))
-            : AnyLayout(HStackLayout(spacing: ManagementTheme.Space.inline))
-        layout {
-            Text(title).managementFont(.screenTitle).accessibilityAddTraits(.isHeader)
-                .accessibilityIdentifier(titleIdentifier)
-            if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
-            Button(closeLabel, action: close)
-                .buttonStyle(MatchPixelButtonStyle())
-                .fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: false)
-                .accessibilityIdentifier(closeIdentifier)
-        }
-        .padding(ManagementTheme.Space.inline)
-        .overlay(alignment: .bottom) { Divider().overlay(GameTheme.boardLine) }
-    }
-}
-
-private struct MatchHighlightTags: View {
-    let tags: [String]
-
-    var body: some View {
-        if !tags.isEmpty {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: ManagementTheme.Space.micro) { badges }
-                VStack(alignment: .leading, spacing: ManagementTheme.Space.micro) { badges }
-            }
-        }
-    }
-
-    private var badges: some View {
-        ForEach(tags, id: \.self) { tag in
-            Text(tag).font(.caption2.bold()).foregroundStyle(GameTheme.boardMuted)
-                .fixedSize(horizontal: true, vertical: false)
-                .padding(.horizontal, ManagementTheme.Space.micro)
-                .padding(.vertical, 2)
-                .overlay(Rectangle().strokeBorder(GameTheme.boardLine))
-        }
-    }
-}
-
-private struct MatchHighlightReplayScreen: View {
-    let match: CareerMatch
-    let row: MatchHighlights.Row
-    let appearance: PlayerAppearance
-    let jerseyNumber: Int
-    let ownPosition: String?
-    let throwingHand: String
-    let ownTeamFielding: Bool
-    let stadium: StadiumIdentity
-    let playbackMode: FieldPlaybackMode
-    let close: () -> Void
-    @State private var finished = false
-
-    var body: some View {
-        VStack(spacing: 0) {
-            MatchHighlightsHeader(title: "장면 다시보기", titleIdentifier: "matchHighlightReplay",
-                                  closeLabel: "목록으로", closeIdentifier: "closeMatchHighlightReplay", close: close)
-            ScrollView {
-                VStack(spacing: ManagementTheme.Space.inline) {
-                    GamePanel(title: row.inningLabel, onBoard: true) {
-                        Text(row.title).font(.headline).foregroundStyle(GameTheme.gold)
-                        if !row.detail.isEmpty {
-                            Text(row.detail).font(.subheadline).foregroundStyle(GameTheme.boardMuted)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        MatchHighlightTags(tags: row.tags)
-                        Text(finished ? "재생 완료" : "재생 중")
-                            .font(.caption.bold()).foregroundStyle(finished ? GameTheme.growth : GameTheme.boardMuted)
-                            .accessibilityIdentifier(finished ? "matchHighlightReplayFinished" : "matchHighlightReplayPlaying")
-                    }
-                    replayBoard
-                    if finished, case .field(let play) = row.play {
-                        FieldReplayDetails(play: play, officialRecordLabel: row.officialRecordLabel).frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
-                .padding(ManagementTheme.Space.inline)
-                .frame(maxWidth: 500)
-                .frame(maxWidth: .infinity)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .foregroundStyle(GameTheme.boardInk)
-        .background(GameTheme.board.ignoresSafeArea())
-    }
-
-    @ViewBuilder private var replayBoard: some View {
-        switch row.play {
-        case .homeRun(let event):
-            HomeRunReplayBoard(event: event, appearance: appearance, jerseyNumber: jerseyNumber,
-                               ownPosition: ownPosition, throwingHand: throwingHand, ownTeamFielding: ownTeamFielding,
-                               cast: .replay(.homeRun(event), in: match, own: appearance, number: jerseyNumber),
-                               stadium: stadium, scoreText: "REPLAY", playbackMode: playbackMode, cameraMode: .replay,
-                               complete: { finished = true })
-        case .field(let play):
-            DetailedFieldReplayBoard(play: play, appearance: appearance, jerseyNumber: jerseyNumber,
-                                     ownPosition: ownPosition, throwingHand: throwingHand, ownTeamFielding: ownTeamFielding,
-                                     cast: .replay(.field(play), in: match, own: appearance, number: jerseyNumber),
-                                     stadium: stadium, scoreText: "REPLAY", playbackMode: playbackMode,
-                                     officialRecordLabel: row.officialRecordLabel, cameraMode: .replay, complete: { finished = true })
-        }
-    }
 }
 
 /// 게이지만 프레임마다 갱신한다. 경기 정보·소속/연간 일정은 입력 시계의 관찰 대상에서 분리한다.

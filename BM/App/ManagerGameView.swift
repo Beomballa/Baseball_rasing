@@ -67,6 +67,10 @@ private enum ManagerFieldSubstitutionMode {
     @State private var failure: String?
     @State private var saving = false
     @State private var informationOpen = false
+    @State private var gallery: [BroadcastClip]?
+    @AppStorage("bm.instantReplay.v1") private var automaticSlow = true
+    @State private var liveCutEvent: Int?
+    @State private var instant: BroadcastClip?
     @State private var displayedEvent: Int?
     @State private var elapsed = 0.0
     @State private var runnerMarkersHidden = false
@@ -202,6 +206,15 @@ private enum ManagerFieldSubstitutionMode {
             }
         }
         .onChange(of: tacticsOpen) { _, open in if !open { tacticsTitleFocused = false } }
+        .allowsHitTesting(instant == nil)
+        .accessibilityHidden(instant != nil)
+        .overlay {
+            if let instant, let game {
+                BroadcastViewer(source: .manager(game, world.controlledClubID), clip: instant, slow: true) {
+                    self.instant = nil
+                }
+            }
+        }
         .fullScreenCover(isPresented: $informationOpen) { informationView }
         .onAppear { initializePlayback(); GameSound.shared.prepare() }
         .onPreferenceChange(ManagerSpectatorFooterHeight.self) { sceneFooterHeight = $0 }
@@ -416,6 +429,9 @@ private enum ManagerFieldSubstitutionMode {
                 if let event = selectedEvent, sceneFinished, !showsChangedLineup {
                     Text(event.outcome.label + (event.scored.isEmpty ? "" : " · \(event.scored.count)득점"))
                         .foregroundStyle(gold).accessibilityIdentifier("managerSpectatorOutcome")
+                } else if playing, elapsed >= pitchOffset, let play = selectedEvent?.presentation?.play,
+                          let call = BroadcastClip.commentary(play, at: sceneElapsed) {
+                    Text(call).foregroundStyle(gold)
                 } else {
                     Text(replaying ? "이전 플레이" : playing ? "관전 중" : official.canChangePitcher(teamID: world.controlledClubID) && sceneFinished
                          ? "우리 수비 시작 전 · 불펜 확인" : "일시정지")
@@ -1009,7 +1025,14 @@ private enum ManagerFieldSubstitutionMode {
                             Button("최신 저장 불러오기", action: reload)
                                 .buttonStyle(ManagementButtonStyle(variant: .secondary)).disabled(saving)
                                 .accessibilityIdentifier("managerGameReload")
+                            if shownGame.complete, atCurrentPosition, !replaying, let game {
+                                Button("하이라이트 보기") {
+                                    gallery = BroadcastClip.gallery(game, own: world.controlledClubID)
+                                }.buttonStyle(ManagementButtonStyle(variant: .secondary))
+                                    .accessibilityIdentifier("managerOpenHighlights")
+                            }
                             innings(shownGame)
+                            BroadcastSettings()
                             pitchingSummary(shownGame)
                             if let changes = shownGame.battingChanges?.changes.filter({ $0.target != nil }), !changes.isEmpty {
                                 gameDetails("대주자·수비 교체 내역 \(changes.count)건", identifier: "managerFieldSubstitutionHistory") {
@@ -1038,6 +1061,13 @@ private enum ManagerFieldSubstitutionMode {
                         }
                     }.padding(12).frame(width: viewport.size.width, alignment: .leading)
                 }.accessibilityIdentifier("managerGameInformationScroll")
+                .fullScreenCover(isPresented: Binding(get: { gallery != nil }, set: { if !$0 { gallery = nil } })) {
+                    if let gallery, let game {
+                        MatchHighlightsView(source: .manager(game, world.controlledClubID), clips: gallery) {
+                            self.gallery = nil
+                        }
+                    }
+                }
             }.frame(width: viewport.size.width, height: viewport.size.height)
         }.background(ManagerInfoPalette.canvas.ignoresSafeArea()).foregroundStyle(ink).tint(gold).preferredColorScheme(.dark)
             .gameMusic(nil, priority: 100)
@@ -1929,6 +1959,8 @@ private enum ManagerFieldSubstitutionMode {
     }
 
     private func pause() {
+        instant = nil
+        liveCutEvent = nil
         #if DEBUG
         playbackProbe.stop()
         #endif
@@ -1980,6 +2012,7 @@ private enum ManagerFieldSubstitutionMode {
     }
 
     private func showLatest(_ game: ManagerMatchGame) {
+        liveCutEvent = nil
         terminalStill = game.complete
         pause(); replaying = false; segmentHalf = nil; scoreboardOverride = nil
         displayedEvent = game.events.last?.number
@@ -2095,6 +2128,24 @@ private enum ManagerFieldSubstitutionMode {
                     do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
                     continue
                 }
+                if let pending = liveCutEvent {
+                    liveCutEvent = nil
+                    if let event = selectedEvent, pending == event.number,
+                       BroadcastClip.allowsSlow(enabled: automaticSlow, reduced: reduceMotion, speed: speed,
+                                                live: !replaying && event.number == game.events.count - 1) {
+                        let final = BroadcastClip.Score(away: game.awayScore, home: game.homeScore)
+                        let before = final.adding(-event.scored.count, half: event.half)
+                        if let clip = BroadcastClip.manager(event, in: game, own: world.controlledClubID, before: before),
+                           !clip.contacts.isEmpty {
+                            instant = clip
+                            while instant != nil, playing, id == clockID {
+                                do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+                            }
+                            previousTick = ProcessInfo.processInfo.systemUptime
+                            continue
+                        }
+                    }
+                }
                 if replaying || game.complete || game.half != segmentHalf {
                     pause(); return
                 }
@@ -2150,6 +2201,7 @@ private enum ManagerFieldSubstitutionMode {
             let saved = try store.advancePlateAppearance(command, for: career)
             world = saved; pending = nil; failure = nil; changeFailure = nil; terminalStill = false
             displayedEvent = saved.play?.match(fixtureID: fixtureID)?.game.events.last?.number
+            liveCutEvent = displayedEvent
             elapsed = 0; replaying = false; resetCues(); onChange(saved)
         } catch {
             pause(); failure = "타석 진행 저장 실패\n같은 타석 요청을 유지했습니다. 다시 시도하거나 최신 저장을 불러와 주세요.\n" + error.localizedDescription

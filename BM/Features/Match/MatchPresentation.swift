@@ -2828,9 +2828,10 @@ struct DetailedFieldReplayBoard:View {
         let elapsed=FieldReplayPresentation.elapsed(start:start,handoff:playbackHandoff,now:now)
         let time=previewTime.map {max(0,min(play.duration,$0))} ?? (resolved || !animated ? play.duration:replay.time(elapsed:elapsed,reduced:reduced))
         let finished=previewTime.map {$0>=play.duration} ?? (resolved || !animated)
+        let liveCall = animated && playsSound && !finished ? BroadcastClip.commentary(play, at: time) : nil
         VStack(spacing:4) {
             if showsPhase && play.review == nil {
-                Text(finished ? "플레이 완료":FieldReplayPresentation.phase(play,time:time,finished:false)).font(.system(.headline,design:.monospaced,weight:.bold)).foregroundStyle(GameTheme.gold)
+                Text(finished ? "플레이 완료":liveCall ?? FieldReplayPresentation.phase(play,time:time,finished:false)).font(.system(.headline,design:.monospaced,weight:.bold)).foregroundStyle(GameTheme.gold)
                     .lineLimit(typeSize.isAccessibilitySize ? nil:2).accessibilityIdentifier("fieldReplayPhase")
             }
             #if DEBUG
@@ -2888,7 +2889,7 @@ struct DetailedFieldReplayBoard:View {
                     }
                 }
             if showsPhase && play.review != nil {
-                Text(finished ? officialRecordLabel ?? play.summary:FieldReplayPresentation.phase(play,time:time,finished:false))
+                Text(finished ? officialRecordLabel ?? play.summary:liveCall ?? FieldReplayPresentation.phase(play,time:time,finished:false))
                     .font(.system(.subheadline,design:.monospaced,weight:.bold)).foregroundStyle(GameTheme.gold)
                     .frame(maxWidth:.infinity,alignment:.leading).fixedSize(horizontal:false,vertical:true)
                     .padding(.horizontal,8).padding(.vertical,6).accessibilityIdentifier("fieldReplayPhase")
@@ -3463,7 +3464,7 @@ struct HomeRunReplayBoard:View {
         let phaseTime = previewTime ?? (start == nil ? 0 : elapsed)
         let stage = HomeRunPresentation.stage(event, time: phaseTime, finished: finished)
         let fieldLabel = finished ? "홈런 · \(event.distance)m · \(event.runs)점" : "타구 비행과 주자 베이스 일주"
-        let specialTitle = stage == .flight ? nil : event.celebrationKind.title
+        let specialTitle = stage == .confirmed ? event.celebrationKind.title : nil
         VStack(spacing:8) {
             let statusLayout = typeSize.isAccessibilitySize
                 ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout(spacing: 8))
@@ -3496,7 +3497,9 @@ struct HomeRunReplayBoard:View {
                 .accessibilityLabel(specialTitle.map { "\($0) · \(fieldLabel)" } ?? fieldLabel)
                 .accessibilityValue(finished ? "홈 도착 완료":"진행 \(Int(time/event.duration*100))%")
                 .overlay {
-                    if event.review != nil, time >= event.fenceCrossedAt {
+                    // In the compact replay the fence marker shares space with the result banner.
+                    if event.review != nil, time >= event.fenceCrossedAt,
+                       cameraMode != .replay || stage == .flight || stage == .fence {
                         InplayGraphicOverlay(layout: layout) {
                             TimelineView(.animation(minimumInterval: 1.0 / 30,
                                 paused: time >= event.flight + HomeRunPresentation.fenceDuration || finished || effectsReduced)) { _ in
@@ -4329,7 +4332,7 @@ enum InplayFairCamera {
             ballVisible=time<=event.flight
             if time >= event.flight || finished {
                 stadiumDress?.celebrate(.homeRun, reduced: effectsReduced || previewTime != nil,
-                                        homeRunStyle: event.celebrationKind)
+                                        homeRunStyle: event.celebrationKind, resultConfirmed: finished)
             }
         }
         let swingLeft = sprites.swingContact(reduced: reduced)

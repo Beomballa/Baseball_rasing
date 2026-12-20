@@ -3108,6 +3108,29 @@ extension CareerFlowTests {
         let highlights = app.buttons["openMatchHighlights"]
         reveal(highlights, in: app)
         highlights.tap()
+        let final = app.staticTexts["highlightFinalScore"]
+        XCTAssertTrue(final.waitForExistence(timeout: 8))
+        let list = app.scrollViews["matchHighlightsList"]
+        XCTAssertTrue(list.waitForExistence(timeout: 5))
+        XCTAssertFalse(final.frame.isEmpty)
+        XCTAssertTrue(list.frame.contains(final.frame), "최종 점수가 목록 첫 화면에 보여야 합니다")
+        let displayed = final.label
+        let all = app.buttons["highlightPlayAll"]
+        let photo = XCTAttachment(screenshot: app.screenshot())
+        photo.name = "career-highlight-gallery"; photo.lifetime = .keepAlways; add(photo)
+        XCTAssertTrue(all.waitForExistence(timeout: 5), app.staticTexts["matchHighlightsCount"].label)
+        reveal(all, in: app)
+        XCTAssertTrue(all.isHittable)
+        all.tap()
+        let next = app.buttons["highlightAdvance"]
+        XCTAssertTrue(next.waitForExistence(timeout: 8))
+        XCTAssertTrue(next.label.hasPrefix("1 /"))
+        next.tap()
+        XCTAssertTrue(app.buttons["closeMatchHighlightReplay"].waitForExistence(timeout: 8))
+        XCTAssertTrue(next.label.hasPrefix("2 /"))
+        app.buttons["closeMatchHighlightReplay"].tap()
+        XCTAssertTrue(final.waitForExistence(timeout: 8))
+        XCTAssertEqual(final.label, displayed)
         let field = app.buttons["matchHighlightsFilter-field"]
         XCTAssertTrue(field.waitForExistence(timeout: 8))
         field.tap()
@@ -3347,7 +3370,11 @@ extension CareerFlowTests {
         }
 
         func scores(_ board: XCUIElement) throws -> [Int] {
-            let label = board.descendants(matching: .any).matching(identifier: "careerGameScore").firstMatch.label
+            let items = board.descendants(matching: .any)
+            let score = items.matching(identifier: "careerGameScore").firstMatch
+            let label = score.exists ? score.label : ["boardTeam-away","boardTeam-home"].map {
+                items.matching(identifier: $0).firstMatch.label
+            }.joined(separator: " / ")
             let pattern = try NSRegularExpression(pattern: #"득점 (\d+), 안타"#)
             let values = pattern.matches(in: label, range: NSRange(label.startIndex..., in: label)).compactMap { match in
                 Range(match.range(at: 1), in: label).flatMap { Int(label[$0]) }
@@ -3369,19 +3396,45 @@ extension CareerFlowTests {
             let team = app.staticTexts["homeRunScoringTeam"]
             let receipt = app.staticTexts["homeRunCelebration"]
             XCTAssertTrue(canvas.waitForExistence(timeout: 15), label)
+            // With the bases loaded, the runner on third can score before the rounding phase begins.
+            func watchTouches(_ range: ClosedRange<Int>, from initial: [Int]) throws {
+                let scoreboard = element("inplayScoreboard")
+                for run in range {
+                    let deadline = ProcessInfo.processInfo.systemUptime + 9
+                    let expected = [initial[0], initial[1] + run]
+                    var observed = try scores(scoreboard)
+                    while observed == [initial[0], initial[1] + run - 1], ProcessInfo.processInfo.systemUptime < deadline {
+                        RunLoop.current.run(until: Date().addingTimeInterval(0.12))
+                        observed = try scores(scoreboard)
+                    }
+                    XCTAssertEqual(observed, expected, "\(run)번째 홈인")
+                    XCTAssertFalse(receipt.exists, "타자 홈인 전 득점 확정 금지")
+                    capture("live touch \(run)")
+                }
+            }
+            if scenario == "grand-slam", let prePitchScores {
+                XCTAssertEqual(try scores(element("inplayScoreboard")), prePitchScores)
+                try watchTouches(1...1, from: prePitchScores)
+            }
             let rounding = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "주자 일주"), object: phase)
             XCTAssertEqual(XCTWaiter.wait(for: [rounding], timeout: 14), .completed, label)
             XCTAssertEqual(team.label, "상대 팀 홈런", label)
             XCTAssertFalse(receipt.exists, label)
+            XCTAssertFalse(canvas.label.contains(title), "득점 확정 전에 결과 배너를 읽으면 안 됩니다")
             XCTAssertNotEqual(canvas.value as? String, "홈 도착 완료", label)
             if let prePitchScores {
-                XCTAssertEqual(try scores(element("inplayScoreboard")), prePitchScores)
+                if scenario != "grand-slam" {
+                    XCTAssertEqual(try scores(element("inplayScoreboard")), prePitchScores)
+                }
                 if scenario == "walk-off" {
                     XCTAssertFalse(element("gameResultSaved").exists)
                     XCTAssertFalse(element("careerGameFinished").exists)
                 }
             }
             capture("\(label) rounding")
+            if scenario == "grand-slam", let prePitchScores {
+                try watchTouches(2...3, from: prePitchScores)
+            }
             XCTAssertTrue(receipt.waitForExistence(timeout: 20), label)
             XCTAssertEqual(phase.label, "득점 확정", label)
             XCTAssertTrue(canvas.label.contains(title), canvas.label)
@@ -3398,8 +3451,8 @@ extension CareerFlowTests {
         let board = element("matchScoreboard")
         let inning = board.staticTexts["careerGameInning"].label
         if scenario == "walk-off" { XCTAssertEqual(inning, "9회 말") }
-        let bases = board.descendants(matching: .any).matching(NSPredicate(format: "label MATCHES %@", "주자 [123](,[123])*루")).firstMatch
-        XCTAssertTrue(bases.exists)
+        let bases = board.descendants(matching: .any).matching(NSPredicate(format: "label MATCHES %@", "주자 [123]([,·][123])*루( · 주자 정보 보기)?")).firstMatch
+        XCTAssertTrue(bases.exists, board.debugDescription)
         XCTAssertEqual(bases.label.filter { "123".contains($0) }.count, runs - 1)
         let before = try scores(board)
         if scenario == "go-ahead" { XCTAssertGreaterThan(before[0], before[1]) }
@@ -3415,6 +3468,17 @@ extension CareerFlowTests {
         let live = try watchHomeRun("live", prePitchScores: before)
         XCTAssertEqual(try scores(element("inplayScoreboard")), expectedScores)
 
+        if scenario == "walk-off" {
+            let skip = app.buttons["skipInstantReplay"]
+            XCTAssertTrue(skip.waitForExistence(timeout: 10))
+            XCTAssertTrue(element("instantReplay").exists)
+            XCTAssertEqual(element("highlightPlaybackScore").label, "원정 \(expectedScores[0]) : \(expectedScores[1]) 홈")
+            let contact = element("instantReplayContact")
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "끝내기 · 결승 홈인"), object: contact)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 5), .completed)
+            capture("instant-frozen")
+            skip.tap()
+        }
         let stage = element("homeRunStage")
         let finishedLive = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: stage)
         XCTAssertEqual(XCTWaiter.wait(for: [finishedLive], timeout: 15), .completed)
@@ -3424,8 +3488,10 @@ extension CareerFlowTests {
         }
         XCTAssertTrue(element("gameResultSaved").waitForExistence(timeout: 60))
         if scenario == "walk-off" {
-            XCTAssertEqual(element("careerGameFinished").label, "패배")
-            XCTAssertEqual(element("gameFinalScore").label, "내 팀 \(expectedScores[0]) : \(expectedScores[1]) 상대")
+            XCTAssertEqual(element("careerGameFinished").label, "내 팀 패배")
+            let score = element("gameFinalScore")
+            XCTAssertEqual(score.value as? String, "\(expectedScores[0]):\(expectedScores[1])")
+            XCTAssertTrue(score.label.contains(" \(expectedScores[0]) : \(expectedScores[1]) "), score.label)
         }
         let resultIDs = ["gameFinalScore", "careerGameFinished", "gameResultFatigue", "gameResult-pitches", "gameResult-runsAllowed"]
         let result = resultIDs.map { element($0).label }

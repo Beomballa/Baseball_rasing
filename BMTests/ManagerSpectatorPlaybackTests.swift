@@ -140,6 +140,31 @@ import XCTest
         XCTAssertEqual(game, original, file: file, line: line)
     }
 
+    func testBroadcastGalleryUsesOnlyRecordedPlaysAndPreservesTheOfficialGame() throws {
+        let game = try finishedGame()
+        let saved = game
+        let clips = BroadcastClip.gallery(game, own: game.home.teamID)
+        XCTAssertFalse(clips.isEmpty)
+        XCTAssertEqual(clips.map(\.id).count, Set(clips.map(\.id)).count)
+        XCTAssertEqual(clips.compactMap(\.eventIndex), game.events.filter {
+            $0.presentation != nil && ($0.presentation?.play != nil || $0.outcome == .homeRun)
+        }.map(\.number))
+        for clip in clips {
+            let index = try XCTUnwrap(clip.eventIndex)
+            let previous = game.events.prefix(index)
+            XCTAssertEqual(clip.before?.home, previous.filter { !$0.half.isMultiple(of: 2) }.reduce(0) { $0 + $1.scored.count })
+            XCTAssertEqual(clip.before?.away, previous.filter { $0.half.isMultiple(of: 2) }.reduce(0) { $0 + $1.scored.count })
+            XCTAssertEqual(clip.score(at: clip.duration, slow: false), clip.score(at: 0, slow: true))
+        }
+        XCTAssertEqual(game, saved)
+        var partial = try preparedGame()
+        try ManagerMatchEngine.advancePlateAppearance(&partial, capturePresentation: true)
+        XCTAssertTrue(BroadcastClip.gallery(partial, own: partial.away.teamID).isEmpty)
+        var compact = game
+        for index in compact.events.indices { compact.events[index].presentation = nil }
+        XCTAssertTrue(BroadcastClip.gallery(compact, own: game.home.teamID).isEmpty)
+    }
+
     func testCompletedNinthLastOutReopensAtTheFinalResultWithoutRepeatingThePlateAppearance() throws {
         var game = try preparedGame()
         try retireUntil(18, in: &game)
@@ -170,6 +195,11 @@ import XCTest
         XCTAssertEqual(game.half, 17)
         let last = try XCTUnwrap(game.events.last)
         let alert = try XCTUnwrap(ManagerSpectatorPlayback.scoreboardAlert(in: game, event: last))
+        let replay = try XCTUnwrap(BroadcastClip.gallery(game, own: game.home.teamID).last)
+        XCTAssertEqual(replay.contacts, [.init(time: alert.lastHomeAt, label: "끝내기 · 결승 홈인")])
+        XCTAssertEqual(replay.score(at: alert.lastHomeAt - 0.001, slow: false)?.home, 0)
+        XCTAssertEqual(replay.score(at: alert.lastHomeAt, slow: false)?.home, 1)
+        XCTAssertEqual(replay.score(at: 0, slow: true)?.home, 1)
         XCTAssertGreaterThanOrEqual(ManagerSpectatorPlayback.initialElapsed(in: game), alert.end)
         try assertCompletedDisplayStaysFinal(game)
     }

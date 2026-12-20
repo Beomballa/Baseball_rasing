@@ -731,6 +731,36 @@ final class ManagerSpectatorFlowTests: XCTestCase {
         seekLatest(app)
         completedCurrent(app, saved: saved)
 
+        tap(app.buttons["managerGameInformationOpen"], app)
+        let highlights = app.buttons["managerOpenHighlights"]
+        XCTAssertTrue(highlights.waitForExistence(timeout: 10))
+        if !highlights.isHittable { app.scrollViews["managerGameInformationScroll"].swipeUp() }
+        highlights.tap()
+        let all = app.buttons["highlightPlayAll"]
+        XCTAssertTrue(all.waitForExistence(timeout: 10))
+        let result = app.staticTexts["highlightFinalScore"].label
+        shot(app, "manager-end-highlights")
+        let credit = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "highlightContribution-")).firstMatch
+        XCTAssertTrue(credit.waitForExistence(timeout: 5))
+        let id = String(credit.identifier.dropFirst("highlightContribution-".count))
+        credit.tap()
+        let back = app.buttons["closeMatchHighlightReplay"]
+        XCTAssertTrue(back.waitForExistence(timeout: 8))
+        XCTAssertEqual(app.staticTexts["highlightPlaybackScore"].value as? String, id)
+        XCTAssertFalse(app.buttons["highlightAdvance"].exists)
+        back.tap()
+        XCTAssertTrue(all.waitForExistence(timeout: 8))
+        all.tap()
+        XCTAssertTrue(app.buttons["highlightAdvance"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["highlightPlaybackScore"].exists)
+        shot(app, "manager-recorded-highlight")
+        app.buttons["closeMatchHighlightReplay"].tap()
+        XCTAssertTrue(all.waitForExistence(timeout: 10))
+        XCTAssertEqual(app.staticTexts["highlightFinalScore"].label, result)
+        app.buttons["closeMatchHighlights"].tap()
+        tap(app.buttons["managerGameInformationClose"], app, content: false)
+        wait("하이라이트 닫힘") { !app.scrollViews["managerGameInformationScroll"].exists }
+        completedCurrent(app, saved: saved)
         var reloaded: [[String: String]] = []
         for _ in 0..<2 {
             tap(app.buttons["managerGameInformationOpen"], app)

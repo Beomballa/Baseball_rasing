@@ -4513,7 +4513,7 @@ extension FieldTrainingTests {
                 XCTAssertEqual(actual.midY, expected.midY * 320 / scene.size.width, accuracy: 0.001)
                 XCTAssertEqual(actual.width, expected.width * 320 / scene.size.width, accuracy: 0.001)
                 XCTAssertFalse(sign.isHidden)
-                XCTAssertEqual(title.text, "GO-AHEAD HOME RUN")
+                XCTAssertEqual(title.text, "HOME RUN", "Do not announce a lead before home arrival")
                 XCTAssertTrue(plate.frame.contains(title.frame))
                 let center = scene.convert(CGPoint.zero, from: plate)
                 XCTAssertEqual(center.x, frame.midX, accuracy: 0.001)
@@ -4522,6 +4522,14 @@ extension FieldTrainingTests {
             }
             XCTAssertTrue(tracked)
             XCTAssertTrue(scene.fieldTransform.isIdentity)
+            scene.display(time: event.duration, finished: true)
+            XCTAssertEqual(title.text, "GO-AHEAD HOME RUN")
+            XCTAssertTrue(plate.frame.contains(title.frame))
+            scene.display(time: event.flight, finished: false)
+            XCTAssertEqual(title.text, "HOME RUN")
+            scene.display(time: event.duration, finished: true)
+            XCTAssertEqual(title.text, "GO-AHEAD HOME RUN")
+            XCTAssertEqual(scene["//home-run-banner-accent"].count, 1)
             XCTAssertEqual(scene["//home-run-banner"].count, 1)
             XCTAssertEqual(event, original)
         }

@@ -456,6 +456,7 @@ enum StadiumCrowdArt {
     private var lamps: [SKSpriteNode] = []
     private var floodlights: [SKNode] = []
     private let homeRunSign = SKNode()
+    private var displayedHomeRunStyle: MatchHomeRun.CelebrationKind = .standard
     private(set) var celebration: Celebration?
     private(set) var celebrationCount = 0
     var effectNodeCount: Int { effects.children.count }
@@ -580,14 +581,20 @@ enum StadiumCrowdArt {
         }
     }
     /// 장면당 축하 효과를 한 번만 시작한다. 경기 보상 처리와는 별개다.
-    func celebrate(_ kind: Celebration, reduced: Bool, homeRunStyle: MatchHomeRun.CelebrationKind = .standard) {
+    func celebrate(_ kind: Celebration, reduced: Bool, homeRunStyle: MatchHomeRun.CelebrationKind = .standard,
+                   resultConfirmed: Bool = true) {
+        // The ball can clear the fence before the deciding runner scores. Change only the sign at home.
+        if kind == .homeRun, homeRunStyle != .standard {
+            let style: MatchHomeRun.CelebrationKind = resultConfirmed ? homeRunStyle : .standard
+            if displayedHomeRunStyle != style {
+                displayedHomeRunStyle = style
+                dressHomeRunSign(title: style.title ?? "HOME RUN", accent: homeRunPalette(style).accent)
+            }
+        }
         guard celebration == nil else { return }
         celebration = kind
         celebrationCount += 1
         homeRunSign.isHidden = kind != .homeRun
-        if kind == .homeRun, let title = homeRunStyle.title {
-            dressHomeRunSign(title: title, accent: homeRunPalette(homeRunStyle).accent)
-        }
         guard !reduced else {
             reduceEffects()
             return
@@ -659,7 +666,9 @@ enum StadiumCrowdArt {
     private func dressHomeRunSign(title: String, accent: UIColor) {
         guard let homeRunLayout,
               let label = homeRunSign.childNode(withName: "home-run-banner-title") as? SKLabelNode else { return }
+        homeRunSign.childNode(withName: "home-run-banner-accent")?.removeFromParent()
         label.text = title
+        label.fontSize = min(18, homeRunLayout.bannerFrame.height * 0.7)
         label.fontColor = accent
         let availableWidth = homeRunLayout.bannerFrame.width - 12
         if availableWidth > 0, label.frame.width > availableWidth {
