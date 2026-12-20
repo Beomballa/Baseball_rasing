@@ -19,7 +19,7 @@
 | 선수 | 선수 생성, 훈련·휴식, 직접 타격·투구, 경기 재개, 시즌 기록·시상, 국내외 진로·계약 | [구현 이력](docs/implementation-history.md) · 로컬 `docs/player-mode/current-state.md` |
 | 감독 운영 | 선수단·구단 정보, 타순·선발 편성, 훈련·휴식·피로 정산, 타 구단 기용 AI, 일정과 시즌 성적 | [정산·훈련 적용](docs/implementation-history.md#manager-training-2026-12-06) · [시즌 기록](docs/implementation-history.md#manager-season-records-2026-12-05) |
 | 감독 경기 | 저장된 초구부터 관전, 투수·대타 교체, 타격·투구 성향, 홈런 연출, 전광판 확대, 최종 장면 재열기 | [초구 관전](docs/implementation-history.md#manager-pitch-sequence-2026-12-07) · [전술](docs/implementation-history.md#manager-tactics-2026-12-07) · [대타](docs/implementation-history.md#manager-pinch-hitter-2026-12-07) |
-| 경기 중계 | 선수·감독 실황, 결정적 순간 0.5배 자동 슬로, 경기 후 활약 선수와 장면별 다시보기 | [중계와 하이라이트](docs/implementation-history.md#inplay-highlights-2026-12-20) |
+| 경기 중계 | 선수·감독 실황, 결정적 순간 0.5배 자동 슬로, 경기 후 활약 선수와 장면별 다시보기 | [중계와 하이라이트](docs/implementation-history.md#inplay-highlights-2026-12-20) · [장면 준비와 시즌 후반 저장](docs/implementation-history.md#inplay-transitions-2026-12-20) |
 | 저장과 복구 | 선수와 감독의 저장을 분리하고, 감독 저장의 백업·복원·되돌리기와 손상 시 복구 안내를 제공합니다. | [감독 저장·복구](docs/implementation-history.md#manager-recovery-2026-12-06) |
 
 메뉴에 나타나는 기록은 저장된 경기 당시의 근거를 사용합니다. 진행 중이거나 이미 완료된 경기에는 새 규칙을 소급 적용하지 않습니다.

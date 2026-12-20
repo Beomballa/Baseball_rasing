@@ -201,59 +201,53 @@ enum MatchArt {
         guard let sheet=indexedFrames?[kind]?[directions[direction]] else {return []}
         let p=max(0,min(1,motion.progress))
         let caught=motion.airCatch && kind == "fielder" ? "airCatch":motion.chestCatch && kind == "fielder" ? "gather":"catch"
-        var poses:[(String,Double)]
+        // One opaque frame. At equal weights the later pose owns the hand / mitt contact.
+        var action: String
         switch motion.stage {
-        case .ready:poses=[("ready",1)]
-        case .run:
-            // Pixel running is a frame cycle, not an alpha dissolve between two bodies.
-            poses=[(sin(motion.gait)>=0 ? "runB":"runA",1)]
-        case .catchBall:poses=[("ready",1-p),(caught,p)]
+        case .ready: action = "ready"
+        case .run: action = sin(motion.gait) >= 0 ? "runB" : "runA"
+        case .catchBall: action = p < 0.5 ? "ready" : caught
         case .gather:
-            poses=motion.willThrow ? [(caught,1-p),("gather",p)]:p<0.5 ? [(caught,1-p*2),("gather",p*2)]:[("gather",2-p*2),("ready",p*2-1)]
-        case .windup:poses=p<0.5 ? [("gather",1-p*2),("windup",p*2)]:[("windup",2-p*2),("release",p*2-1)]
-        case .release:poses=[("release",1)]
+            if motion.willThrow { action = p < 0.5 ? caught : "gather" }
+            else { action = p < 0.25 ? caught : p < 0.75 ? "gather" : "ready" }
+        case .windup: action = p < 0.25 ? "gather" : p < 0.75 ? "windup" : "release"
+        case .release: action = "release"
         case .followThrough:
-            poses=kind == "catcher" ? [("release",1-p),("ready",p)]:p<0.5 ? [("release",1-p*2),("followThrough",p*2)]:[("followThrough",2-p*2),("ready",p*2-1)]
+            if kind == "catcher" { action = p < 0.5 ? "release" : "ready" }
+            else { action = p < 0.25 ? "release" : p < 0.75 ? "followThrough" : "ready" }
         }
         if kind == "runner" && motion.runnerPose == .slide {
             let phase=motion.reducedArrival ? 0.5:motion.arrivalProgress
-            poses=[(phase<0.24 ? "slideEnter":phase<0.82 ? "slideHold":"slideRecover",1)]
+            action = phase < 0.24 ? "slideEnter" : phase < 0.82 ? "slideHold" : "slideRecover"
         } else if kind == "fielder" && motion.awaitingTransfer {
-            poses = [("baseReach", 1)]
+            action = "baseReach"
         } else if let platePose {
-            poses = [(platePose.rawValue, 1)]
+            action = platePose.rawValue
         } else if let bagPose {
-            poses = [(bagPose.rawValue, 1)]
+            action = bagPose.rawValue
         } else if kind != "runner" && motion.baseReceive != .none {
-            let action: String
             switch motion.receivePose {
-            case .reach:action="baseReach"
-            case .secure,.recover:action="baseSecure"
-            case .tag:action="baseTag"
+            case .reach: action = "baseReach"
+            case .secure, .recover: action = "baseSecure"
+            case .tag: action = "baseTag"
             }
-            poses=[(action,1)]
         }
         if kind == "fielder", let transfer = motion.throwTransfer {
-            if motion.stage == .gather { poses = [(transfer.gather(p), 1)] }
-            if motion.stage == .windup { poses = [(transfer.windup(p, facing: motion.facing), 1)] }
-        } else if kind == "fielder",motion.relayTransfer {
-            if motion.stage == .gather {poses=[(p<0.5 ? "transferSecure":"transferExtract",1)]}
-            else if motion.stage == .windup {poses=[(p<0.25 ? "transferPlant":p<0.75 ? "windup":"release",1)]}
+            if motion.stage == .gather { action = transfer.gather(p) }
+            if motion.stage == .windup { action = transfer.windup(p, facing: motion.facing) }
+        } else if kind == "fielder", motion.relayTransfer {
+            if motion.stage == .gather { action = p < 0.5 ? "transferSecure" : "transferExtract" }
+            if motion.stage == .windup { action = p < 0.25 ? "transferPlant" : p < 0.75 ? "windup" : "release" }
         }
-        if motion.bracing && kind != "runner" { poses = [("catch", 1)] }
-        if kind != "runner",motion.errorPose != .none {
-            poses=[(motion.errorPose == .spill ? "spill":motion.errorPose == .reach ? "missReach":motion.errorPose == .scoop ? "scoop":"scoopSecure",1)]
+        if motion.bracing && kind != "runner" { action = "catch" }
+        if kind != "runner", motion.errorPose != .none {
+            action = motion.errorPose == .spill ? "spill" : motion.errorPose == .reach ? "missReach" :
+                motion.errorPose == .scoop ? "scoop" : "scoopSecure"
         }
-        // Use one opaque pose; the ball reads exactly the same hand/mitt anchor.
-        if let pose=poses.enumerated().max(by: {a,b in a.element.1 == b.element.1 ? a.offset<b.offset:a.element.1<b.element.1}) {
-            poses=[(pose.element.0,1)]
-        }
-        return poses.compactMap { action, weight in
-            guard weight > 0, let indexed = sheet[action] ?? sheet["ready"] else { return nil }
-            return Sample(frame: indexed.frame, weight: weight, unit: indexed.unit,
-                          mirrored: left != indexed.frame.sourceLeft, rearFacing: direction == 0,
-                          cleatX:kind == "runner" ? indexed.cleatX:nil)
-        }
+        guard let indexed = sheet[action] ?? sheet["ready"] else { return [] }
+        return [Sample(frame: indexed.frame, weight: 1, unit: indexed.unit,
+                       mirrored: left != indexed.frame.sourceLeft, rearFacing: direction == 0,
+                       cleatX: kind == "runner" ? indexed.cleatX : nil)]
     }
     static func contact(_ motion:FieldSpriteMotion,kind:String,left:Bool,hand:Bool) -> CGPoint? {
         let frames=samples(motion,kind:kind,left:left);guard !frames.isEmpty else {return nil}
@@ -348,21 +342,29 @@ enum MatchArt {
 
     private static func rasterize(_ requests: [String: Request]) async -> Prepared? {
         let worker=Task.detached(priority:.userInitiated) { () -> Prepared? in
-            let ordered=requests.sorted(by:{$0.key<$1.key})
-            // Bound raster work to two workers so cold images finish during ball flight.
+            // Share immutable atlases within one cold preparation only. Large frames go first.
+            var atlases: [String: UIImage] = [:]
+            for file in Set(requests.values.map { $0.frame.file }) {
+                guard !Task.isCancelled else { return nil }
+                if let url = Bundle.main.url(forResource: file, withExtension: nil, subdirectory: "MatchArt") {
+                    atlases[file] = UIImage(contentsOfFile: url.path)
+                }
+            }
+            let ordered = requests.sorted { a, b in
+                let x = a.value.frame.rect, y = b.value.frame.rect
+                let lhs = x[2] * x[3], rhs = y[2] * y[3]
+                return lhs == rhs ? a.key < b.key : lhs > rhs
+            }
+            let workers = min(ordered.count, 4, max(1, ProcessInfo.processInfo.activeProcessorCount / 2))
             return await withTaskGroup(of:[String:UIImage]?.self) { group in
-                for workerIndex in 0..<min(2,ordered.count) {
-                    let batch=ordered.enumerated().compactMap { $0.offset%2 == workerIndex ? $0.element:nil }
-                    group.addTask {
-                        var images:[String:UIImage]=[:],sources:[String:CGImage]=[:]
-                        for (key,request) in batch {
-                            guard !Task.isCancelled else {return nil}
-                            let image:UIImage?=autoreleasepool {
-                                if sources[request.frame.file] == nil,
-                                   let url=Bundle.main.url(forResource:request.frame.file,withExtension:nil,subdirectory:"MatchArt") {
-                                    sources[request.frame.file]=UIImage(contentsOfFile:url.path)?.cgImage
-                                }
-                                return sources[request.frame.file].flatMap {build(request,original:$0)}
+                for workerIndex in 0..<workers {
+                    group.addTask { [atlases] in
+                        var images: [String: UIImage] = [:]
+                        for i in stride(from: workerIndex, to: ordered.count, by: workers) {
+                            guard !Task.isCancelled else { return nil }
+                            let (key, request) = ordered[i]
+                            let image: UIImage? = autoreleasepool {
+                                atlases[request.frame.file]?.cgImage.flatMap { build(request, original: $0) }
                             }
                             if let image {images[key]=image}
                         }
@@ -2386,43 +2388,99 @@ private struct InplayGraphicOverlay<Content:View>:View {
     let ownTeamFielding:Bool?
     var cast = InplayCast()
 
-    private func uniform(_ player: InplayIdentity?, own: Bool, fallback: Int) -> (number: Int, colors: InplayColors) {
+    private typealias Kit = (number: Int, colors: InplayColors)
+    private struct Uniforms {
+        let defense: [Kit]
+        let offense: [Kit]
+    }
+
+    private func uniform(_ player: InplayIdentity?, own: Bool, fallback: Int) -> Kit {
         if let player { return (player.number ?? -1, InplayColors(player.appearance)) }
         return (own ? jerseyNumber : fallback, InplayColors(own ? appearance : nil, includeCut: false))
     }
 
+    private func defenderKit(_ index: Int, own: Bool) -> Kit {
+        uniform(cast.defense[DetailedFieldRules.names[index]], own: own, fallback: index + 1)
+    }
+
+    private func runnerKit(_ runner: DetailedRunner) -> Kit {
+        uniform(runner.profile.id.flatMap { cast.runners[$0] }, own: runner.profile.own, fallback: runner.from + 10)
+    }
+
+    private func owns(_ index: Int, in play: MatchDetailedPlay, fielding: Bool) -> Bool {
+        fielding && (ownPosition.map { DetailedFieldRules.names[index] == $0 } ?? (play.ownDefense && index == play.fielder))
+    }
+
+    private func uniforms(for play: MatchDetailedPlay) -> Uniforms {
+        let fielding = ownTeamFielding ?? !play.ownBatter
+        return Uniforms(defense: play.fielders.indices.map { defenderKit($0, own: owns($0, in: play, fielding: fielding)) },
+                        offense: play.runners.map { runnerKit($0) })
+    }
+
+    private func uniforms(for event: MatchHomeRun, runners: [DetailedRunner]) -> Uniforms {
+        Uniforms(defense: (0..<9).map { defenderKit($0, own: ownTeamFielding == true && event.ownDefender == $0) },
+                 offense: runners.map { runnerKit($0) })
+    }
+
+    fileprivate func sampler(for play: MatchDetailedPlay, routes: [Int: FieldBackupRoutes.Route]) -> InplayReplay.ActorSampler {
+        let events = FieldSpriteAnimation.throwsIn(play)
+        let roster = uniforms(for: play)
+        return { time, reduced, finished in
+            actors(play, time: time, reduced: reduced, finished: finished,
+                   backupRoutes: routes, throwsInPlay: events, uniforms: roster)
+        }
+    }
+
     func actors(_ play: MatchDetailedPlay, time: Double, reduced: Bool, finished: Bool,
-                backupRoutes: [Int: FieldBackupRoutes.Route]? = nil,
-                throwsInPlay: [FieldSpriteAnimation.ThrowEvent]? = nil) -> [Actor] {
+                backupRoutes: [Int: FieldBackupRoutes.Route]? = nil) -> [Actor] {
+        actors(play, time: time, reduced: reduced, finished: finished, backupRoutes: backupRoutes,
+               throwsInPlay: FieldSpriteAnimation.throwsIn(play), uniforms: nil)
+    }
+
+    private func actors(_ play: MatchDetailedPlay, time: Double, reduced: Bool, finished: Bool,
+                        backupRoutes: [Int: FieldBackupRoutes.Route]?,
+                        throwsInPlay: [FieldSpriteAnimation.ThrowEvent], uniforms: Uniforms?) -> [Actor] {
         let defenseOwn=ownTeamFielding ?? !play.ownBatter
         let routes = backupRoutes ?? FieldBackupRoutes.make(play)
-        let throwsInPlay = throwsInPlay ?? FieldSpriteAnimation.throwsIn(play)
         var actors:[Actor]=[]
         actors.reserveCapacity(play.fielders.count + play.runners.count)
         for index in play.fielders.indices {
-            let own=defenseOwn && (ownPosition.map {DetailedFieldRules.names[index] == $0} ?? (play.ownDefense && index==play.fielder))
+            let own = owns(index, in: play, fielding: defenseOwn)
             let backup = routes[index]
             let point = FieldNode.sample(backup?.nodes ?? play.fielders[index], at: time)
             let motion = backup?.motion(at: time, reduced: reduced) ?? FieldSpriteAnimation.motion(play,index:index,time:time,throwsInPlay:throwsInPlay)
-            let kit = uniform(cast.defense[DetailedFieldRules.names[index]], own: own, fallback: index + 1)
+            let kit = uniforms?.defense[index] ?? defenderKit(index, own: own)
             actors.append((point,motion,own,defenseOwn,kit.number,false,index == 1 ? "catcher":"fielder",kit.colors))
         }
-        for runner in play.runners {
+        for (index, runner) in play.runners.enumerated() {
             var display=FieldSpriteAnimation.runner(runner,play:play,time:time,reduced:reduced)
             if let left = cast.batterLeft, play.hitBases > 0, play.pitchEvent == nil, play.runningEvent == nil,
                play.battedBall?.kind != .bunt, play.battedBall?.kind != .buntPop {
                 display.motion.hitRun = HitRunFrame.field(runner, left: left, homeRun: false,
                                                           time: time, motion: display.motion, reduced: reduced)
             }
-            let kit = uniform(runner.profile.id.flatMap { cast.runners[$0] }, own: runner.profile.own, fallback: runner.from + 10)
+            let kit = uniforms?.offense[index] ?? runnerKit(runner)
             actors.append((display.point,display.motion,runner.profile.own,!defenseOwn,kit.number,FieldReplayPresentation.retired(runner,finished:finished),"runner",kit.colors))
         }
         return actors
     }
-    func actors(_ event: MatchHomeRun, time: Double, reduced: Bool, runners: [DetailedRunner]? = nil) -> [Actor] {
+    fileprivate func sampler(for event: MatchHomeRun) -> InplayReplay.ActorSampler {
+        let runners = event.runners
+        let roster = uniforms(for: event, runners: runners)
+        return { time, reduced, _ in
+            actors(event, time: time, reduced: reduced, runners: runners, uniforms: roster)
+        }
+    }
+
+    func actors(_ event: MatchHomeRun, time: Double, reduced: Bool) -> [Actor] {
+        actors(event, time: time, reduced: reduced, runners: event.runners, uniforms: nil)
+    }
+
+    private func actors(_ event: MatchHomeRun, time: Double, reduced: Bool,
+                        runners: [DetailedRunner], uniforms: Uniforms?) -> [Actor] {
         let ownTeamFielding=ownTeamFielding ?? false
         var actors:[Actor]=[]
-        actors.reserveCapacity(9 + (runners?.count ?? 4))
+        actors.reserveCapacity(9 + runners.count)
         for index in 0..<9 {
             let p = event.defender(index, at: time)
             var facing = FieldFacing.south
@@ -2449,16 +2507,17 @@ private struct InplayGraphicOverlay<Content:View>:View {
             }
             let motion = FieldSpriteMotion(facing: facing, stage: moving && !reduced ? .run : .ready, gait: time * 12)
             let own=ownTeamFielding && event.ownDefender == index
-            let kit = uniform(cast.defense[DetailedFieldRules.names[index]], own: own, fallback: index + 1)
+            let kit = uniforms?.defense[index] ?? defenderKit(index, own: own)
             actors.append((p,motion,own,ownTeamFielding,kit.number,false,index == 1 ? "catcher":"fielder",kit.colors))
         }
-        for runner in runners ?? event.runners where time<=runner.arrival+0.6 || runner.from == 0 {
+        // Keep indices tied to the original list when a scorer leaves the frame.
+        for (index, runner) in runners.enumerated() where time<=runner.arrival+0.6 || runner.from == 0 {
             var (p,motion)=HomeRunPresentation.runner(runner,time:time,reduced:reduced)
             if let left = cast.batterLeft {
                 motion.hitRun = HitRunFrame.field(runner, left: left, homeRun: true, time: time,
                                                   motion: motion, reduced: reduced)
             }
-            let kit = uniform(runner.profile.id.flatMap { cast.runners[$0] }, own: runner.profile.own, fallback: runner.from + 10)
+            let kit = uniforms?.offense[index] ?? runnerKit(runner)
             actors.append((p,motion,runner.profile.own,!ownTeamFielding,kit.number,false,"runner",kit.colors))
         }
         return actors
@@ -3751,15 +3810,8 @@ final class FieldCacheMetrics:NSObject,NSCacheDelegate,@unchecked Sendable {
     // Only immutable inputs are shared across samples. Pose, clock and accessibility policy stay frame-local.
     func actorSampler(_ sprites: FieldReplaySprites, backupRoutes: [Int: FieldBackupRoutes.Route]) -> ActorSampler {
         switch self {
-        case .field(let play):
-            let events = FieldSpriteAnimation.throwsIn(play)
-            return { time, reduced, finished in
-                sprites.actors(play, time: time, reduced: reduced, finished: finished,
-                               backupRoutes: backupRoutes, throwsInPlay: events)
-            }
-        case .homeRun(let event):
-            let runners = event.runners
-            return { time, reduced, _ in sprites.actors(event, time: time, reduced: reduced, runners: runners) }
+        case .field(let play): sprites.sampler(for: play, routes: backupRoutes)
+        case .homeRun(let event): sprites.sampler(for: event)
         }
     }
 

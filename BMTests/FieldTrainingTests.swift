@@ -243,6 +243,52 @@ import CryptoKit
         }
     }
 
+    func testRunnerKitsRemainAttachedAfterScoringAndSeekingAcrossDifferentCasts() throws {
+        let profiles = (0...3).map { FieldRunnerProfile(speed: 65, id: "runner-\($0)") }
+        let event = MatchHomeRun(half: 0, order: 2, seed: 17, power: 78, quality: 0.9, directionOffset: 0,
+                                 before: [profiles[1], profiles[2], profiles[3]], batter: profiles[0],
+                                 defenderSpeeds: Array(repeating: 60, count: 9))
+        var sprites = FieldReplaySprites(appearance: .creationDefault, jerseyNumber: 7, ownPosition: nil,
+                                         throwingHand: "right", ownTeamFielding: false)
+        for index in profiles.indices {
+            let id = try XCTUnwrap(profiles[index].id)
+            sprites.cast.runners[id] = InplayIdentity(id: id, appearance: .creationDefault, number: 20 + index)
+        }
+        let replay = InplayReplay.homeRun(event)
+        let first = replay.actorSampler(sprites, backupRoutes: [:])
+        sprites.cast.runners["runner-0"] = InplayIdentity(id: "pinch", appearance: PlayerAppearance(kit: 2), number: 91)
+        let second = replay.actorSampler(sprites, backupRoutes: [:])
+        for time in [0, event.duration, event.runners[3].arrival + 0.7, 0.1] {
+            let remaining = event.runners.filter { $0.from == 0 || time <= $0.arrival + 0.6 }
+            let original = first(time, false, false).filter { $0.kind == "runner" }
+            let replaced = second(time, true, false).filter { $0.kind == "runner" }
+            XCTAssertEqual(original.map { $0.number }, remaining.map { 20 + $0.from })
+            XCTAssertEqual(replaced.map { $0.number }, remaining.map { $0.from == 0 ? 91 : 20 + $0.from })
+            XCTAssertEqual(replaced.first?.colors, InplayColors(PlayerAppearance(kit: 2)))
+        }
+    }
+
+    func testOpaqueFieldPoseTiesSelectTheLaterFrameForBothHands() throws {
+        let cases: [(FieldSpriteStage, String, Bool, [String])] = [
+            (.catchBall, "fielder", false, ["ready", "ready", "ready", "catch", "catch", "catch", "catch"]),
+            (.gather, "fielder", true, ["catch", "catch", "catch", "gather", "gather", "gather", "gather"]),
+            (.gather, "fielder", false, ["catch", "gather", "gather", "gather", "gather", "ready", "ready"]),
+            (.windup, "fielder", false, ["gather", "windup", "windup", "windup", "windup", "release", "release"]),
+            (.followThrough, "fielder", false, ["release", "followThrough", "followThrough", "followThrough", "followThrough", "ready", "ready"]),
+            (.followThrough, "catcher", false, ["release", "release", "release", "ready", "ready", "ready", "ready"])
+        ]
+        for (stage, kind, throwing, expected) in cases {
+            for left in [true, false] {
+                for (p, action) in zip([0.249, 0.25, 0.499, 0.5, 0.749, 0.75, 1.0], expected) {
+                    let motion = FieldSpriteMotion(facing: .south, stage: stage, progress: p, willThrow: throwing)
+                    let samples = FieldRasterArt.samples(motion, kind: kind, left: left)
+                    XCTAssertEqual(samples.map { $0.frame.action }, [action])
+                    XCTAssertEqual(samples.map { $0.weight }, [1])
+                }
+            }
+        }
+    }
+
     func testReplayActorSamplingPreservesSeekingMotionPolicyAndCompleteArtKeys() async throws {
         var sprites = FieldReplaySprites(appearance: PlayerAppearance.creationDefault.wearing(teamID: "pro-stars"),
                                          jerseyNumber: 27, ownPosition: "SS", throwingHand: "left", ownTeamFielding: true)
