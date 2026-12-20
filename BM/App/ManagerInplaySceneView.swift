@@ -333,15 +333,15 @@ import SwiftUI
         .accessibilityIdentifier("managerSpectatorCanvas")
     }
 
-    private var batterNumber: Int {
-        let id = event?.batterID ?? game.nextBatterID ?? batting.lineup.battingOrder[game.nextOrder]
-        return batting.player(id)?.number ?? 1
+    private var batterID: UUID {
+        event?.batterID ?? game.nextBatterID ?? batting.lineup.battingOrder[game.nextOrder]
     }
 
+    private var batterNumber: Int { batting.player(batterID)?.number ?? 1 }
+
     private var batterAppearance: PlayerAppearance {
-        let id = event?.batterID ?? game.nextBatterID ?? batting.lineup.battingOrder[game.nextOrder]
         let away = batting.teamID == game.away.teamID
-        guard let player = batting.player(id) else { return PlayerAppearance().wearing(teamID: batting.teamID, away: away) }
+        guard let player = batting.player(batterID) else { return PlayerAppearance().wearing(teamID: batting.teamID, away: away) }
         var look = InplayIdentity.manager(player, away: away).appearance
         look.creationVersion = 1
         return look
@@ -373,7 +373,7 @@ import SwiftUI
         let individual = shownFielderOrder.map { ":\($0.playerID):\($0.position.rawValue):\($0.alignment.rawValue)" } ?? ""
         let bases = (event?.basesBefore ?? game.bases) + (event?.basesAfter ?? [])
         let runners = bases.map { $0?.uuidString ?? "" }.joined(separator: ",")
-        return "\(game.fixture.id):\(event?.number ?? -1):\(managedTeamID):\(batterKey):\(fielders):\(runners):\(defensiveAlignment.rawValue)" + individual
+        return "\(game.fixture.id):\(event?.number ?? -1):\(managedTeamID):\(batterID):\(batterKey):\(fielders):\(runners):\(defensiveAlignment.rawValue)" + individual
     }
 
     private func preparationMotion(_ index: Int) -> FieldSpriteMotion {
@@ -394,7 +394,8 @@ import SwiftUI
         if !isBunt {
             let pose = ManagerBatterPresentation.swing(pitch: pitch, result: batterResult,
                                                        left: battingSide == .left, reduced: reduceMotion)
-            if let art = HitRunArt.resolve(pose, appearance: batterAppearance, number: batterNumber) {
+            if let art = HitRunArt.resolve(pose, appearance: batterAppearance, number: batterNumber,
+                                           form: .batting(batterID.uuidString)) {
                 context.draw(Image(uiImage: art.image).interpolation(.low), in: batterRect(in: size))
                 return
             }
@@ -523,7 +524,7 @@ import SwiftUI
         let size = CGSize(width: max(1, width), height: max(1, width) / fieldLayout.aspectRatio)
         let pitcherArt: FullBodyPitcherArt.FieldDelivery?
         if let event, event.presentation != nil, !event.pitches.isEmpty, let pitcher = cast.defense["P"] {
-            pitcherArt = await FullBodyPitcherArt.prepareField(appearance: pitcher.appearance)
+            pitcherArt = await FullBodyPitcherArt.prepareField(appearance: pitcher.appearance, form: .pitching(pitcher.id))
         } else {
             pitcherArt = nil
         }

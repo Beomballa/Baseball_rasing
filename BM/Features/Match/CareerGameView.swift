@@ -313,11 +313,14 @@ struct CareerGameView: View {
     private var teammateBatterID: String? {
         (visualSnapshot ?? displaySnapshot.match).flatMap { InplayIdentity.teammateAtPlate(in: $0) }
     }
+    private var displayedOpponentID: String? {
+        teammateBatterID == nil ? opponentID : (visualSnapshot ?? displaySnapshot.match)?.opponentPitcher?.id
+    }
     private func configureScene() {
         let look = renderAppearance
         let snapshot = visualSnapshot ?? displaySnapshot.match
         let teammate = teammateBatterID.map { InplayIdentity.teammate($0, wearing: look) }
-        let rival = teammate == nil ? opponentID : snapshot?.opponentPitcher?.id
+        let rival = displayedOpponentID
         let opponent = rival.map { InplayColors(InplayIdentity.career($0, teamID: look.opponentUniformTeamID ?? "").appearance) }
         let cast = snapshot.map {
             InplayCast.career($0, half: $0.half, order: $0.half.isMultiple(of: 2) ? $0.awayOrder : $0.homeOrder,
@@ -325,7 +328,9 @@ struct CareerGameView: View {
         } ?? InplayCast()
         scene.configure(hand: player.throwingHandRaw, kit: player.kit, role: player.role, appearance: look,
                         jerseyNumber: player.jerseyNumber, batterSide: opponentSide, opponent: opponent, cast: cast,
-                        teammateBatter: teammate)
+                        teammateBatter: teammate,
+                        pitchingForm: .pitching(player.role == .pitcher ? player.id.uuidString : rival),
+                        battingForm: .batting(player.role == .pitcher ? rival : (teammate?.id ?? player.id.uuidString)))
         scene.enableLivePitch(reduced: reduced)
         scene.setStadium(stadium)
         scene.setStadiumBoard(stadiumBoardContent)
@@ -2284,7 +2289,7 @@ struct CareerGameView: View {
     private var gameSceneLifecycle: AnyView {
         AnyView(
             gameEntryLifecycle
-        .onChange(of: "\(opponentSide):\(opponentID ?? ""):\(teammateBatterID ?? "")") { _, _ in
+        .onChange(of: "\(opponentSide):\(displayedOpponentID ?? ""):\(teammateBatterID ?? "")") { _, _ in
             if historyRecordKey == nil { configureScene() }
         }
         .onChange(of: stadiumBoardContent) { _, value in scene.setStadiumBoard(value) }

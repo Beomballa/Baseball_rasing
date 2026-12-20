@@ -1,5 +1,22 @@
 import SwiftUI
 
+/// Keep the two role assignments stable across team changes, replays and relaunches.
+enum InplayForm: String, CaseIterable, Sendable {
+    case basic = "a", compact = "b", loaded = "c"
+
+    static func pitching(_ id: String?) -> Self { select(id, prefix: "pitch-form-v1/") }
+    static func batting(_ id: String?) -> Self { select(id, prefix: "bat-form-v1/") }
+
+    private static func select(_ id: String?, prefix: String) -> Self {
+        guard let id, !id.isEmpty else { return .basic }
+        switch MatchNPCFielders.hash(prefix + id) % 3 {
+        case 1: return .compact
+        case 2: return .loaded
+        default: return .basic
+        }
+    }
+}
+
 /// A presentation value only. Team kit belongs to the game, never to the facial seed.
 struct InplayIdentity: Equatable {
     let id: String

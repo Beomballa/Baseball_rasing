@@ -161,6 +161,7 @@ private enum ManagerFieldSubstitutionMode {
 
     var body: some View {
         GeometryReader { viewport in
+            let stadiumCovered = pitchingOpen || tacticsOpen || instant != nil
             VStack(spacing: 0) {
                 header(width: viewport.size.width)
                 if let game, let shownGame {
@@ -190,10 +191,14 @@ private enum ManagerFieldSubstitutionMode {
                     ScrollView { errorPanel(failure ?? "이 경기의 저장된 진행을 확인할 수 없습니다.").padding(12) }
                 }
             }.frame(width: viewport.size.width, height: viewport.size.height)
-                .disabled(pitchingOpen || tacticsOpen).accessibilityHidden(pitchingOpen || tacticsOpen)
+                .disabled(stadiumCovered)
+                .allowsHitTesting(!stadiumCovered)
+                .accessibilityHidden(stadiumCovered)
                 .overlay {
-                    if pitchingOpen { pitchingAlert(in: viewport.size) }
-                    if tacticsOpen, let game { tacticsAlert(game, in: viewport.size) }
+                    if instant == nil {
+                        if pitchingOpen { pitchingAlert(in: viewport.size) }
+                        if tacticsOpen, let game { tacticsAlert(game, in: viewport.size) }
+                    }
                 }
         }
         .foregroundStyle(ink).tint(gold).preferredColorScheme(.dark)
@@ -206,8 +211,6 @@ private enum ManagerFieldSubstitutionMode {
             }
         }
         .onChange(of: tacticsOpen) { _, open in if !open { tacticsTitleFocused = false } }
-        .allowsHitTesting(instant == nil)
-        .accessibilityHidden(instant != nil)
         .overlay {
             if let instant, let game {
                 BroadcastViewer(source: .manager(game, world.controlledClubID), clip: instant, slow: true) {

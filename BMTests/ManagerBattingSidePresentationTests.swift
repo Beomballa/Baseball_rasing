@@ -995,3 +995,115 @@ extension ManagerBattingSidePresentationTests {
         XCTAssertEqual(live, original)
     }
 }
+
+extension ManagerBattingSidePresentationTests {
+    func testFormsUseStableRoleIDsAndKeepUnidentifiedPlayersOnTheOriginalTrack() {
+        for (last, expected) in [("3", InplayForm.basic), ("7", .compact), ("1", .loaded)] {
+            let id = "AD550000-0000-4000-8000-00000000000" + last
+            for team in ["kbo-0", "kbo-3"] {
+                let player = InplayIdentity.career(id, teamID: team)
+                XCTAssertEqual(InplayForm.pitching(player.id), expected)
+                XCTAssertEqual(InplayForm.batting(player.id), expected)
+            }
+        }
+        let id = "AD550000-0000-4000-8000-000000000002"
+        XCTAssertEqual(InplayForm.pitching(id), .loaded)
+        XCTAssertEqual(InplayForm.batting(id), .compact)
+        XCTAssertEqual(InplayForm.pitching(nil), .basic)
+        XCTAssertEqual(InplayForm.batting(""), .basic)
+    }
+
+    func testFormChangesDeliveryPixelsAndTrackingBeforePlantOnlyInBothCameras() throws {
+        let look = PlayerAppearance(kit: 1).wearing(teamID: "kbo-3", away: true)
+        for role in [PlayerRole.pitcher, .batter] {
+            for hand in ["right", "left"] {
+                let clips = try InplayForm.allCases.map { form in
+                    try XCTUnwrap(FullBodyPitcherArt.prepareGame(role: role, appearance: look, number: 18,
+                                                               hand: hand, opponent: nil, form: form))
+                }
+                let times = try XCTUnwrap(clips[0].refined).progress
+                let plant = try XCTUnwrap(times.firstIndex(of: 0.88))
+                let release = try XCTUnwrap(times.firstIndex(of: 1))
+                let lifts = clips.map { $0.camera.frames[27].leadFoot }
+                XCTAssertEqual(Set(lifts).count, 3)
+                let pictures = try clips.map { try XCTUnwrap(UIImage(cgImage: $0.textures[27].cgImage()).pngData()) }
+                XCTAssertEqual(Set(pictures).count, 3)
+                for clip in clips.dropFirst() {
+                    XCTAssertEqual(clip.refined?.progress, times)
+                    for index in plant..<times.count {
+                        let actual = clip.camera.frames[index], expected = clips[0].camera.frames[index]
+                        XCTAssertEqual(actual.hand, expected.hand)
+                        XCTAssertEqual(actual.rearFoot, expected.rearFoot)
+                        XCTAssertEqual(actual.leadFoot, expected.leadFoot)
+                    }
+                    XCTAssertEqual(UIImage(cgImage: clip.textures[release].cgImage()).pngData(),
+                                   UIImage(cgImage: clips[0].textures[release].cgImage()).pngData())
+                }
+            }
+        }
+    }
+
+    func testManagerWindupCacheSeparatesIdenticalKitsAndKeepsReleaseAndPivot() async throws {
+        let look = PlayerAppearance.creationDefault.wearing(teamID: "kbo-3")
+        var deliveries: [FullBodyPitcherArt.FieldDelivery] = []
+        for form in InplayForm.allCases {
+            let result = await FullBodyPitcherArt.prepareField(appearance: look, form: form)
+            deliveries.append(try XCTUnwrap(result))
+        }
+        let lifts = try deliveries.map { try XCTUnwrap($0.image(at: 0.52).pngData()) }
+        XCTAssertEqual(Set(lifts).count, 3)
+        for delivery in deliveries.dropFirst() {
+            XCTAssertEqual(delivery.pivot, deliveries[0].pivot)
+            XCTAssertEqual(delivery.release, deliveries[0].release)
+            XCTAssertEqual(delivery.poses.map(\.time), deliveries[0].poses.map(\.time))
+            XCTAssertEqual(delivery.image(at: 1).pngData(), deliveries[0].image(at: 1).pngData())
+        }
+    }
+
+    func testBothBoxesKeepSilhouettesAndShareTheTurnContactAndRun() throws {
+        for cut in [0, 4] {
+            var look = PlayerAppearance.creationDefault.wearing(teamID: "kbo-0")
+            look.hairStyle = cut
+            for left in [false, true] {
+                for index in Array(0...16) + [17, 26, 43, 108] {
+                    let frame = HitRunFrame(left: left, index: index)
+                    let sprites = try InplayForm.allCases.map { form in
+                        try XCTUnwrap(HitRunArt.resolve(frame, appearance: look, number: 24, form: form))
+                    }
+                    if index < 12 {
+                        for sprite in sprites {
+                            try assertSingleSilhouette(sprite.image, "cut \(cut) left \(left) index \(index)")
+                        }
+                        if index == 6 {
+                            let pixels = try sprites.map { try XCTUnwrap($0.image.pngData()) }
+                            XCTAssertEqual(Set(pixels).count, 3)
+                        }
+                    } else {
+                        XCTAssertTrue(sprites.allSatisfy { $0 === sprites[0] })
+                    }
+                }
+            }
+        }
+    }
+
+    func testChangingBattersUpdatesTheLiveSpriteAndPreservesTheSideCameraTurn() throws {
+        let scene = BallparkScene(size: CGSize(width: 320, height: 320))
+        let look = PlayerAppearance(kit: 1)
+        for form in [InplayForm.loaded, .compact, .basic, .loaded] {
+            scene.configure(hand: "right", kit: 1, role: .batter, appearance: look, jerseyNumber: 24,
+                            cast: InplayCast(batterLeft: true), battingForm: form)
+            let node = try XCTUnwrap(scene.childNode(withName: "animatedBatter") as? SKSpriteNode)
+            let ready = try XCTUnwrap(HitRunArt.resolve(.swing(left: true, phase: 0),
+                                                       appearance: look, number: 24, form: form))
+            XCTAssertTrue(node.texture === ready.texture)
+            for phase in [1.75, 2, 2.5, 3] {
+                let original = BatterSequencePose(phase: phase)
+                let pose = BatterSequencePose(phase: phase, form: form)
+                XCTAssertEqual(pose.frame, original.frame)
+                XCTAssertEqual(pose.plant, original.plant)
+                XCTAssertEqual(pose.travel, original.travel)
+            }
+        }
+        XCTAssertEqual(Set(InplayForm.allCases.map { BatterSequencePose(phase: 1, form: $0).travel }).count, 3)
+    }
+}

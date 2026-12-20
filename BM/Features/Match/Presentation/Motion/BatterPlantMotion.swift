@@ -8,12 +8,22 @@ struct BatterSequencePose {
     let frame: Int
     let plant: Double
     let travel: Double
-    init(phase: Double) {
-        let p=min(3,max(0,phase))
+    init(phase: Double, form: InplayForm = .basic) {
+        // The side camera retains its own sprites. Blend back to the shared plant before the turn.
+        let clock = min(3, max(0, phase))
+        let weight = clock < 1.75 ? sin(.pi * clock / 1.75) : 0
+        let bias: Double = switch form {
+        case .basic: 0
+        case .compact: -0.16
+        case .loaded: 0.16
+        }
+        let p = clock + bias * weight
         stage=p < 0.55 ? .ready:p < 1.05 ? .load:p < 1.75 ? .plant:p < 2 ? .turn:p < 2.25 ? .contact:.followThrough
         frame=p < 0.55 ? 0:p < 2 ? 1:p < 2.25 ? 2:3
-        plant=min(1,max(0,(p-1.05)/0.70))
-        travel=p < 1 ? -0.012*p:p < 2 ? -0.012*(2-p):0.012*(p-2)
+        let step = min(1, max(0, (p - 1.05) / 0.70))
+        plant = form == .compact ? 0.5 + 0.5 * step : step
+        let shift = 0.012 * (1 + bias * 2 * weight)
+        travel = p < 1 ? -shift * p : p < 2 ? -shift * (2 - p) : 0.012 * (p - 2)
     }
 }
 
@@ -194,15 +204,19 @@ struct HitRunFrame: Equatable {
         return CGRect(x: foot.x - 80 * unit, y: foot.y - 133 * unit, width: 160 * unit, height: 144 * unit)
     }
     private static let cache = NSCache<NSString, HitRunArt>()
-    private static let sheet: [UInt8]? = {
-        guard let url = Bundle.main.url(forResource: "batter-inplay-v09", withExtension: "png", subdirectory: "MatchArt"),
+    private static let sheet = loadSheet("batter-inplay-v09", rows: 28)
+    private static let compact = loadSheet("batter-form-b", rows: 4)
+    private static let loaded = loadSheet("batter-form-c", rows: 4)
+
+    private static func loadSheet(_ name: String, rows: Int) -> [UInt8]? {
+        guard let url = Bundle.main.url(forResource: name, withExtension: "png", subdirectory: "MatchArt"),
               let image = UIImage(contentsOfFile: url.path)?.cgImage,
-              image.width == 2560, image.height == 4032, image.bitsPerPixel == 8,
+              image.width == 2560, image.height == rows * 144, image.bitsPerPixel == 8,
               image.bytesPerRow == image.width, let data = image.dataProvider?.data,
               CFDataGetLength(data) == image.width * image.height,
               let bytes = CFDataGetBytePtr(data) else { return nil }
         return Array(UnsafeBufferPointer(start: bytes, count: image.width * image.height))
-    }()
+    }
 
     let image: UIImage
     lazy var texture: SKTexture = {
@@ -219,18 +233,28 @@ struct HitRunFrame: Equatable {
     }()
     private init(_ image: UIImage) { self.image = image }
 
-    static func resolve(_ frame: HitRunFrame, appearance: PlayerAppearance, number: Int) -> HitRunArt? {
+    static func resolve(_ frame: HitRunFrame, appearance: PlayerAppearance, number: Int,
+                        form: InplayForm = .basic) -> HitRunArt? {
         resolve(frame, colors: InplayColors(appearance), number: number, kit: appearance.uniformColor,
-                style: appearance.uniformStyle)
+                style: appearance.uniformStyle, form: form)
     }
 
-    static func resolve(_ frame: HitRunFrame, colors: InplayColors, number: Int, kit: Int, style: GameUniformStyle?) -> HitRunArt? {
-        guard let sheet, (0...108).contains(frame.index) else { return nil }
+    static func resolve(_ frame: HitRunFrame, colors: InplayColors, number: Int, kit: Int,
+                        style: GameUniformStyle?, form: InplayForm = .basic) -> HitRunArt? {
+        guard (0...108).contains(frame.index) else { return nil }
+        // Each preparation sheet has one row per hair/side pair. The turn, hit and run share v09.
+        let prefix: [UInt8]? = switch frame.index < 12 ? form : .basic {
+        case .basic: nil
+        case .compact: compact
+        case .loaded: loaded
+        }
+        guard let sheet = prefix ?? sheet else { return nil }
         let group = ((colors.cut ?? 0) >= 4 ? 2 : 0) + (frame.left ? 1 : 0)
-        let key = "\(group):\(frame.index):\(colors.key):\(number):\(kit):\(style?.id ?? "")" as NSString
+        let variant: InplayForm = prefix == nil ? .basic : form
+        let key = "\(variant.rawValue):\(group):\(frame.index):\(colors.key):\(number):\(kit):\(style?.id ?? "")" as NSString
         if let value = cache.object(forKey: key) { return value }
         let palette = makePalette(colors: colors, number: number, kit: kit, style: style)
-        let start = (group * 7 + frame.index / 16) * 144 * 2560 + frame.index % 16 * 160
+        let start = (group * (prefix == nil ? 7 : 1) + frame.index / 16) * 144 * 2560 + frame.index % 16 * 160
         var pixels = [UInt32](repeating: 0, count: 160 * 144)
         for y in 0..<144 {
             for x in 0..<160 {
