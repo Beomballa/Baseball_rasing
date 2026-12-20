@@ -2682,6 +2682,8 @@ struct DetailedFieldReplayBoard:View {
     var officialRecordLabel: String? = nil
     var replayScoreboard: PlayerInplayScoreboard? = nil
     var cameraMode: InplayFairCamera = .fixed
+    var closeScore = false
+    var playsSound = false
     /// A fixed saved frame needs only its actual actor poses. Moving previews keep the full timeline.
     var stillFrameTime: Double? = nil
     var cameraStop: Double? = nil
@@ -2773,6 +2775,10 @@ struct DetailedFieldReplayBoard:View {
                 #if DEBUG
                 MatchRenderMetrics.mark("sceneCreated")
                 #endif
+                next.closeScore = closeScore
+                if playsSound, animated, previewTime == nil {
+                    next.parkBeats = BallparkMotion.field(play, close: closeScore, stop: play.duration)
+                }
                 next.setReduced(reduced)
                 await next.preload(displayTime: fixedTime, finished: fixedTime.map { $0 >= playback.duration } ?? false)
                 #if DEBUG
@@ -2860,6 +2866,11 @@ struct DetailedFieldReplayBoard:View {
                     if resolved, animated, previewTime == nil, !effectsReduced,
                        let reaction = InplayReaction.field(play, cast: cast) {
                         CareerReactionPlayback(reaction: reaction).id(play.eventID)
+                    }
+                }
+                .overlay {
+                    if resolved, animated, previewTime == nil, !effectsReduced, play.outsAdded > 0 {
+                        CareerOutSignal().id(play.eventID)
                     }
                 }
                 .overlay { canvasOverlay?().environment(scene?.boardCamera) }
@@ -3964,6 +3975,11 @@ enum InplayFairCamera {
     private var venueScoreboard:InplayStadiumArt.Scoreboard?
     let boardCamera: InplayBoardCamera?
     private var boardBounds: CGRect = .zero
+    var closeScore = false
+    var parkBeats: [BallparkMotion.Beat] = []
+    private var lastParkTime = 0.0
+    private var crowds: [SKSpriteNode] = []
+    private let backupIndices: Set<Int>
     private var stadiumDress:StadiumSceneDress?
     private var actors:[ActorNode]=[]
     private var textures:[String:SKTexture]=[:]
@@ -4028,7 +4044,9 @@ enum InplayFairCamera {
         let layout=InplayStadiumArt.layout(for:stadium,requested:layout)
         self.layout=layout
         self.replay=replay;self.sprites=sprites;self.prepared=prepared;self.stadium=stadium
-        sampleActors = replay.actorSampler(sprites, backupRoutes: backupRoutes ?? replay.backupRoutes)
+        let routes = backupRoutes ?? replay.backupRoutes
+        backupIndices = Set(routes.keys)
+        sampleActors = replay.actorSampler(sprites, backupRoutes: routes)
         if case .homeRun(let event) = replay { homeRunFenceTime = event.fenceCrossedAt }
         else { homeRunFenceTime = nil }
         self.officialRecordLabel = officialRecordLabel
@@ -4048,6 +4066,20 @@ enum InplayFairCamera {
                                       hasVenueBackdrop: venueScoreboard != nil, scoreboardFrame: scoreFrame,
                                       bannerLayer: isHomeRun && hasInningBoard ? self : nil)
         dress.zPosition = 10;content.addChild(dress);stadiumDress=dress
+        if case .field = replay {
+            let w = min(scoreFrame.minX, size.width - scoreFrame.maxX) - 10
+            if w > 20 {
+                for x in [w / 2, size.width - w / 2] {
+                    let crowd = SKSpriteNode()
+                    crowd.size = CGSize(width: w, height: w * 36 / 224)
+                    crowd.position = convertPoint(CGPoint(x: x, y: scoreFrame.midY))
+                    crowd.zPosition = 11
+                    crowd.isHidden = true
+                    content.addChild(crowd)
+                    crowds.append(crowd)
+                }
+            }
+        }
         if !hasInningBoard { installStandaloneBoard(frame: scoreFrame, text: scoreText) }
         target.strokeColor=UIColor(GameTheme.gold).withAlphaComponent(0.8);target.lineWidth=1;target.zPosition=2;content.addChild(target)
         for _ in sampleActors(0, false, false) {let node=ActorNode();actors.append(node);content.addChild(node.root)}
@@ -4243,6 +4275,12 @@ enum InplayFairCamera {
         let now=ProcessInfo.processInfo.systemUptime
         let elapsed=FieldReplayPresentation.elapsed(start:started,handoff:handoff,now:now)
         display(time:replay.time(elapsed:elapsed,reduced:reduced),finished:false)
+        if !parkBeats.isEmpty {
+            for beat in parkBeats where beat.crossed(from: lastParkTime, to: elapsed) {
+                GameSound.shared.play(beat.sound)
+            }
+            lastParkTime = elapsed
+        }
         emitHomeRunFeedbackIfNeeded(time:displayedTime)
         if let handoff, now < handoff.cutAt + FieldContactPresentation.cameraDuration,
            canvasFrame.width>0,canvasFrame.height>0 {
@@ -4265,6 +4303,16 @@ enum InplayFairCamera {
     func display(time:Double,finished:Bool) {
         hasDisplayedFrame = true
         displayedTime=time
+        if case .field(let play) = replay {
+            let moving = closeScore && !effectsReduced && !reduced && !finished && time > 0 && play.pickupAt > 0
+            for crowd in crowds {
+                crowd.isHidden = !moving
+                if moving {
+                    crowd.alpha = min(1, time * 5, max(0, play.duration - time) * 5)
+                    BallparkArt.pose(crowd, .flags, time / play.pickupAt)
+                }
+            }
+        }
         let samples = sampleActors(time, reduced, finished)
         updateActors(samples)
         let ballVisible:Bool
@@ -4392,6 +4440,12 @@ enum InplayFairCamera {
             }
             #if DEBUG
             node.contact.isHidden=true
+            // Backup routes already define the feet. Settle into the stop without moving the catch point.
+            if backupIndices.contains(index), !effectsReduced, !reduced, motion.stage == .ready,
+               case .field(let play) = replay, play.fielder != index, actor.kind == "fielder" {
+                let delta = displayedTime - play.pickupAt
+                if (0...0.45).contains(delta) { node.body.yScale *= 1 - 0.085 * sin(.pi * delta / 0.45) }
+            }
             if showsContactPoints,actor.kind != "runner",let contact=FieldRasterArt.contact(motion,kind:actor.kind,left:left,hand:motion.ballInThrowingHand) {
                 node.contact.position=CGPoint(x:(contact.x+motion.bodyOffset.x)*scale,y:-(contact.y+motion.bodyOffset.y)*scale);node.contact.isHidden=false
             }

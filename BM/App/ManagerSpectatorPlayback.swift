@@ -137,6 +137,25 @@ enum ManagerSpectatorPlayback {
                           foulElapsed: foul && (phase == .tracking || phase == .call) ? within - pitchArrival : nil)
     }
 
+    static func parkBeats(_ event: ManagerMatchEvent, close: Bool) -> [BallparkMotion.Beat] {
+        guard let scene = event.presentation, !event.pitches.isEmpty else { return [] }
+        var beats = [BallparkMotion.Beat]()
+        var start = 0.0
+        for pitch in event.pitches {
+            beats.append(.init(start + readyDuration * 0.22, .fabric))
+            beats.append(.init(start + readyDuration * 0.78, .cleat))
+            start += span(pitch)
+        }
+        if let play = scene.play, event.pitches.last == .inPlay {
+            let offset = pitchSequenceOffset(of: event)
+            beats += BallparkMotion.field(play, close: close, stop: scene.stopAt).map { .init(offset + $0.at, $0.sound) }
+            if BallparkMotion.greatCatch(play) || (close && play.fly?.caught == true && event.outsAdded > 0) {
+                beats.append(.init(offset + scene.stopAt, .applause))
+            }
+        }
+        return beats
+    }
+
     struct PitchCue: Identifiable, Equatable {
         enum Kind: Equatable {
             case catchBall, contact, call(UmpireCall), crowd
@@ -337,6 +356,7 @@ enum ManagerSpectatorPlayback {
         let eventNumber: Int?
         let scoreboardAlert: ScoreboardAlertWindow?
         let cues: [PitchCue]
+        let parkBeats: [BallparkMotion.Beat]
         private let before: ManagerMatchGame
         private let after: ManagerMatchGame
         private let half: Int?
@@ -347,13 +367,14 @@ enum ManagerSpectatorPlayback {
             before = ManagerSpectatorPlayback.displayedGame(game, eventNumber: eventNumber, finished: false, elapsed: -1)
             after = ManagerSpectatorPlayback.displayedGame(game, eventNumber: eventNumber, finished: true)
             guard let eventNumber, game.events.indices.contains(eventNumber) else {
-                half = nil; scoreboardAlert = nil; cues = []; scoreSteps = []
+                half = nil; scoreboardAlert = nil; cues = []; parkBeats = []; scoreSteps = []
                 return
             }
             let event = game.events[eventNumber]
             half = event.half
             scoreboardAlert = ManagerSpectatorPlayback.scoreboardAlert(in: game, event: event)
             cues = ManagerSpectatorPlayback.cues(in: game, event: event)
+            parkBeats = ManagerSpectatorPlayback.parkBeats(event, close: abs(before.homeScore - before.awayScore) <= 1)
             guard let scene = event.presentation else { scoreSteps = []; return }
 
             var boundaries: [Double] = [0, scene.stopAt]

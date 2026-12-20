@@ -1129,6 +1129,18 @@ final class ManagerSpectatorFlowTests: XCTestCase {
             "ready": ready, "whilePlaying": sounding, "actualOutputRows": rows,
             "evidenceScope": "AVAudioPlayer acceptance/progress only; no speaker-listening claim"], "actual-audio-player-progress-before-pause")
         XCTAssertTrue(rows.contains(where: ballAdvanced), "실제 볼 콜 플레이어의 예약 성공과 재생 진행이 필요합니다.")
+        for kind in ["fabric", "cleat"] {
+            XCTAssertTrue(rows.contains {
+                $0["kind"] as? String == kind && $0["playbackAccepted"] as? Bool == true
+                    && $0["sampleStatus"] as? String == "sampled"
+                    && (($0["currentTime"] as? NSNumber)?.doubleValue ?? 0) > 0
+            }, "보조 효과음 재생 진행 확인 · \(kind)")
+        }
+        let expectedVolumes = ["볼": 0.35, "contact": 0.35, "catchBall": 0.35, "fabric": 0.0315, "cleat": 0.084]
+        for row in rows where row["playbackAccepted"] as? Bool == true {
+            guard let kind = row["kind"] as? String, let expected = expectedVolumes[kind] else { continue }
+            XCTAssertEqual((row["volume"] as? NSNumber)?.doubleValue ?? -1, expected, accuracy: 0.00001, kind)
+        }
         let acceptedBall = rows.filter { $0["kind"] as? String == "볼" && $0["playbackAccepted"] as? Bool == true }
         XCTAssertEqual(acceptedBall.count, 1)
         XCTAssertGreaterThanOrEqual(rows.filter { $0["kind"] as? String == "contact" && $0["playbackAccepted"] as? Bool == true }.count, 3)

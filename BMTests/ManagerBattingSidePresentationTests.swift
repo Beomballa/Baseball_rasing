@@ -833,3 +833,116 @@ extension ManagerBattingSidePresentationTests {
         XCTAssertNil(InplayReaction.field(play, cast: cast))
     }
 }
+
+extension ManagerBattingSidePresentationTests {
+    func testBallparkMotionAnchorsAndPitchCancellation() throws {
+        for phase in [0.0, 1] {
+            let sample = BallparkMotion(phase)
+            XCTAssertEqual(sample.mitt, .zero)
+            XCTAssertEqual(sample.lead(1), 0)
+            XCTAssertEqual(sample.crouch(4), 0)
+        }
+        XCTAssertGreaterThan(BallparkMotion(0.26).sign, 0.9)
+        XCTAssertNotEqual(BallparkMotion(0.51).crouch(2), BallparkMotion(0.51).crouch(4))
+        XCTAssertLessThan(BallparkMotion(0.5).lead(1), 0)
+        XCTAssertGreaterThan(BallparkMotion(0.5).lead(3), 0)
+        XCTAssertEqual(BallparkMotion.signal(-0.05), 0)
+        XCTAssertEqual(BallparkMotion.signal(0.23), 1)
+        XCTAssertEqual(BallparkMotion.signal(0.63), 0)
+
+        let scene = BallparkScene(size: CGSize(width: 320, height: 400))
+        scene.configure(hand: "right", kit: 1)
+        scene.enableLivePitch(reduced: false)
+        let venue = StadiumIdentity(homeTeamID: "kbo-0")
+        scene.setStadium(venue)
+        XCTAssertFalse(try XCTUnwrap(scene.childNode(withName: "plateUmpire")).isHidden)
+        let fixed = try XCTUnwrap(MatchStadiumBackdropArt.art(stadium: venue, role: .pitcher))
+        let live = try XCTUnwrap(MatchStadiumBackdropArt.art(stadium: venue, role: .pitcher, separateUmpire: true))
+        XCTAssertFalse(fixed === live)
+        let runner = FieldRunnerProfile(speed: 70, own: true)
+        scene.setLead(runner, base: 2, battingOwn: false, appearance: .init(kit: 1), number: 24)
+        XCTAssertNil(scene.childNode(withName: "automaticRunner-2"))
+        scene.setLead(runner, base: 1, battingOwn: true, appearance: .init(kit: 1), number: 24)
+        let lead = try XCTUnwrap(scene.childNode(withName: "leadRunner-1"))
+        let anchor = lead.position
+        scene.preparePitch(phase: ManualMatchRules.releaseCenter * 0.5, reduced: false)
+        XCTAssertNotEqual(lead.position, anchor)
+        scene.cancelDelivery()
+        XCTAssertEqual(lead.position, anchor)
+        scene.enableLivePitch(reduced: true)
+        scene.preparePitch(phase: ManualMatchRules.releaseCenter * 0.5, reduced: true)
+        XCTAssertEqual(lead.position, anchor)
+        XCTAssertEqual(scene.children.filter { $0.name == "plateUmpire" }.count, 1)
+        scene.setLead(nil, base: 1, battingOwn: true, appearance: .init(kit: 1), number: 24)
+        XCTAssertNil(scene.childNode(withName: "leadRunner-1"))
+    }
+
+    func testBallparkConfirmedCatchAndNoFalseGlove() throws {
+        let play = defensivePlay(power: 70, angle: 0.75, direction: 0.24), original = play
+        XCTAssertTrue(BallparkMotion.greatCatch(play))
+        let beats = BallparkMotion.field(play, close: true, stop: play.duration)
+        XCTAssertEqual(beats.filter { $0.sound == .catchBall }.map(\.at), [play.pickupAt])
+        XCTAssertTrue(beats.contains { $0.sound == .stands && $0.at < play.pickupAt })
+        XCTAssertFalse(BallparkMotion.field(play, close: false, stop: play.duration).contains { $0.sound == .stands })
+        let error = try FieldVerificationScenario.fieldError.make()
+        let ground = try FieldVerificationScenario.groundOut.make()
+        for other in [error, ground] {
+            XCTAssertFalse(BallparkMotion.greatCatch(other))
+            XCTAssertFalse(BallparkMotion.field(other, close: true, stop: other.duration).contains { $0.sound == .catchBall })
+        }
+        XCTAssertEqual(original, play)
+    }
+
+    func testBallparkSpritesAndAudioHeadroom() throws {
+        for row in BallparkArt.Row.allCases {
+            var frames = Set<Data>()
+            for i in 0..<8 {
+                let art = try XCTUnwrap(BallparkArt.image(row, Double(i) / 7))
+                XCTAssertEqual(art.size, row.cell.size)
+                frames.insert(try XCTUnwrap(art.pngData()))
+            }
+            XCTAssertEqual(frames.count, 8)
+        }
+        for cue in [GameSoundCue.cleat, .fabric, .stands, .applause] {
+            let wave = try XCTUnwrap(GameSoundPCM.data(for: cue))
+            XCTAssertEqual(wave, GameSoundPCM.data(for: cue))
+            XCTAssertEqual(String(decoding: wave.prefix(4), as: UTF8.self), "RIFF")
+            let pcm = wave.dropFirst(44).withUnsafeBytes { Array($0.bindMemory(to: Int16.self)) }
+            XCTAssertEqual(pcm.map { abs(Int($0)) }.max(), 24000)
+            if cue == .applause { XCTAssertTrue(pcm.prefix(4400).allSatisfy { $0 == 0 }) }
+            XCTAssertEqual(GameAudioOutput.effectVolume(0, for: cue), 0)
+            XCTAssertLessThan(GameAudioOutput.effectVolume(1, for: cue), GameAudioOutput.effectVolume(1, for: .catchBall))
+        }
+    }
+
+    func testBallparkSpectatorUsesOnlyPitchPrefixAndResolvedFly() throws {
+        var live = try game(recorded: true)
+        for _ in 0..<90 where !live.complete {
+            try ManagerMatchEngine.advancePlateAppearance(&live, capturePresentation: true)
+        }
+        let original = live
+        let events = live.events.filter { $0.presentation != nil && !$0.pitches.isEmpty }
+        var caught = 0
+        for event in events {
+            let beats = ManagerSpectatorPlayback.parkBeats(event, close: true)
+            XCTAssertEqual(beats.filter { $0.sound == .fabric }.count, event.pitches.count)
+            for beat in beats {
+                XCTAssertTrue(beat.crossed(from: beat.at - 0.01, to: beat.at))
+                XCTAssertFalse(beat.crossed(from: beat.at, to: beat.at + 0.1))
+                XCTAssertFalse(beat.crossed(from: beat.at + 0.1, to: beat.at))
+                XCTAssertFalse(beat.crossed(from: 0, to: beat.at + 1))
+            }
+            if let play = event.presentation?.play, play.fly?.caught == true, event.outsAdded > 0 {
+                let end = ManagerSpectatorPlayback.totalDuration(of: event)
+                let glove = try XCTUnwrap(beats.first { $0.sound == .catchBall })
+                XCTAssertLessThanOrEqual(glove.at, end)
+                XCTAssertEqual(beats.filter { $0.sound == .applause }.map(\.at), [end])
+                caught += 1
+            } else {
+                XCTAssertFalse(beats.contains { $0.sound == .applause })
+            }
+        }
+        XCTAssertGreaterThan(caught, 0)
+        XCTAssertEqual(live, original)
+    }
+}

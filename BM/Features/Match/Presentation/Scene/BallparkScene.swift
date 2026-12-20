@@ -102,6 +102,65 @@ import SwiftUI
     }
 
     /// 입력 시간표과 시간이 뒤로 흐르지 않는 동일한 경과 시간 기준를 사용해 프레임마다 연출을 진행한다.
+    private let plateUmpire = SKSpriteNode()
+    private let signHand = SKSpriteNode(color: UIColor(red: 0.94, green: 0.69, blue: 0.46, alpha: 1),
+                                        size: CGSize(width: 3, height: 5))
+    private var strikeAt: Double?
+    private var lastSet = 0.0
+    private var pitchReduced = false
+    private var livePitch = false
+    private var cheeringSections: [SKSpriteNode] = []
+    private var readyFielders: [SKSpriteNode] = []
+    private var leads: [(node: SKSpriteNode, base: Int, anchor: CGFloat)] = []
+
+    func enableLivePitch(reduced: Bool) {
+        livePitch = true
+        pitchReduced = reduced
+        if role == .pitcher {
+            plateUmpire.size = CGSize(width: size.width * 0.333, height: size.width * 0.333)
+            plateUmpire.position = point(0.5, 0.365)
+            plateUmpire.zPosition = 1.8
+            plateUmpire.name = "plateUmpire"
+            BallparkArt.pose(plateUmpire, .plate, 0)
+            if plateUmpire.parent == nil {
+                plateUmpire.isHidden = true
+                addChild(plateUmpire)
+            }
+            signHand.zPosition = 2.5
+            signHand.isHidden = true
+            if signHand.parent == nil { addChild(signHand) }
+        }
+    }
+
+    private func setDefense(_ progress: Double) {
+        guard livePitch else { return }
+        let windup = BallparkMotion(pitchReduced ? 0 : progress)
+        let close = stadiumBoardContent.map { !$0.completed && abs($0.homeScore - $0.awayScore) <= 1 } ?? false
+        for section in cheeringSections {
+            section.isHidden = !close || pitchReduced
+            if !section.isHidden { BallparkArt.pose(section, .flags, windup.progress) }
+        }
+        // Pitcher motion and the ball share the planted foot. End the small nod before release.
+        pitcher.yScale = 1 - 0.025 * windup.sign
+        for (index, fielder) in readyFielders.enumerated() {
+            fielder.yScale = 1 - 0.12 * windup.crouch(index)
+            fielder.zRotation = (index == 0 ? -1 : 1) * 0.045 * windup.crouch(index)
+        }
+        for lead in leads {
+            lead.node.position.x = lead.anchor + (role == .batter ? -1 : 1) * size.width * 0.021 * windup.lead(lead.base)
+        }
+        if role == .pitcher {
+            let center = hand == "left" ? 0.45 : 0.55
+            mitt.position = point(center + windup.mitt.x, 0.475 - windup.mitt.y)
+            catcher.yScale = 1 - 0.055 * windup.sign
+            signHand.position = point(0.49, 0.447 + 0.017 * windup.sign)
+            signHand.isHidden = windup.sign < 0.18
+        }
+        if lastSet < 0.22 && progress >= 0.22 && progress < 0.65 { GameSound.shared.play(.fabric) }
+        if lastSet < 0.78 && progress >= 0.78 && progress - lastSet < 0.65 { GameSound.shared.play(.cleat) }
+        lastSet = progress
+    }
+
     override func update(_ currentTime: TimeInterval) {
         #if DEBUG
             let measuredAt = MatchRenderMetrics.begin()
@@ -113,7 +172,11 @@ import SwiftUI
     /// 한 프레임의 준비→비행→접촉→완료를 순서대로 갱신한다.
     /// 앞 단계가 만든 상태를 같은 프레임의 뒤 단계에서 사용하므로 호출 순서를 유지한다.
     func advanceDelivery(at now: Double) {
-        if let timeline = preparationTimeline { preparePitch(phase: timeline.phase(at: now), reduced: false) }
+        if let timeline = preparationTimeline { preparePitch(phase: timeline.phase(at: now), reduced: pitchReduced) }
+        if let strikeAt {
+            BallparkArt.pose(plateUmpire, .plate, BallparkMotion.signal(now - strikeAt))
+            if now - strikeAt >= 0.62 { self.strikeAt = nil }
+        }
         advanceWindup(at: now)
         advanceBatRecovery(at: now)
         advanceBatterFlight(at: now)
@@ -134,6 +197,7 @@ import SwiftUI
         if let windup = pitchWindup {
             let phase = min(1, max(0, (now - windup.started) / windup.duration))
             preparationPhase = (windup.from + (1 - windup.from) * phase) * 3
+            setDefense(preparationPhase / 3)
             pitcherMotion(preparationPhase)
             showHeldBall()
             if phase >= 1 {
@@ -160,8 +224,10 @@ import SwiftUI
                 pitchStage = .preparing
                 ball.isHidden = true
                 let windupPhase = (now - timeline.startedAt) / max(0.001, timeline.windup)
+                setDefense(windupPhase)
                 pitcherMotion(min(3.99, max(0, windupPhase) * 4))
             } else {
+                if lastSet < 1 { setDefense(1) }
                 pitcherRecoveryAt = pitcherRecoveryAt ?? timeline.releaseAt
                 let t = min(1, max(0, (now - timeline.releaseAt) / (timeline.duration * MatchDelivery.contactPhase)))
                 let depth = t / (2.4 - 1.4 * t)
@@ -392,6 +458,10 @@ import SwiftUI
         teammateBatter: InplayIdentity? = nil, delivery: FullBodyPitcherNode.Usage = .game
     ) {
         cancelDelivery()
+        livePitch = false
+        cheeringSections.removeAll()
+        readyFielders.removeAll()
+        leads.removeAll()
         self.hand = hand
         self.role = role
         self.batterSide = batterSide
@@ -523,6 +593,11 @@ import SwiftUI
     }
     /// 선수 동작은 유지하고 연습장 배경으로 바꾸며 경기용 장식을 제거한다.
     func usePracticeSetting() {
+        livePitch = false
+        cheeringSections.forEach { $0.removeFromParent() }
+        cheeringSections.removeAll()
+        plateUmpire.removeFromParent()
+        signHand.removeFromParent()
         liveScoreboard?.removeFromParent();liveScoreboard=nil;stadiumBoardContent=nil
         guard let field = childNode(withName: "fixedStadiumBackground") as? SKSpriteNode else { return }
         field.childNode(withName: "clubStadiumBackdrop")?.removeFromParent()
@@ -542,10 +617,14 @@ import SwiftUI
         stadium = value
         dress?.removeFromParent()
         liveScoreboard?.removeFromParent();liveScoreboard=nil
+        cheeringSections.forEach { $0.removeFromParent() }
+        cheeringSections.removeAll()
         guard ready else { return }
         let field = childNode(withName: "fixedStadiumBackground") as? SKSpriteNode
         field?.childNode(withName: "clubStadiumBackdrop")?.removeFromParent()
-        let venue = MatchStadiumBackdropArt.art(stadium: value, role: role)
+        let separate = livePitch && role == .pitcher && plateUmpire.texture != nil
+        let venue = MatchStadiumBackdropArt.art(stadium: value, role: role, separateUmpire: separate)
+        plateUmpire.isHidden = !separate || venue == nil
         if let field, let venue {
             let backdrop = SKSpriteNode(texture: venue.texture, size: size)
             backdrop.name = "clubStadiumBackdrop"; backdrop.zPosition = 0.1
@@ -557,21 +636,46 @@ import SwiftUI
         addChild(next)
         dress = next
         if let face=MatchStadiumBackdropArt.boardFace(stadium:value,role:role) {
-            let board=StadiumLiveScoreboardNode(face:face,size:size,mirrored:role == .pitcher && hand == "left")
+            let mirrored = role == .pitcher && hand == "left"
+            if livePitch {
+                let rect = face.sceneRect(CGRect(origin: .zero, size: face.pixels.size), in: size, mirrored: mirrored)
+                let width = min(rect.minX, size.width - rect.maxX) - 8
+                if width > 20 {
+                    for x in [width / 2, size.width - width / 2] {
+                        let fans = SKSpriteNode()
+                        fans.position = CGPoint(x: x, y: rect.midY)
+                        fans.size = CGSize(width: width, height: width * 36 / 224)
+                        fans.zPosition = 1.1
+                        fans.isHidden = true
+                        addChild(fans)
+                        cheeringSections.append(fans)
+                    }
+                }
+            }
+            let board=StadiumLiveScoreboardNode(face:face,size:size,mirrored:mirrored)
             addChild(board);liveScoreboard=board;board.setContent(stadiumBoardContent)
         }
     }
     /// 투구 연출과 별도로 같은 장면의 확정 전·후 표시 값만 전달한다.
     func setStadiumBoard(_ value:StadiumBoardContent?) {
         stadiumBoardContent=value;liveScoreboard?.setContent(value)
+        if value?.completed != false { cheeringSections.forEach { $0.isHidden = true } }
     }
     func setAutomaticRunner(_ profile: FieldRunnerProfile?, battingOwn: Bool, appearance: PlayerAppearance, number: Int) {
-        childNode(withName: "automaticRunner-2")?.removeFromParent()
+        setLead(profile, base: 2, battingOwn: battingOwn, appearance: appearance, number: number)
+    }
+
+    func setLead(_ profile: FieldRunnerProfile?, base: Int, battingOwn: Bool, appearance: PlayerAppearance, number: Int) {
+        guard (1...3).contains(base) else { return }
+        for lead in leads where lead.base == base { lead.node.removeFromParent() }
+        leads.removeAll { $0.base == base }
+        // The centre-field pitch camera faces the plate. Second base is behind the camera.
+        if livePitch && base == 2 && role == .pitcher { return }
         let look = profile.flatMap { runner in
             runner.own ? appearance : runner.id.map { InplayIdentity.career($0, teamID: "").appearance }
         }
         let colors = InplayColors(look)
-        let lead = FieldSpriteAnimation.lead(at: 2)
+        let lead = FieldSpriteAnimation.lead(at: base)
         guard ready, let profile, let sample = FieldRasterArt.samples(lead, kind: "runner", left: false).first,
               let image = FieldRasterArt.image(sample,
                 kit: battingOwn ? appearance.uniformColor : appearance.opponentUniformColor,
@@ -580,12 +684,17 @@ import SwiftUI
                 style: battingOwn ? appearance.uniformStyle : appearance.opponentUniformStyle) else { return }
         let texture = SKTexture(image: image); texture.filteringMode = .nearest
         let node = SKSpriteNode(texture: texture), frame = sample.frame
-        let height = size.width * 0.045
-        node.name = "automaticRunner-2"
+        let height = size.width * (base == 2 ? 0.045 : 0.07)
+        node.name = base == 2 ? "automaticRunner-2" : "leadRunner-\(base)"
         node.yScale = 1 - lead.runnerCompression
         node.anchorPoint = CGPoint(x: frame.pivot[0] / frame.rect[2], y: 1 - frame.pivot[1] / frame.rect[3])
         node.size = CGSize(width: height * frame.rect[2] / frame.rect[3], height: height)
         node.position = role == .batter ? point(0.571, 0.233) : point(0.5, 0.26)
+        if livePitch && base == 2 { node.position = point(0.578, 0.303) }
+        if base != 2 {
+            node.position = point((base == 1) == (role == .batter) ? 0.84 : 0.16, role == .batter ? 0.35 : 0.57)
+        }
+        leads.append((node, base, node.position.x))
         node.zPosition = 2.2; addChild(node)
     }
 
@@ -607,6 +716,7 @@ import SwiftUI
             node.size = CGSize(width: height * frame.rect[2] / frame.rect[3], height: height)
             node.position = point(placement.0, placement.1)
             node.zPosition = 2
+            readyFielders.append(node)
             addChild(node)
         }
     }
@@ -717,6 +827,11 @@ import SwiftUI
     /// 화면 이탈·재설정 때 진행 상태와 예약된 알림 함수을 함께 버려 취소된 연출이 완료되지 않게 한다.
     func cancelDelivery() {
         GameSound.shared.stop()
+        strikeAt = nil
+        if livePitch {
+            setDefense(0)
+            if role == .pitcher { BallparkArt.pose(plateUmpire, .plate, 0) }
+        }
         failedCatch = false; bodyHit = false
         contactFlight = nil
         foulFlight = nil
@@ -757,9 +872,11 @@ import SwiftUI
     func preparePitch(phase: Double, reduced: Bool) {
         guard ready, role == .pitcher, pitchStage != .flight else { return }
         if pitchStage == .received { cancelDelivery() }
+        pitchReduced = reduced
         pitchStage = .preparing
         // 게이지가 되돌아가더라도 투수의 준비 동작은 역재생하지 않는다.
         preparationPhase = max(preparationPhase, min(2.99, max(0, phase) / ManualMatchRules.releaseCenter * 2.99))
+        setDefense(preparationPhase / 3)
         pitcherMotion(preparationPhase)
         showHeldBall()
     }
@@ -767,7 +884,7 @@ import SwiftUI
         guard ready, role == .pitcher else { return }
         cancelDelivery()
         preparationTimeline = timeline
-        preparePitch(phase: 0, reduced: false)
+        preparePitch(phase: 0, reduced: pitchReduced)
     }
     /// 준비된 장면에 투구를 등록한다. 타자 입력 시간표과 도착 시점을 공유한다.
     @discardableResult func demonstrate(
@@ -782,6 +899,8 @@ import SwiftUI
         let preparedProgress = preparationPhase / 3
         let manualPreparation = preparationTimeline != nil
         cancelDelivery()
+        pitchReduced = reduceMotion
+        lastSet = manualPreparation ? preparedProgress : 0
         failedCatch = pitchEvent?.observation != nil
         bodyHit = pitchEvent?.kind == .hitByPitch
         destination = arrivalPoint(x: x, y: y)
@@ -811,6 +930,7 @@ import SwiftUI
         ball.isHidden = true
         let launch: (Double) -> Void = { [weak self] now in
             guard let self else { return }
+            self.setDefense(1)
             self.pitchStage = .flight
             self.pitcherMotion(3)
             if self.fullBodyPitcher?.usesRefinedDelivery != true { self.pitcherRecoveryAt = now }
@@ -864,6 +984,8 @@ import SwiftUI
         } else {
             ball.isHidden = true
             mitt.position = destination
+            if livePitch, !reduced, let outcome, let call = UmpireCall(outcome: outcome),
+               call == .strike || call == .strikeout { strikeAt = now + 0.08 }
             catcher.texture = catcherFrames[1]
             mitt.texture = mittFrames[1]
             if !reduced {

@@ -369,7 +369,9 @@ private enum ManagerFieldSubstitutionMode {
                                    onFieldPrepared: { preparedFieldEvent = $0 },
                                    stillFrameTime: terminalStill && !replaying ? min(sceneElapsed, sceneDuration) : nil,
                                    cameraMode: replaying ? .replay : .live,
-                                   reactionProgress: reactionProgress)
+                                   reactionProgress: reactionProgress,
+                                   closeScore: abs(shown.homeScore - shown.awayScore) <= 1,
+                                   callElapsed: sceneElapsed - sceneDuration)
                 .overlay {
                     if showsStationaryRunners(shown) {
                         InplayRunnerMarkers(runners: InplayBaseRunner.manager(shown), overhead: true,
@@ -2030,10 +2032,21 @@ private enum ManagerFieldSubstitutionMode {
 
     private func emitCues(previous: Double, current: Double) {
         guard let game, let event = selectedEvent else { return }
-        let preparedCues = projectionRevision == world.revision && projectionWorldID == world.id && cachedProjection?.eventNumber == displayedEvent
-            ? cachedProjection?.cues ?? [] : ManagerSpectatorPlayback.cues(in: game, event: event)
+        let matches = projectionRevision == world.revision && projectionWorldID == world.id && cachedProjection?.eventNumber == displayedEvent
+        let preparedCues = matches ? cachedProjection?.cues ?? [] : ManagerSpectatorPlayback.cues(in: game, event: event)
         let cues = ManagerSpectatorPlayback.cuesCrossed(preparedCues,
             previous: previous, current: current, excluding: emittedCueIDs)
+        // Play faint details at normal speed only. A caught fly still has one audible glove at higher rates.
+        let beats = matches ? cachedProjection?.parkBeats ?? [] :
+            ManagerSpectatorPlayback.parkBeats(event, close: shownGame.map { abs($0.homeScore - $0.awayScore) <= 1 } ?? false)
+        let normal = ManagerSpectatorPlayback.playbackRate(for: event, selectedSpeed: speed) == 1
+        let crossed = beats.enumerated().filter { $0.element.crossed(from: previous, to: current) }
+        for (index, beat) in crossed where beat.sound != .applause {
+            let id = "\(event.number):park:\(index)"
+            if (normal || beat.sound == .catchBall), emittedCueIDs.insert(id).inserted {
+                GameSound.shared.play(beat.sound)
+            }
+        }
         for cue in cues {
             emittedCueIDs.insert(cue.id)
             let kind: String
@@ -2057,6 +2070,10 @@ private enum ManagerFieldSubstitutionMode {
                 if cueLog.count > 96 { cueLog.removeFirst(cueLog.count - 96) }
             }
             #endif
+        }
+        if normal, crossed.contains(where: { $0.element.sound == .applause }),
+           emittedCueIDs.insert("\(event.number):park:applause").inserted {
+            GameSound.shared.play(.applause)
         }
     }
 

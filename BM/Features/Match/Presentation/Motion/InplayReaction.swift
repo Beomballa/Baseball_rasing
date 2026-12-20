@@ -85,10 +85,7 @@ struct InplayReaction: Equatable {
             }
             return Self(pose: .reset, player: player)
         }
-        guard let fly = play.fly, fly.caught, play.outsAdded > 0, let player = defender(play.fielder),
-              play.fielders.indices.contains(play.fielder), let start = play.fielders[play.fielder].first?.point,
-              (0...0.30).contains(play.pickupAt - fly.reachAt),
-              hypot(start.x - play.landing.x, start.y - play.landing.y) >= 3 else { return nil }
+        guard BallparkMotion.greatCatch(play), let player = defender(play.fielder) else { return nil }
         if final {
             let nearest = play.fielders.indices.filter { $0 != play.fielder && $0 >= 2 && defender($0) != nil }
                 .min { play.fielders[$0].lastDistance(to: play.landing) < play.fielders[$1].lastDistance(to: play.landing) }
@@ -239,6 +236,13 @@ struct InplayReactionFrame: View {
                         wall.translateBy(x: size.width, y: 0)
                         wall.scaleBy(x: -1, y: 1)
                         wall.draw(backdrop, in: field)
+                    }
+                    if n == 4 || reaction.pose == .highFive || reaction.pose == .salute {
+                        let w = min(size.width * 0.32, 136 * unit)
+                        BallparkArt.draw(.flags, progress, in: context,
+                            rect: CGRect(x: size.width - w, y: 0, width: w, height: w * 36 / 224))
+                        BallparkArt.draw(.bench, progress, in: context,
+                            rect: CGRect(x: 0, y: 0, width: w, height: w * 64 / 224))
                     }
                     let x = [204.0, 190, 200, 193, 193][n]
                     let y = [210.5, 205.5, 214.5, 211.5, 206.5][n]

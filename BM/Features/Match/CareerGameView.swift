@@ -323,17 +323,21 @@ struct CareerGameView: View {
         scene.configure(hand: player.throwingHandRaw, kit: player.kit, role: player.role, appearance: look,
                         jerseyNumber: player.jerseyNumber, batterSide: opponentSide, opponent: opponent, cast: cast,
                         teammateBatter: teammate)
+        scene.enableLivePitch(reduced: reduced)
         scene.setStadium(stadium)
         scene.setStadiumBoard(stadiumBoardContent)
-        updateAutomaticRunner()
+        updatePitchRunners()
     }
-    private func updateAutomaticRunner() {
+    private func updatePitchRunners() {
         // 연출이 끝나기 전에는 다음 반이닝의 주자를 미리 보여주지 않는다.
         guard !presenting, let match = displaySnapshot.match else { return }
         let placement = match.extraInnings?.placements.first { $0.half == match.half }
         let automatic = !match.completed && placement != nil && placement?.token == match.playerRecords?.earned?.runners[1]?.token
-        scene.setAutomaticRunner(automatic ? match.runnerProfiles?[1] : nil, battingOwn: match.offense,
-            appearance: renderAppearance, number: player.jerseyNumber)
+        for base in 1...3 {
+            let occupied = !match.completed && (match.bases[base - 1] || (base == 2 && automatic))
+            scene.setLead(occupied ? match.runnerProfiles?[base - 1] : nil, base: base,
+                          battingOwn: match.offense, appearance: renderAppearance, number: player.jerseyNumber)
+        }
     }
     private func prepareFieldAssets() {
         fieldAssetsTask?.cancel()
@@ -1449,7 +1453,9 @@ struct CareerGameView: View {
     }
 
     private func inplayStage(_ play: MatchDetailedPlay, match: CareerMatch) -> some View {
-        liveReplayStage(.field(play), match: match, identifier: "inplayFieldStage") { width in
+        let before = play.review?.before
+        let close = abs((before?.home ?? match.homeScore) - (before?.away ?? match.awayScore)) <= 1
+        return liveReplayStage(.field(play), match: match, identifier: "inplayFieldStage") { width in
             DetailedFieldReplayBoard(play: play, appearance: renderAppearance, jerseyNumber: player.jerseyNumber,
                 ownPosition: player.role == .pitcher ? "P" : player.positionRaw, throwingHand: player.throwingHandRaw,
                 ownTeamFielding: (play.half % 2 == 0) == match.isHome,
@@ -1458,6 +1464,7 @@ struct CareerGameView: View {
                 handoff: fieldHandoff, playbackMode: fieldPlaybackMode, preparesMotion: preparesFieldMotion,
                 preparation: fieldPreparation, canvasWidth: width, layout:commonFieldLayout, fillsAvailableHeight:!typeSize.isAccessibilitySize, showsHitReceipt: false, officialRecordLabel: displaySnapshot.match?.officialLabel(for:play),
                 replayScoreboard: scoreDisplay(for: play, match: match), cameraMode: .live,
+                closeScore: close, playsSound: true,
                 onPreparationCompleted: { report in
                     if report.eventID == replay?.eventID { fieldFrameReady = true }
                 }, onProgress: { time in
@@ -1471,7 +1478,12 @@ struct CareerGameView: View {
                     if livePerformanceQA { MatchRenderMetrics.mark("career.inplay.resolved") }
                     #endif
                     fieldResolved = true
-                    if let call = UmpireCall.resolvedField(outsAdded: play.outsAdded) { GameSound.shared.announce(call) }
+                    if let call = UmpireCall.resolvedField(outsAdded: play.outsAdded) {
+                        GameSound.shared.announce(call)
+                        if BallparkMotion.greatCatch(play) || (play.fly?.caught == true && close) {
+                            GameSound.shared.play(.applause)
+                        }
+                    }
                     if let updated = displaySnapshot.match {
                         arrivedSnapshot = play.review?.after.map {$0.displayMatch(updated)} ?? activeRunningEvent.map { $0.after.displayMatch(updated) } ?? activePitchEvent.map { $0.after.displayMatch(updated) } ?? updated
                         pulse = MatchPresentation.countPulse(updated.lastManual?.outcome ?? "")
@@ -2237,11 +2249,11 @@ struct CareerGameView: View {
             if old != nil, new != nil, !presenting { scene.cancelDelivery() }
         }
         .onChange(of: presenting) { previous, current in
-            if previous && !current { pitchTarget = nil; updateAutomaticRunner() }
+            if previous && !current { pitchTarget = nil; updatePitchRunners() }
             if current { runnerDetails = nil }
         }
         .onChange(of: displaySnapshot.match?.playerRecords?.runners) { _, _ in
-            if !presenting { updateAutomaticRunner() }
+            if !presenting { updatePitchRunners() }
         }
         .task(id: pulseAt) {
             guard pulse != nil else { return }

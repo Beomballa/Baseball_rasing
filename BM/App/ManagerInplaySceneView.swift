@@ -57,6 +57,8 @@ import SwiftUI
     var stillFrameTime: Double? = nil
     var cameraMode: InplayFairCamera = .fixed
     var reactionProgress: Double? = nil
+    var closeScore = false
+    var callElapsed: Double = -1
     var showsPitchReceipt = true
     var previewFieldingPositions: [FieldPoint]? = nil
     @State private var preparedPitcher: FullBodyPitcherArt.FieldDelivery?
@@ -180,6 +182,7 @@ import SwiftUI
                     canvasOverlay: { preparingPitch ? nil : stadiumOverlay },
                     officialRecordLabel: elapsed >= scene.stopAt ? event.outcome.label : "인플레이",
                     cameraMode: stillFrameTime == nil ? cameraMode : .fixed,
+                    closeScore: closeScore && stillFrameTime == nil,
                     stillFrameTime: stillFrameTime, cameraStop: scene.stopAt,
                     onPreparationCompleted: { report in
                         if stillFrameTime == nil, report.eventID == play.eventID { onFieldPrepared(event.number) }
@@ -192,6 +195,11 @@ import SwiftUI
                 .id("manager-field-\(game.fixture.id)-\(event.number)-\(stillFrameTime == nil ? "timeline" : "final")")
                 // Mount once during the pitch prefix so field assets prepare before contact.
                 .overlay { reaction }
+                .overlay {
+                    if !reduceMotion, stillFrameTime == nil, event.outsAdded > 0, callElapsed >= 0, callElapsed < 0.6 {
+                        BallparkOutSignal(elapsed: callElapsed)
+                    }
+                }
                 .opacity(preparingPitch ? 0 : 1)
                 .accessibilityHidden(preparingPitch)
                 .allowsHitTesting(!preparingPitch)
@@ -267,6 +275,14 @@ import SwiftUI
             }
             let board = InplayStadiumArt.draw(in: context, size: size, stadium: stadium)
             InplayStadiumArt.drawScore("PLAY BALL", in: context, size: size, board: board, homeRun: false)
+            let windup = BallparkMotion(!reduceMotion && pitch?.phase == .ready ? pitch?.localProgress ?? 0 : 0)
+            if !reduceMotion, closeScore, let pitch, pitch.phase == .ready || pitch.phase == .flight {
+                let phase = pitch.phase == .ready ? pitch.localProgress * 0.4 : 0.4 + pitch.localProgress * 0.6
+                for x in [0.0, 0.74] {
+                    BallparkArt.draw(.flags, phase, in: context, rect: CGRect(x: size.width * x,
+                        y: size.height * 0.128, width: size.width * 0.26, height: size.width * 0.042))
+                }
+            }
             let positions = fielderPositions
             var releasePoint: CGPoint?
             for index in positions.indices {
@@ -276,14 +292,32 @@ import SwiftUI
                 }
                 let position = DetailedFieldRules.names[index]
                 let id = position == "P" ? (event?.pitcherID ?? game.currentPitcherID(for: defending)) : defending.lineup.defense[position]
-                drawPreparedActor(context, point: positions[index], motion: preparationMotion(index),
+                let foot = InplayFieldProjection.point(positions[index], size: size)
+                var layer = context
+                if index == 1, let pitch, follow == nil {
+                    let strike = batterResult == .calledStrike || batterResult == .swingingStrike
+                    let age = pitch.phase == .call && strike ? (pitch.index == (event?.pitches.count ?? 0) - 1
+                        ? elapsed : 0.7 * pitch.localProgress) - 0.08 : -1
+                    let edge = min(44, size.width * 0.11)
+                    BallparkArt.draw(.plate, reduceMotion ? 0 : BallparkMotion.signal(age), in: context,
+                        rect: CGRect(x: foot.x + edge * 0.09, y: foot.y - edge * 0.88, width: edge, height: edge))
+                    layer.translateBy(x: size.width * windup.mitt.x * 0.27, y: -size.width * windup.mitt.y * 0.25)
+                } else if index > 1 {
+                    layer.translateBy(x: foot.x, y: foot.y)
+                    layer.scaleBy(x: 1, y: 1 - 0.12 * windup.crouch(index))
+                    layer.translateBy(x: -foot.x, y: -foot.y)
+                }
+                drawPreparedActor(layer, point: positions[index], motion: preparationMotion(index),
                           size: size, teamOwn: ownFielding, own: ownFielding && index == 0,
                           number: id.flatMap { defending.player($0)?.number } ?? index + 1, kind: index == 1 ? "catcher" : "fielder",
                           colors: InplayColors(cast.defense[position]?.appearance))
             }
             let bases = event.map { progress >= 1 && $0.presentation != nil ? $0.basesAfter : $0.basesBefore } ?? game.bases
             for (index, id) in bases.enumerated() where id != nil {
-                drawPreparedActor(context, point: DetailedFieldRules.bases[index + 1], motion: FieldSpriteAnimation.lead(at: index + 1),
+                var runner = context
+                let step = windup.lead(index + 1) * size.width * 0.018
+                runner.translateBy(x: step, y: index == 0 ? step * 0.56 : abs(step) * 0.56)
+                drawPreparedActor(runner, point: DetailedFieldRules.bases[index + 1], motion: FieldSpriteAnimation.lead(at: index + 1),
                           size: size, teamOwn: !ownFielding, own: false,
                           number: id.flatMap { batting.player($0)?.number } ?? index + 10, kind: "runner",
                           colors: InplayColors(id.flatMap { cast.runners[$0.uuidString]?.appearance }))
@@ -417,6 +451,11 @@ import SwiftUI
         if ownFielding {
             layer.stroke(Path(ellipseIn: CGRect(x: mound.x - 8 * scale, y: mound.y - 2 * scale, width: 16 * scale, height: 4 * scale)),
                          with: .color(GameTheme.gold), lineWidth: 1)
+        }
+        if pitch.phase == .ready && !reduceMotion {
+            let lean = 0.025 * BallparkMotion(pitch.localProgress).sign
+            layer.translateBy(x: 0, y: lean * mound.y)
+            layer.scaleBy(x: 1, y: 1 - lean)
         }
         layer.draw(Image(uiImage: art.image(at: phase)).interpolation(.none), in: rect)
         return art.origin(in: rect)

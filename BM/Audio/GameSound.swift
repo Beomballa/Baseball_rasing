@@ -50,7 +50,17 @@ import UIKit
         guard let stored, stored.isFinite else { return 0.9 }
         return Float(max(0, min(1, stored)))
     }
-    private var volume: Float { Self.volume(UserDefaults.standard.object(forKey: "bm-sound-volume") as? Double) }
+    private var volume: Float {
+        #if DEBUG
+        // UI 자동화의 실행 인자는 문자열이다. QA 진단에서만 읽고 저장된 음량은 덮어쓰지 않는다.
+        if GameAudioOutput.profileEnabled,
+           let argument = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["bm-sound-volume"] as? String,
+           let value = Double(argument) {
+            return Self.volume(value)
+        }
+        #endif
+        return Self.volume(UserDefaults.standard.object(forKey: "bm-sound-volume") as? Double)
+    }
     func play(_ cue: GameSoundCue) {
         guard canPlay else {
             #if DEBUG
