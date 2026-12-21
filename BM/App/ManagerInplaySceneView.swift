@@ -15,6 +15,7 @@ import SwiftUI
     }
 
     static func frame(pitch: ManagerSpectatorPlayback.PitchFrame?, result: ManagerMatchPitch?, reduced: Bool, bunt: Bool = false) -> Int {
+        if reduced && result != .foul { return 0 }
         if let pitch, bunt, result == .inPlay || result == .foul || result == .swingingStrike {
             if pitch.phase == .flight, pitch.localProgress >= 0.62 {
                 return pitch.localProgress < 0.88 ? 4 : 5
@@ -29,7 +30,7 @@ import SwiftUI
     }
 
     static func swing(pitch: ManagerSpectatorPlayback.PitchFrame?, result: ManagerMatchPitch?,
-                      left: Bool, reduced: Bool) -> HitRunFrame {
+                      left: Bool, reduced: Bool, form: InplayForm = .basic, finish: InplayForm? = nil) -> HitRunFrame {
         var phase = 0.0
         if !reduced, let pitch, result == .inPlay || result == .foul || result == .swingingStrike {
             switch pitch.phase {
@@ -40,7 +41,7 @@ import SwiftUI
             case .ready: break
             }
         }
-        return .swing(left: left, phase: phase)
+        return .swing(left: left, phase: BatterTurn.phase(phase, form: form, finish: finish))
     }
 
     static func footY(frame: Int) -> Double { [496.0, 494, 503, 469, 496, 496][frame] }
@@ -397,11 +398,12 @@ import SwiftUI
 
     private func drawPreparedBatter(_ context: GraphicsContext, size: CGSize) {
         if let readySwing {
+            let form = InplayForm.batting(batterID.uuidString)
+            let finish = InplayForm.battingFinish(batterID.uuidString)
             let pose = ManagerBatterPresentation.swing(pitch: pitch, result: batterResult,
-                                                       left: battingSide == .left, reduced: reduceMotion)
+                left: battingSide == .left, reduced: reduceMotion, form: form, finish: finish)
             let art = pose.index == 0 ? readySwing : HitRunArt.resolve(pose, appearance: batterAppearance,
-                number: batterNumber, form: .batting(batterID.uuidString),
-                finish: InplayForm.battingFinish(batterID.uuidString)) ?? readySwing
+                number: batterNumber, form: form, finish: finish) ?? readySwing
             context.draw(Image(uiImage: art.image).interpolation(.low), in: batterRect(in: size))
             return
         }

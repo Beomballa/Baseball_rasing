@@ -15,6 +15,8 @@ import SwiftUI
     private var swingLook: (appearance: PlayerAppearance, number: Int, left: Bool)?
     private var swingImpact: CGPoint?
     private var batterFrames: [SKTexture] = []
+    private var sideTurn: [SKTexture] = []
+    private var animateSideTurn = false
     private var catcherFrames: [SKTexture] = []
     private var mittFrames: [SKTexture] = []
     private var hand = "right"
@@ -277,7 +279,15 @@ import SwiftUI
         if let flight = pitchFlight {
             let t = min(1, max(0, (now - flight.started) / flight.duration))
             if fullBodyPitcher?.usesRefinedDelivery == true { applyContinuousPitcher(progress: 1 + t) }
-            if batRecovery == nil { batterMotion(min(1.7, max(0, (t - 0.55) / 0.45) * 1.7)) }
+            let kind = flight.fieldPlay?.battedBall?.kind
+            let bunt = flight.foulBunt || kind == .bunt || kind == .buntPop
+            let swing = flight.fieldPlay != nil || flight.homeRun != nil
+                || ["헛스윙", "파울", "안타", "홈런", "범타"].contains(flight.outcome ?? "")
+            animateSideTurn = swing && !bunt && !flight.reduced
+            if batRecovery == nil {
+                if bunt && t >= 0.62 { batterPose(4) }
+                else { batterMotion(min(1.7, max(0, (t - 0.55) / 0.45) * 1.7)) }
+            }
             ball.position = MatchBallPath.point(
                 from: flight.start, to: flight.end, size: size, role: .pitcher, hand: hand, code: flight.code,
                 progress: t)
@@ -285,11 +295,9 @@ import SwiftUI
             if t >= 1 {
                 pitchFlight = nil
                 ball.position = flight.end
-                if flight.fieldPlay != nil || flight.homeRun != nil
-                    || ["헛스윙", "파울", "안타", "홈런", "범타"].contains(flight.outcome ?? "")
-                {
-                    batterPose(2)
-                    batRecovery = now
+                if swing {
+                    batterPose(bunt ? 5 : 2)
+                    if !bunt { batRecovery = now }
                 }
                 if let play = flight.fieldPlay {
                     pitchStage = .received
@@ -516,6 +524,10 @@ import SwiftUI
             : OpponentMotionArt.textures(
                 "opponent-batter-v116", columns: 3, rows: 2, ownKit: style.uniformColor,
                 teamColor: style.opponentUniformColor, style: style.opponentUniformStyle, mirrored: batterSide == .right, colors: opponent)
+        sideTurn = role == .pitcher ? OpponentMotionArt.textures(
+            BatterTurn.sheet, columns: 6, rows: 4, ownKit: style.uniformColor,
+            teamColor: style.opponentUniformColor, style: style.opponentUniformStyle,
+            mirrored: batterSide == .right, colors: opponent, finish: battingFinish) : []
         catcherFrames = OpponentMotionArt.textures(
             "catcher-parts", columns: 2, rows: 2, ownKit: style.uniformColor, opponent: false,
             teamColor: role == .pitcher ? style.uniformColor : style.opponentUniformColor,
@@ -811,6 +823,12 @@ import SwiftUI
         if displaySwing(phase) { return }
         let pose = BatterSequencePose(phase: phase, form: battingForm, finish: battingFinish)
         batterPose(pose.frame)
+        if animateSideTurn, role == .pitcher,
+           let cell = BatterTurn.cell(phase, form: battingForm, finish: battingFinish),
+           sideTurn.indices.contains(cell) {
+            batter.texture = sideTurn[cell]
+            return
+        }
         if pose.frame == 1 { batter.warpGeometry = BatterPlantMotion.geometry(progress: pose.plant) }
         // 뒷다리 준비→앞발 착지 순서로 이동하며 접촉 순간의 배트 기준점은 유지한다.
         let direction: Double = role == .pitcher && batterSide == .right ? -1 : 1
@@ -861,6 +879,7 @@ import SwiftUI
         preparationTimeline = nil
         pitcherRecoveryAt = nil
         batRecovery = nil
+        animateSideTurn = false
         removeAllActions()
         ball.removeAllActions()
         pitcher.removeAllActions()

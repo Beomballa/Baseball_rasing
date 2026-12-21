@@ -1346,3 +1346,107 @@ extension ManagerBattingSidePresentationTests {
         try saved.validate()
     }
 }
+
+extension ManagerBattingSidePresentationTests {
+    func testSideTurnKeepsContactAndManagerReplaysTheSameClockForBothBoxes() throws {
+        for form in InplayForm.allCases {
+            for finish in InplayForm.allCases {
+                let phases = (0...300).map { BatterTurn.phase(Double($0) / 100, form: form, finish: finish) }
+                XCTAssertTrue(zip(phases, phases.dropFirst()).allSatisfy { $0.0 < $0.1 })
+                for tick in [0, 170, 200, 225, 300] {
+                    XCTAssertEqual(phases[tick], Double(tick) / 100)
+                }
+                let cells = (0...300).compactMap { BatterTurn.cell(Double($0) / 100, form: form, finish: finish) }
+                XCTAssertEqual(Set(cells), Set(0..<12))
+                XCTAssertEqual(cells, cells.sorted())
+                XCTAssertNil(BatterTurn.cell(2, form: form, finish: finish))
+                for left in [false, true] {
+                    for tick in [0, 74, 81, 100] {
+                        let progress = Double(tick) / 100
+                        let pitch = ManagerSpectatorPlayback.PitchFrame(index: 0, phase: .flight, balls: 0, strikes: 0,
+                            caption: "", localProgress: progress)
+                        let pose = ManagerBatterPresentation.swing(pitch: pitch, result: .inPlay,
+                            left: left, reduced: false, form: form, finish: finish)
+                        let clock = 2 * max(0, progress - 0.48) / 0.52
+                        XCTAssertEqual(pose, .swing(left: left, phase: BatterTurn.phase(clock, form: form, finish: finish)))
+                        if tick == 100 { XCTAssertEqual(pose.index, 16) }
+                        XCTAssertEqual(ManagerBatterPresentation.frame(pitch: pitch, result: .inPlay,
+                            reduced: true, bunt: true), 0)
+                        XCTAssertEqual(ManagerBatterPresentation.swing(pitch: pitch, result: .inPlay,
+                            left: left, reduced: true, form: form, finish: finish).index, 0)
+                    }
+                }
+            }
+        }
+    }
+
+    func testSideTurnTexturesReachOriginalContactAndCancelWithoutChangingBatterSide() throws {
+        var look = PlayerAppearance()
+        look.uniformTeamID = "kbo-0"
+        look.opponentUniformTeamID = "kbo-1"
+        for side in OpponentBatterSide.allCases {
+            let scene = BallparkScene(size: CGSize(width: 320, height: 340))
+            scene.configure(hand: "right", kit: 1, appearance: look, batterSide: side,
+                            battingForm: .compact, battingFinish: .loaded)
+            let node = try XCTUnwrap(scene.childNode(withName: "animatedBatter") as? SKSpriteNode)
+            let ready = node.texture
+            let facing = node.xScale
+            XCTAssertTrue(scene.demonstrate(reduceMotion: false, flightDuration: 1,
+                                            outcome: "헛스윙", preparedRelease: true))
+            let start = ProcessInfo.processInfo.systemUptime
+            var steps = Set<ObjectIdentifier>()
+            for tick in [0.82, 0.90, 0.98, 1.01, 1.13, 1.22, 1.32] {
+                scene.advanceDelivery(at: start + tick)
+                let texture = try XCTUnwrap(node.texture)
+                XCTAssertEqual(node.xScale, facing)
+                XCTAssertEqual(texture.filteringMode, .nearest)
+                steps.insert(ObjectIdentifier(texture))
+            }
+            XCTAssertEqual(steps.count, 7)
+            scene.cancelDelivery()
+            XCTAssertTrue(ready === node.texture)
+        }
+    }
+
+    func testTurnSheetsKeepOriginalUniformAndAllThreeFinishesDistinct() throws {
+        let look = PlayerAppearance.creationDefault.wearing(teamID: "pro-stars")
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        func attach(_ images: [UIImage], columns: Int, width: Int, height: Int, name: String) throws {
+            let size = CGSize(width: columns * width, height: (images.count / columns) * height)
+            let sheet = UIGraphicsImageRenderer(size: size, format: format).image { context in
+                context.cgContext.interpolationQuality = .none
+                for (i, image) in images.enumerated() {
+                    image.draw(in: CGRect(x: i % columns * width, y: i / columns * height, width: width, height: height))
+                }
+            }
+            let attachment = XCTAttachment(data: try XCTUnwrap(sheet.pngData()), uniformTypeIdentifier: "public.png")
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+        for left in [true, false] {
+            let side = left ? "left" : "right"
+            let images = try (0..<30).map { i in
+                try XCTUnwrap(OpponentMotionArt.image(i < 6 ? "opponent-batter-v116" : BatterTurn.sheet,
+                    frame: i < 6 ? i : i - 6, columns: i < 6 ? 3 : 6, rows: i < 6 ? 2 : 4,
+                    kit: look.uniformColor, style: look.uniformStyle, mirrored: !left))
+            }
+            try attach(images, columns: 6, width: 192, height: 192, name: "turn-side-\(side)")
+            var endings = Set<Data>()
+            for form in InplayForm.allCases {
+                let textures = OpponentMotionArt.textures(BatterTurn.sheet, columns: 6, rows: 4,
+                    ownKit: look.uniformColor, opponent: false, style: look.uniformStyle, mirrored: !left, finish: form)
+                XCTAssertEqual(textures.count, 12)
+                let end = try XCTUnwrap(textures.last)
+                endings.insert(try XCTUnwrap(UIImage(cgImage: end.cgImage()).pngData()))
+                let rear = try (0...26).map { index in
+                    try XCTUnwrap(HitRunArt.resolve(HitRunFrame(left: left, index: index), appearance: look,
+                        number: 24, form: form, finish: form)).image
+                }
+                try attach(rear, columns: 9, width: 160, height: 144, name: "turn-rear-\(form.rawValue)-\(side)")
+            }
+            XCTAssertEqual(endings.count, 3)
+        }
+    }
+}

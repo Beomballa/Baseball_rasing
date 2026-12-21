@@ -23,8 +23,7 @@ struct BatterSequencePose {
         let step = min(1, max(0, (p - 1.05) / 0.70))
         plant = form == .compact ? 0.5 + 0.5 * step : step
         let shift = 0.012 * (1 + bias * 2 * weight)
-        // The side view has a single follow-through sprite. Vary the transfer of weight
-        // after contact, keeping the same planted foot and the same four pose times.
+        // Legacy four-pose fallback when the extended sheet is unavailable.
         let recovery = max(0, (p - 2.25) / 0.75)
         let reach: Double = switch finish {
         case .compact: -0.006
@@ -33,6 +32,48 @@ struct BatterSequencePose {
         case nil: 0
         }
         travel = p < 1 ? -shift * p : p < 2 ? -shift * (2 - p) : 0.012 * (p - 2) + reach * recovery
+    }
+}
+
+/// Side cells are local to the six plant and six finish drawings prepared for this player.
+/// Keep the original contact cell and use the same rhythm in the overhead camera.
+enum BatterTurn {
+    static let sheet = "opponent-batter-turn"
+
+    static func phase(_ clock: Double, form: InplayForm, finish: InplayForm?) -> Double {
+        if clock > 0.75 && clock < 1.7 {
+            let bias: Double = form == .compact ? 0.09 : form == .loaded ? -0.09 : 0
+            return clock + bias * sin(.pi * (clock - 0.75) / 0.95)
+        }
+        if clock > 2.25 && clock < 3 {
+            let bias: Double = finish == .compact ? 0.08 : finish == .loaded ? -0.08 : 0
+            return clock + bias * sin(.pi * (clock - 2.25) / 0.75)
+        }
+        return clock
+    }
+
+    static func cell(_ clock: Double, form: InplayForm, finish: InplayForm?) -> Int? {
+        let t = phase(clock, form: form, finish: finish)
+        if (0.88..<2).contains(t) { return min(5, Int((t - 0.88) * 6 / 0.83)) }
+        if t >= 2.25 { return 6 + min(5, Int((t - 2.25) * 8)) }
+        return nil
+    }
+
+    static func row(_ finish: InplayForm?) -> Int {
+        switch finish {
+        case .compact: 2
+        case .loaded: 3
+        case .basic, nil: 1
+        }
+    }
+
+    // Collar and belt anchors in the authored 300-unit coordinate system.
+    static func garment(_ frame: Int) -> (shirt: CGRect, helmet: CGRect) {
+        let step = frame % 6
+        let headX = frame < 6 ? [139, 135, 127, 119, 109, 100][step] : [99, 103, 106, 109, 113, 116][step]
+        let beltX = frame < 6 ? [127, 121, 115, 107, 96, 85][step] : 81
+        return (CGRect(x: Double(beltX - 32) / 300, y: 0.42, width: 0.24, height: 0.20),
+                CGRect(x: Double(headX - 45) / 300, y: 0.15, width: 0.32, height: 0.28))
     }
 }
 

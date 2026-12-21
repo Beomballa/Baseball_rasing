@@ -43,6 +43,7 @@ ART_HASHES.update({
     'BM/Resources/MatchArt/reaction-turf-v1.png': '41a9fa2ec33367790ee85553102fff2b4bd303efa5a368b8f4cddb4dd448479c',
     'BM/Resources/MatchArt/batter-inplay-v09.png': 'ed5b017fee2a40d60496174d1acaed060382c69307314a25fbc09af78d395b06',
     'BM/Resources/MatchArt/batter-bunt-exit.png': '720301b9644c8c387daa830af95c7efec333086d1887e479d7876a1b9e8bc714',
+    'BM/Resources/MatchArt/opponent-batter-turn.png': '4858ea81b9e1daf20f2530a32968e62c4950c51da002d6ef4d59e5ce5fa416d4',
     'BM/Resources/MatchArt/batter-finish-a.png': 'ffd903f572fac646c78ffa66e28eaa7afbf13998eeb298cb3cefc661f52f3c10',
     'BM/Resources/MatchArt/batter-finish-b.png': 'a17b79e4df51d5d4499b0c237e5a0297ae7e97961c29fff1954d6fe673316325',
     'BM/Resources/MatchArt/batter-finish-c.png': '2f5c2ef387aa0032250124f49fad0e2dce3667d1e7b3040c612fdcf26582df9b',

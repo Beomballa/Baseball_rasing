@@ -79,7 +79,7 @@ enum MatchArt {
     static let names = ["batter-view-clean", "stadium-clean", "batter-actions", "pitcher-delivery-v2", "catcher-parts",
                         "grip-fastball", "grip-slider", "grip-changeup", "grips-extra", "inplay-stadium-arcade-v1", "inplay-stadium-wide-v240",
                         "batter-field-v52", "pitcher-field-v52", "opponent-pitcher-v52", "opponent-batter-v52",
-                        "batter-actions-v75", "pitcher-delivery-v75", "batting-practice-v75", "opponent-batter-v116"]
+                        "batter-actions-v75", "pitcher-delivery-v75", "batting-practice-v75", "opponent-batter-v116", BatterTurn.sheet]
     private static let images: [String: UIImage] = Dictionary(uniqueKeysWithValues: names.compactMap { name in
         guard let url = Bundle.main.url(forResource: name, withExtension: "png", subdirectory: "MatchArt"),
               let image = UIImage(contentsOfFile: url.path) else { return nil }
@@ -4667,8 +4667,9 @@ extension InplayReplay {
             c.draw(source,in:CGRect(x:0,y:0,width:w,height:h));return true
         }
         guard decoded else {return nil}
-        let shirt=torso(name,frame:frame), catcher=name == "catcher-parts", batter=name.hasPrefix("opponent-batter-")
-        let helmet=batterHelmet(frame:frame)
+        let turn = name == BatterTurn.sheet ? BatterTurn.garment(frame) : nil
+        let shirt = turn?.shirt ?? torso(name,frame:frame), catcher=name == "catcher-parts", batter=name.hasPrefix("opponent-batter-")
+        let helmet = turn?.helmet ?? batterHelmet(frame:frame)
         let head = batter ? helmet : CGRect(x: shirt.midX - 0.13, y: shirt.minY - 0.26, width: 0.26, height: 0.26)
         let pro = style?.pro != nil
         let garmentMirrored = pro && mirrored
@@ -4729,24 +4730,29 @@ extension InplayReplay {
             let capCenters: [[Double]] = name == "opponent-pitcher-v52"
                 ? [[0.49,0.19],[0.51,0.17],[0.56,0.22],[0.59,0.20],[0.64,0.26],[0.68,0.36],[0.66,0.33],[0.52,0.15]]
                 : [[0.58,0.25],[0.51,0.26],[0.38,0.28],[0.60,0.20],[0.51,0.27],[0.40,0.27]]
-            let cap=capCenters[frame]
+            let cap: [Double] = turn.map { [Double($0.helmet.midX) + 0.075, Double($0.helmet.midY) - 0.035] } ?? capCenters[frame]
             style.drawMark(at:CGPoint(x:cap[0]*Double(w),y:cap[1]*Double(h)),unit:1,mirrored:garmentMirrored,eligible:fabric,bytes:&data,width:w,height:h)
         }
         guard let provider=CGDataProvider(data:Data(data) as CFData),let image=CGImage(width:w,height:h,bitsPerComponent:8,bitsPerPixel:32,bytesPerRow:w*4,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGBitmapInfo(rawValue:format),provider:provider,decode:nil,shouldInterpolate:false,intent:.defaultIntent) else {return nil}
         return UIImage(cgImage:image)
     }
-    static func textures(_ name:String,columns:Int,rows:Int,ownKit:Int,opponent:Bool = true,teamColor:Int? = nil,style:GameUniformStyle? = nil,mirrored: Bool = false,colors: InplayColors? = nil) -> [SKTexture] {
+    static func textures(_ name:String,columns:Int,rows:Int,ownKit:Int,opponent:Bool = true,teamColor:Int? = nil,style:GameUniformStyle? = nil,mirrored: Bool = false,colors: InplayColors? = nil, finish: InplayForm? = nil) -> [SKTexture] {
         let kit=teamColor ?? (opponent ? FieldReplayPresentation.opponentKit(ownKit):ownKit)
         let garmentMirrored = style?.pro != nil && mirrored
         let orientation = garmentMirrored ? ":mirrored-garment" : ""
-        let key="\(name):\(kit):\(style?.id ?? "legacy")\(orientation)\(colors?.key ?? "")" as NSString
+        let row = name == BatterTurn.sheet ? BatterTurn.row(finish) : 0
+        let key="\(name):\(kit):\(style?.id ?? "legacy")\(orientation)\(colors?.key ?? ""):\(row)" as NSString
         if let result=cache.object(forKey:key) as? [SKTexture] {return result}
-        let result=(0..<(columns*rows)).compactMap { frame -> SKTexture? in
+        // Materialize only this batter's finish row. Keep sheet offsets stable on failure.
+        let frames = row == 0 ? Array(0..<(columns * rows)) : Array(0..<columns) + Array((row * columns)..<((row + 1) * columns))
+        let result = frames.compactMap { frame -> SKTexture? in
             guard let image=image(name,frame:frame,columns:columns,rows:rows,kit:kit,style:style,mirrored:garmentMirrored,colors:colors) else {return nil}
             let texture=SKTexture(image:image);texture.filteringMode = .nearest;return texture
         }
         cache.totalCostLimit=24*1024*1024
-        cache.setObject(result as NSArray,forKey:key,cost:result.count*512*512*4)
+        guard result.count == frames.count else { return [] }
+        let pixels = result.reduce(0) { $0 + Int($1.size().width * $1.size().height) }
+        cache.setObject(result as NSArray,forKey:key,cost:pixels * 4)
         return result
     }
 }
