@@ -29,6 +29,7 @@ import SwiftUI
     private var pitcherRecoveryAt: Double?
     private var fullBodyPitcher: FullBodyPitcherNode?
     private var battingForm: InplayForm = .basic
+    private var battingFinish: InplayForm?
     private var pitchWindup: (started: Double, duration: Double, from: Double, launch: (Double) -> Void)?
     private var batRecovery: Double?
     private(set) var stadium = StadiumIdentity.legacy
@@ -457,10 +458,12 @@ import SwiftUI
         hand: String, kit: Int, role: PlayerRole = .pitcher, appearance: PlayerAppearance? = nil, jerseyNumber: Int = 1,
         batterSide: OpponentBatterSide = .left, opponent: InplayColors? = nil, cast: InplayCast = InplayCast(),
         teammateBatter: InplayIdentity? = nil, delivery: FullBodyPitcherNode.Usage = .game,
-        pitchingForm: InplayForm = .basic, battingForm: InplayForm = .basic
+        pitchingForm: InplayForm = .basic, battingForm: InplayForm = .basic,
+        pitchingFinish: InplayForm? = nil, battingFinish: InplayForm? = nil
     ) {
         cancelDelivery()
         self.battingForm = battingForm
+        self.battingFinish = battingFinish
         livePitch = false
         cheeringSections.removeAll()
         readyFielders.removeAll()
@@ -496,7 +499,7 @@ import SwiftUI
         }
         _ = BatterPlantMotion.geometry(progress: 0)
         let nativePitcher = FullBodyPitcherNode(role: role, appearance: style, number: jerseyNumber, hand: hand,
-            opponent: role == .batter ? opponent : nil, usage: delivery, form: pitchingForm)
+            opponent: role == .batter ? opponent : nil, usage: delivery, form: pitchingForm, finish: pitchingFinish)
         pitcherFrames = nativePitcher != nil ? [] :
             role == .pitcher
             ? PlayerMotionArt.textures(role: role, appearance: style, number: jerseyNumber, hand: hand)
@@ -789,7 +792,8 @@ import SwiftUI
     private func displaySwing(_ phase: Double) -> Bool {
         guard let look = swingLook else { return false }
         let frame = HitRunFrame.swing(left: look.left, phase: phase)
-        guard let art = HitRunArt.resolve(frame, appearance: look.appearance, number: look.number, form: battingForm) else { return false }
+        guard let art = HitRunArt.resolve(frame, appearance: look.appearance, number: look.number,
+                                          form: battingForm, finish: battingFinish) else { return false }
         // The barrel, not the centre of the sheet, meets the existing contact point.
         let impact = MatchPresentation.batContact(action: "swing")
         let unit = size.width * HitRunArt.closeUnit
@@ -805,7 +809,7 @@ import SwiftUI
 
     private func batterMotion(_ phase: Double) {
         if displaySwing(phase) { return }
-        let pose = BatterSequencePose(phase: phase, form: battingForm)
+        let pose = BatterSequencePose(phase: phase, form: battingForm, finish: battingFinish)
         batterPose(pose.frame)
         if pose.frame == 1 { batter.warpGeometry = BatterPlantMotion.geometry(progress: pose.plant) }
         // 뒷다리 준비→앞발 착지 순서로 이동하며 접촉 순간의 배트 기준점은 유지한다.

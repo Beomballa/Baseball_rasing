@@ -7,6 +7,17 @@ enum InplayForm: String, CaseIterable, Sendable {
     static func pitching(_ id: String?) -> Self { select(id, prefix: "pitch-form-v1/") }
     static func batting(_ id: String?) -> Self { select(id, prefix: "bat-form-v1/") }
 
+    // Separate salts let players who share a windup finish differently.
+    static func pitchingFinish(_ id: String?) -> Self? {
+        guard let id, !id.isEmpty else { return nil }
+        return select(id, prefix: "pitch-finish-v1/")
+    }
+
+    static func battingFinish(_ id: String?) -> Self? {
+        guard let id, !id.isEmpty else { return nil }
+        return select(id, prefix: "bat-finish-v1/")
+    }
+
     private static func select(_ id: String?, prefix: String) -> Self {
         guard let id, !id.isEmpty else { return .basic }
         switch MatchNPCFielders.hash(prefix + id) % 3 {
@@ -84,6 +95,7 @@ struct InplayColors: Hashable, Sendable {
 
 struct InplayCast {
     var batterLeft: Bool?
+    var battingFinish: InplayForm?
     var startsAtBarrel = false
     var defense: [String: InplayIdentity] = [:]
     var runners: [String: InplayIdentity] = [:]
@@ -92,6 +104,7 @@ struct InplayCast {
                                    batting: ManagerMatchTeam, defending: ManagerMatchTeam) -> Self {
         var result = Self()
         result.batterLeft = ManagerBatterPresentation.side(in: game, event: event) == .left
+        result.battingFinish = InplayForm.battingFinish(event?.batterID.uuidString)
         result.startsAtBarrel = event?.pitches.last == .inPlay && event?.tactics?.attack != .bunt
         for position in DetailedFieldRules.names {
             let id = position == "P" ? (event?.pitcherID ?? game.currentPitcherID(for: defending)) : defending.lineup.defense[position]
@@ -143,6 +156,7 @@ struct InplayCast {
         }
         let pitcher = live ? (match.ownPitcherActive && !match.offense ? ledger.careerID.uuidString : match.npcActivePitcher?.id) : trace?.pitcher
         if let pitcher { result.defense["P"] = identity(pitcher, defending: true) }
+        result.battingFinish = InplayForm.battingFinish(runners.first { $0.from == 0 }?.profile.id)
         for runner in runners {
             if let id = runner.profile.id { result.runners[id] = identity(id, defending: false) }
         }

@@ -321,6 +321,8 @@ struct CareerGameView: View {
         let snapshot = visualSnapshot ?? displaySnapshot.match
         let teammate = teammateBatterID.map { InplayIdentity.teammate($0, wearing: look) }
         let rival = displayedOpponentID
+        let pitcherID = player.role == .pitcher ? player.id.uuidString : rival
+        let batterID = player.role == .pitcher ? rival : (teammate?.id ?? player.id.uuidString)
         let opponent = rival.map { InplayColors(InplayIdentity.career($0, teamID: look.opponentUniformTeamID ?? "").appearance) }
         let cast = snapshot.map {
             InplayCast.career($0, half: $0.half, order: $0.half.isMultiple(of: 2) ? $0.awayOrder : $0.homeOrder,
@@ -329,8 +331,9 @@ struct CareerGameView: View {
         scene.configure(hand: player.throwingHandRaw, kit: player.kit, role: player.role, appearance: look,
                         jerseyNumber: player.jerseyNumber, batterSide: opponentSide, opponent: opponent, cast: cast,
                         teammateBatter: teammate,
-                        pitchingForm: .pitching(player.role == .pitcher ? player.id.uuidString : rival),
-                        battingForm: .batting(player.role == .pitcher ? rival : (teammate?.id ?? player.id.uuidString)))
+                        pitchingForm: .pitching(pitcherID), battingForm: .batting(batterID),
+                        pitchingFinish: InplayForm.pitchingFinish(pitcherID),
+                        battingFinish: InplayForm.battingFinish(batterID))
         scene.enableLivePitch(reduced: reduced)
         scene.setStadium(stadium)
         scene.setStadiumBoard(stadiumBoardContent)
@@ -1651,7 +1654,7 @@ struct CareerGameView: View {
         } else if let teammateBatterID {
             return .teammate(teammateBatterID, wearing: look)
         } else {
-            return InplayIdentity(id: "", appearance: look, number: player.jerseyNumber)
+            return InplayIdentity(id: player.id.uuidString, appearance: look, number: player.jerseyNumber)
         }
     }
     private func foulField(_ flight: InplayFoulTrace.Flight, match: CareerMatch) -> some View {
@@ -3396,7 +3399,8 @@ private struct CareerFoulField: View {
             }
         } else {
             let phase = flight.reduced ? 3 : 2 + min(1, sample.elapsed * 3)
-            if let art = HitRunArt.resolve(.swing(left: left, phase: phase), appearance: batter.appearance, number: number) {
+            if let art = HitRunArt.resolve(.swing(left: left, phase: phase), appearance: batter.appearance,
+                                           number: number, finish: InplayForm.battingFinish(batter.id)) {
                 context.draw(Image(uiImage: art.image).interpolation(.low), in: HitRunArt.rect(foot: foot, scale: scale))
             }
         }

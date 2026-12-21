@@ -2546,7 +2546,8 @@ private struct InplayGraphicOverlay<Content:View>:View {
     func art(_ actor: Actor, frame: HitRunFrame) -> HitRunArt? {
         HitRunArt.resolve(frame, colors: actor.colors, number: actor.number,
                           kit: actor.teamOwn ? appearance.uniformColor : appearance.opponentUniformColor,
-                          style: actor.teamOwn ? appearance.uniformStyle : appearance.opponentUniformStyle)
+                          style: actor.teamOwn ? appearance.uniformStyle : appearance.opponentUniformStyle,
+                          finish: cast.battingFinish)
     }
 
     func drawHitRun(_ actor: Actor, in context: GraphicsContext, size: CGSize) -> Bool {

@@ -8,7 +8,7 @@ struct BatterSequencePose {
     let frame: Int
     let plant: Double
     let travel: Double
-    init(phase: Double, form: InplayForm = .basic) {
+    init(phase: Double, form: InplayForm = .basic, finish: InplayForm? = nil) {
         // The side camera retains its own sprites. Blend back to the shared plant before the turn.
         let clock = min(3, max(0, phase))
         let weight = clock < 1.75 ? sin(.pi * clock / 1.75) : 0
@@ -23,7 +23,16 @@ struct BatterSequencePose {
         let step = min(1, max(0, (p - 1.05) / 0.70))
         plant = form == .compact ? 0.5 + 0.5 * step : step
         let shift = 0.012 * (1 + bias * 2 * weight)
-        travel = p < 1 ? -shift * p : p < 2 ? -shift * (2 - p) : 0.012 * (p - 2)
+        // The side view has a single follow-through sprite. Vary the transfer of weight
+        // after contact, keeping the same planted foot and the same four pose times.
+        let recovery = max(0, (p - 2.25) / 0.75)
+        let reach: Double = switch finish {
+        case .compact: -0.006
+        case .loaded: 0.006
+        case .basic: -0.002
+        case nil: 0
+        }
+        travel = p < 1 ? -shift * p : p < 2 ? -shift * (2 - p) : 0.012 * (p - 2) + reach * recovery
     }
 }
 
@@ -208,6 +217,10 @@ struct HitRunFrame: Equatable {
     private static let compact = loadSheet("batter-form-b", rows: 4)
     private static let loaded = loadSheet("batter-form-c", rows: 4)
 
+    private static let measured = loadSheet("batter-finish-a", rows: 4)
+    private static let quick = loadSheet("batter-finish-b", rows: 4)
+    private static let extended = loadSheet("batter-finish-c", rows: 4)
+
     private static func loadSheet(_ name: String, rows: Int) -> [UInt8]? {
         guard let url = Bundle.main.url(forResource: name, withExtension: "png", subdirectory: "MatchArt"),
               let image = UIImage(contentsOfFile: url.path)?.cgImage,
@@ -240,27 +253,35 @@ struct HitRunFrame: Equatable {
     }
 
     static func resolve(_ frame: HitRunFrame, appearance: PlayerAppearance, number: Int,
-                        form: InplayForm = .basic) -> HitRunArt? {
+                        form: InplayForm = .basic, finish: InplayForm? = nil) -> HitRunArt? {
         resolve(frame, colors: InplayColors(appearance), number: number, kit: appearance.uniformColor,
-                style: appearance.uniformStyle, form: form)
+                style: appearance.uniformStyle, form: form, finish: finish)
     }
 
     static func resolve(_ frame: HitRunFrame, colors: InplayColors, number: Int, kit: Int,
-                        style: GameUniformStyle?, form: InplayForm = .basic) -> HitRunArt? {
+                        style: GameUniformStyle?, form: InplayForm = .basic, finish: InplayForm? = nil) -> HitRunArt? {
         guard (0...108).contains(frame.index) else { return nil }
-        // Each preparation sheet has one row per hair/side pair. The turn, hit and run share v09.
+        // One row per hair/side pair. Both contact cells and the first step stay on v09.
         let prefix: [UInt8]? = switch frame.index < 12 ? form : .basic {
         case .basic: nil
         case .compact: compact
         case .loaded: loaded
         }
-        guard let sheet = prefix ?? sheet else { return nil }
+        let suffix: [UInt8]? = switch (18...31).contains(frame.index) ? finish : nil {
+        case .basic: measured
+        case .compact: quick
+        case .loaded: extended
+        case nil: nil
+        }
+        let partial = prefix ?? suffix
+        guard let sheet = partial ?? sheet else { return nil }
         let group = ((colors.cut ?? 0) >= 4 ? 2 : 0) + (frame.left ? 1 : 0)
-        let variant: InplayForm = prefix == nil ? .basic : form
-        let key = "\(variant.rawValue):\(group):\(frame.index):\(colors.key):\(number):\(kit):\(style?.id ?? "")" as NSString
+        let variant = prefix != nil ? form : (suffix != nil ? finish : nil)
+        let key = "\(variant?.rawValue ?? "-"):\(group):\(frame.index):\(colors.key):\(number):\(kit):\(style?.id ?? "")" as NSString
         if let value = cache.object(forKey: key) { return value }
         let palette = makePalette(colors: colors, number: number, kit: kit, style: style)
-        let start = (group * (prefix == nil ? 7 : 1) + frame.index / 16) * 144 * 2560 + frame.index % 16 * 160
+        let row = partial == nil ? group * 7 + frame.index / 16 : group
+        let start = row * 144 * 2560 + frame.index % 16 * 160
         // The sheet has one byte per pixel and the palette covers all 256 indices.
         var data = Data(count: 160 * 144 * MemoryLayout<UInt32>.stride)
         data.withUnsafeMutableBytes { bytes in

@@ -330,6 +330,7 @@ extension ManagerBattingSidePresentationTests {
         let runner = try XCTUnwrap(runners.first { $0.from == 0 })
         let touch = try XCTUnwrap(runner.arrival(at: 1))
         XCTAssertEqual(runner.profile.id, hitter.id)
+        XCTAssertEqual(sprites.cast.battingFinish, InplayForm.battingFinish(hitter.id))
         let routes = replay.backupRoutes
         let scene = InplayFieldScene(replay: replay, sprites: sprites, prepared: .init(images: [:]),
             scoreText: "IN PLAY", backupRoutes: routes, layout: .portrait)
@@ -1139,5 +1140,97 @@ extension ManagerBattingSidePresentationTests {
             }
         }
         XCTAssertEqual(Set(InplayForm.allCases.map { BatterSequencePose(phase: 1, form: $0).travel }).count, 3)
+    }
+
+    func testFollowThroughUsesPlayerAndRoleWithoutReassigningMissingIDs() {
+        XCTAssertNil(InplayForm.pitchingFinish(nil))
+        XCTAssertNil(InplayForm.battingFinish(""))
+        for (style, suffix) in [(InplayForm.basic, "6"), (.compact, "2"), (.loaded, "0")] {
+            let id = "AD550000-0000-4000-8000-00000000000" + suffix
+            XCTAssertEqual(InplayForm.pitchingFinish(id), style)
+            XCTAssertEqual(InplayForm.battingFinish(id), style)
+        }
+        let id = "AD550000-0000-4000-8000-000000000001"
+        for team in ["kbo-0", "kbo-3"] {
+            let player = InplayIdentity.career(id, teamID: team)
+            XCTAssertEqual(InplayForm.pitchingFinish(player.id), .compact)
+            XCTAssertEqual(InplayForm.battingFinish(player.id), .basic)
+        }
+        for phase in [0.0, 1.75, 2, 2.24, 2.25, 2.6, 3] {
+            let poses = InplayForm.allCases.map { BatterSequencePose(phase: phase, form: .loaded, finish: $0) }
+            XCTAssertEqual(Set(poses.map { $0.travel }).count, phase <= 2.25 ? 1 : 3)
+            XCTAssertEqual(Set(poses.map { $0.frame }).count, 1)
+            XCTAssertEqual(Set(poses.map { $0.plant }).count, 1)
+        }
+    }
+
+    func testPitchFinishesProtectTheReleaseAndPlantedFootInBothCameras() async throws {
+        let look = PlayerAppearance.creationDefault.wearing(teamID: "kbo-3")
+        for role in [PlayerRole.pitcher, .batter] {
+            for hand in ["left", "right"] {
+                var samples = Set<Data>()
+                let base = try XCTUnwrap(FullBodyPitcherArt.prepareGame(role: role, appearance: look,
+                    number: 18, hand: hand, opponent: nil, form: .compact))
+                let times = try XCTUnwrap(base.refined).progress
+                let release = try XCTUnwrap(times.firstIndex(of: 1))
+                for finish in InplayForm.allCases {
+                    let art = try XCTUnwrap(FullBodyPitcherArt.prepareGame(role: role, appearance: look,
+                        number: 18, hand: hand, opponent: nil, form: .compact, finish: finish))
+                    XCTAssertEqual(art.refined?.progress, times)
+                    for i in times.indices {
+                        let a = art.camera.frames[i], b = base.camera.frames[i]
+                        XCTAssertEqual(a.leadFoot, b.leadFoot)
+                        if i <= release + 2 {
+                            XCTAssertEqual(a.hand, b.hand)
+                            XCTAssertEqual(a.rearFoot, b.rearFoot)
+                        }
+                    }
+                    XCTAssertEqual(UIImage(cgImage: art.textures[release].cgImage()).pngData(),
+                                   UIImage(cgImage: base.textures[release].cgImage()).pngData())
+                    samples.insert(try XCTUnwrap(UIImage(cgImage: art.textures[release + 20].cgImage()).pngData()))
+                }
+                XCTAssertEqual(samples.count, 3)
+            }
+        }
+        var field: [FullBodyPitcherArt.FieldDelivery] = []
+        for finish in [InplayForm.loaded, .basic, .compact, .loaded] {
+            let delivery = await FullBodyPitcherArt.prepareField(appearance: look, form: .compact, finish: finish)
+            field.append(try XCTUnwrap(delivery))
+        }
+        for sample in field.dropFirst() {
+            XCTAssertEqual(sample.release, field[0].release)
+            XCTAssertEqual(sample.pivot, field[0].pivot)
+            XCTAssertEqual(sample.image(at: 1).pngData(), field[0].image(at: 1).pngData())
+        }
+        let gloves = try field.map { try XCTUnwrap($0.image(at: 1.63).pngData()) }
+        XCTAssertEqual(Set(gloves).count, 3)
+        XCTAssertEqual(gloves.first, gloves.last)
+    }
+
+    func testBatFinishesSeparateAfterBothContactFramesAndRejoinBeforeTheFirstStep() throws {
+        for cut in [0, 4] {
+            var look = PlayerAppearance.creationDefault.wearing(teamID: "kbo-0")
+            look.hairStyle = cut
+            for left in [false, true] {
+                for index in 0...43 {
+                    let pose = HitRunFrame(left: left, index: index)
+                    let base = try XCTUnwrap(HitRunArt.resolve(pose, appearance: look, number: 24, form: .loaded))
+                    let sprites = try InplayForm.allCases.map { style in
+                        try XCTUnwrap(HitRunArt.resolve(pose, appearance: look, number: 24, form: .loaded, finish: style))
+                    }
+                    if !(18...31).contains(index) {
+                        // NSCache can evict a sheet between requests. Compare rendered pixels.
+                        let original = try XCTUnwrap(base.image.pngData())
+                        for sprite in sprites {
+                            XCTAssertEqual(try XCTUnwrap(sprite.image.pngData()), original,
+                                           "cut \(cut) left \(left) index \(index)")
+                        }
+                    } else if index == 24 || index == 28 {
+                        let pixels = try sprites.map { try XCTUnwrap($0.image.pngData()) }
+                        XCTAssertEqual(Set(pixels).count, 3)
+                    }
+                }
+            }
+        }
     }
 }

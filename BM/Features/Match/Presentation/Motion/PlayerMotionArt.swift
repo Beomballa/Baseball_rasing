@@ -611,7 +611,7 @@ private struct UniformTrouserRows {
     // camera's local pixel grid. Use the previous complete delivery on any asset error.
     private static let inplayDelivery: Manifest? = {
         guard let clip = loadDelivery("pitcher-inplay-v7"),
-              clip.progress.contains(1), clip.progress.last == 2 else { return nil }
+              clip.progress.first == 0, clip.progress.contains(1), clip.progress.last == 2 else { return nil }
         return clip
     }()
 
@@ -619,7 +619,7 @@ private struct UniformTrouserRows {
         guard let url = Bundle.main.url(forResource: name, withExtension: "json", subdirectory: "MatchArt"),
               let data = try? Data(contentsOf: url),
               let clip = try? JSONDecoder().decode(Manifest.self, from: data),
-              clip.progress.first == 0,
+              !clip.progress.isEmpty,
               zip(clip.progress, clip.progress.dropFirst()).allSatisfy({ $0 < $1 }) else { return nil }
         for camera in [clip.back, clip.front] {
             guard camera.frames.count == clip.progress.count,
@@ -648,53 +648,67 @@ private struct UniformTrouserRows {
         return result
     }
 
-    // Substitute pixels and tracking points together, only up to the common stride.
-    private struct Windup {
+    // A partial sheet replaces both the pixels and the joints at the original time samples.
+    private struct Segment {
         let clip: Manifest
         let sources: [String: CGImage]
+        let range: Range<Int>
     }
 
-    private static let compact = windup(.compact)
-    private static let loaded = windup(.loaded)
+    private static let compact = segment(.compact, finish: false)
+    private static let loaded = segment(.loaded, finish: false)
+    private static let measured = segment(.basic, finish: true)
+    private static let quick = segment(.compact, finish: true)
+    private static let extended = segment(.loaded, finish: true)
 
-    private static func windup(_ form: InplayForm) -> Windup? {
-        guard let base = inplayDelivery, let clip = loadDelivery("pitcher-form-" + form.rawValue),
-              clip.progress.count == 47,
-              clip.progress.elementsEqual(base.progress.prefix(clip.progress.count)) else { return nil }
+    private static func segment(_ form: InplayForm, finish: Bool) -> Segment? {
+        let name = finish ? "pitcher-finish-" : "pitcher-form-"
+        guard let base = inplayDelivery, let clip = loadDelivery(name + form.rawValue),
+              base.progress.count >= 47, let release = base.progress.firstIndex(of: 1),
+              release + 3 < base.progress.count else { return nil }
+        // Keep the two samples immediately following release on the common track.
+        let range = finish ? (release + 3)..<base.progress.count : 0..<47
+        guard clip.progress.elementsEqual(base.progress[range]) else { return nil }
         let sources = loadSources(clip)
         for (camera, original) in [(clip.back, base.back), (clip.front, base.front)] {
             guard let image = sources[camera.file],
-                  zip(camera.frames, original.frames).allSatisfy({ frame, reference in
+                  zip(camera.frames, original.frames[range]).allSatisfy({ frame, reference in
                       let r = frame.rect
-                      return r == reference.rect && r[0] + r[2] <= image.width && r[1] + r[3] <= image.height
+                      return r[2] == reference.rect[2] && r[0] >= 0 && r[1] >= 0 &&
+                          r[0] + r[2] <= image.width && r[1] + r[3] <= image.height &&
+                          (!finish || frame.leadFoot == reference.leadFoot)
                   }) else { return nil }
         }
-        return Windup(clip: clip, sources: sources)
+        return Segment(clip: clip, sources: sources, range: range)
     }
 
     private struct ViewTrack {
         let camera: Camera
-        let source: CGImage
-        let start: CGImage?
-        let count: Int
-
-        func image(at index: Int) -> CGImage {
-            if index < count, let start { return start }
-            return source
-        }
+        let images: [CGImage]
     }
 
-    private static func track(_ original: Camera, source: CGImage, form: InplayForm, back: Bool) -> ViewTrack {
-        let windup: Windup? = switch form {
+    private static func track(_ original: Camera, source: CGImage, form: InplayForm,
+                              finish: InplayForm?, back: Bool) -> ViewTrack {
+        let windup: Segment? = switch form {
         case .basic: nil
         case .compact: compact
         case .loaded: loaded
         }
-        guard let windup else { return ViewTrack(camera: original, source: source, start: nil, count: 0) }
-        let first = back ? windup.clip.back : windup.clip.front
-        let frames = first.frames + original.frames.dropFirst(first.frames.count)
-        return ViewTrack(camera: Camera(file: original.file, frames: frames), source: source,
-                         start: windup.sources[first.file], count: first.frames.count)
+        let recovery: Segment? = switch finish {
+        case .basic: measured
+        case .compact: quick
+        case .loaded: extended
+        case nil: nil
+        }
+        var frames = original.frames
+        var images = Array(repeating: source, count: frames.count)
+        for case let part? in [windup, recovery] {
+            let lens = back ? part.clip.back : part.clip.front
+            guard let image = part.sources[lens.file] else { continue }
+            frames.replaceSubrange(part.range, with: lens.frames)
+            for i in part.range { images[i] = image }
+        }
+        return ViewTrack(camera: Camera(file: original.file, frames: frames), images: images)
     }
 
     struct FrontKit {
@@ -705,18 +719,19 @@ private struct UniformTrouserRows {
     }
 
     static func prepareGame(role: PlayerRole, appearance: PlayerAppearance, number: Int,
-                            hand: String, opponent: InplayColors?, form: InplayForm = .basic) -> Prepared? {
+                            hand: String, opponent: InplayColors?, form: InplayForm = .basic,
+                            finish: InplayForm? = nil) -> Prepared? {
         guard appearance.isValid, (0...99).contains(number), let clip = inplayDelivery else { return nil }
         let camera = role == .pitcher ? clip.back : clip.front
         guard let source = gameSources[camera.file], let first = camera.frames.first else { return nil }
         let front = role == .pitcher ? nil : FrontKit(kit: appearance.opponentUniformColor,
             style: appearance.opponentUniformStyle, colors: opponent ?? InplayColors(nil))
         let identity = front?.key ?? PlayerMotionArt.cacheKey(role: role, appearance: appearance, number: number, hand: hand)
-        let key = "\(camera.file):\(form.rawValue):\(hand):\(identity)" as NSString
+        let key = "\(camera.file):\(form.rawValue):\(finish?.rawValue ?? "-"):\(hand):\(identity)" as NSString
         if let stored = cache.object(forKey: key) { return stored }
-        let view = track(camera, source: source, form: form, back: role == .pitcher)
+        let view = track(camera, source: source, form: form, finish: finish, back: role == .pitcher)
         let images = view.camera.frames.enumerated().compactMap { index, frame in
-            refinedImage(frame, source: view.image(at: index), appearance: appearance, number: number,
+            refinedImage(frame, source: view.images[index], appearance: appearance, number: number,
                          mirrored: hand == "left", front: front, game: true)
         }
         let cell = first.rect[2]
@@ -760,19 +775,20 @@ private struct UniformTrouserRows {
         return cache
     }()
 
-    static func prepareField(appearance: PlayerAppearance, form: InplayForm = .basic) async -> FieldDelivery? {
+    static func prepareField(appearance: PlayerAppearance, form: InplayForm = .basic,
+                             finish: InplayForm? = nil) async -> FieldDelivery? {
         guard appearance.isValid, let clip = inplayDelivery, let source = gameSources[clip.front.file],
               let first = clip.front.frames.first, let releaseIndex = clip.progress.firstIndex(of: 1) else { return nil }
         let front = FrontKit(kit: appearance.uniformColor, style: appearance.uniformStyle, colors: InplayColors(appearance))
-        let key = "\(form.rawValue):\(front.key)" as NSString
+        let key = "\(form.rawValue):\(finish?.rawValue ?? "-"):\(front.key)" as NSString
         if let cached = fieldCache.object(forKey: key) { return cached }
-        let view = track(clip.front, source: source, form: form, back: false)
+        let view = track(clip.front, source: source, form: form, finish: finish, back: false)
         var poses: [FieldDelivery.Pose] = []
         for (i, time) in clip.progress.enumerated() {
             guard i.isMultiple(of: 2) || time == 1 || time == 2 else { continue }
             if poses.count.isMultiple(of: 4) { await Task.yield() }
             guard !Task.isCancelled,
-                  let image = refinedImage(view.camera.frames[i], source: view.image(at: i), appearance: appearance, number: 0,
+                  let image = refinedImage(view.camera.frames[i], source: view.images[i], appearance: appearance, number: 0,
                                            mirrored: false, front: front, game: true) else { return nil }
             poses.append(.init(time: time, image: image))
         }

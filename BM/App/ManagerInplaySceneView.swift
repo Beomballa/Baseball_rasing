@@ -397,7 +397,8 @@ import SwiftUI
             let pose = ManagerBatterPresentation.swing(pitch: pitch, result: batterResult,
                                                        left: battingSide == .left, reduced: reduceMotion)
             let art = pose.index == 0 ? readySwing : HitRunArt.resolve(pose, appearance: batterAppearance,
-                number: batterNumber, form: .batting(batterID.uuidString)) ?? readySwing
+                number: batterNumber, form: .batting(batterID.uuidString),
+                finish: InplayForm.battingFinish(batterID.uuidString)) ?? readySwing
             context.draw(Image(uiImage: art.image).interpolation(.low), in: batterRect(in: size))
             return
         }
@@ -525,7 +526,8 @@ import SwiftUI
         let size = CGSize(width: max(1, width), height: max(1, width) / fieldLayout.aspectRatio)
         let pitcherArt: FullBodyPitcherArt.FieldDelivery?
         if let event, event.presentation != nil, !event.pitches.isEmpty, let pitcher = cast.defense["P"] {
-            pitcherArt = await FullBodyPitcherArt.prepareField(appearance: pitcher.appearance, form: .pitching(pitcher.id))
+            pitcherArt = await FullBodyPitcherArt.prepareField(appearance: pitcher.appearance,
+                form: .pitching(pitcher.id), finish: InplayForm.pitchingFinish(pitcher.id))
         } else {
             pitcherArt = nil
         }
