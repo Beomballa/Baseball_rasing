@@ -104,23 +104,49 @@ struct HitRunFrame: Equatable {
         return SKWarpGeometryGrid(columns: 2, rows: 1, sourcePositions: source, destinationPositions: result)
     }
 
+    static let buntFrames = 112...127
+
+    static func contactExit(_ runner: DetailedRunner, play: MatchDetailedPlay, left: Bool, time: Double,
+                            motion: FieldSpriteMotion, reduced: Bool) -> Self? {
+        guard runner.from == 0, !reduced, play.pitchEvent == nil, play.runningEvent == nil,
+              play.review?.ruling?.kind != .foul else { return nil }
+        let kind = play.battedBall?.kind
+        let bunt = kind == .bunt || kind == .buntPop
+        // Unusual stoppages own their own runner poses. Preserve the existing hit path.
+        if play.hitBases == 0 || bunt {
+            guard play.appeal == nil, play.special == nil else { return nil }
+        }
+        return field(runner, left: left, homeRun: false, time: time, motion: motion,
+                     reduced: reduced, bunt: bunt, airborne: kind == .fly || kind == .buntPop || play.fly != nil)
+    }
+
     static func field(_ runner: DetailedRunner, left: Bool, homeRun: Bool, time: Double,
-                      motion: FieldSpriteMotion, reduced: Bool) -> Self? {
-        guard !reduced, runner.from == 0, runner.destination >= 1,
-              let first = runner.nodes.firstIndex(where: { $0.point == DetailedFieldRules.bases[1] }),
-              first > 0, motion.runnerPose != .slide else { return nil }
-        let touch = runner.nodes[first].at
-        let start = runner.nodes.prefix(first).last(where: { $0.point == DetailedFieldRules.bases[0] })?.at ?? 0
+                      motion: FieldSpriteMotion, reduced: Bool, bunt: Bool = false, airborne: Bool = false) -> Self? {
+        guard !reduced, runner.from == 0, motion.runnerPose != .slide else { return nil }
+        let home = DetailedFieldRules.bases[0]
+        let first = runner.nodes.firstIndex { $0.point == DetailedFieldRules.bases[1] }
+        // A force truncates the route before the bag. A caught fly has destination zero
+        // and a partial route. Its own retirement, not a later tag-up, ends the stride.
+        let partial = first == nil && runner.out && !homeRun
+        guard let end = first ?? (partial ? runner.nodes.indices.last : nil), end > 0,
+              runner.nodes[end].point != home, runner.destination >= 1 || airborne else { return nil }
+        let touch = partial ? runner.retiredAt ?? runner.arrival : runner.nodes[end].at
+        let start = runner.nodes.prefix(end).last(where: { $0.point == home })?.at ?? 0
         guard touch > start else { return nil }
-        // Use the saved delay for the high finish. A homer holds the gaze into the first short step.
-        let drop = min(touch * 0.42, homeRun ? max(left ? 0.86 : 0.94, start) : max(left ? 0.49 : 0.55, start))
+        let watching = partial && airborne
+        let delay = bunt ? 0.34 : homeRun ? (left ? 0.86 : 0.94) : (left ? 0.49 : 0.55)
+        let drop = min(touch * 0.42, max(delay, start))
         let finish = min(0.32, drop * 0.74)
+        if bunt && time < drop {
+            let index = Int((max(0, time) / drop * 15).rounded())
+            return Self(left: left, index: buntFrames.lowerBound + index)
+        }
         if time < finish {
             return swing(left: left, phase: 2 + max(0, time) / finish)
         }
         if time < drop {
             let progress = (time - finish) / (drop - finish)
-            let lower = homeRun ? pow(progress, 2.5) : progress
+            let lower = homeRun || watching ? pow(progress, 2.5) : progress
             return Self(left: left, index: 26 + Int((lower * 6).rounded()))
         }
         let age = time - drop
@@ -131,11 +157,12 @@ struct HitRunFrame: Equatable {
         }
         // From second onward the existing eight-direction runner owns slides and home plate.
         if runner.destination > 1, let second = runner.arrival(at: 2), time >= second - 0.12 { return nil }
-        if time >= touch && motion.runnerPose == .settled {
+        if time >= touch && (partial || motion.runnerPose == .settled) {
             return Self(left: left, index: 108, leavingBox: 1)
         }
         // Land on a planted sample at first. Never restart the gait at a corner.
-        let cycles = max(1, ((touch - drop - launch) * (homeRun ? 1.53 : 2.06)).rounded())
+        let strideRate = homeRun || watching ? 1.53 : 2.06
+        let cycles = max(1, ((touch - drop - launch) * strideRate).rounded())
         let delta = time - touch
         // Match the cubic overrun of the foot. Slow to zero without a second push off the bag.
         let p = motion.arrivalProgress
@@ -153,7 +180,7 @@ struct HitRunFrame: Equatable {
         let startFrame: Int
         let turn = min(0.24, stepTime)
         if runner.destination > 1 && delta >= -approach { startFrame = delta < turn ? 75 : 91 }
-        else { startFrame = homeRun && age > launch + 2 * stepTime ? 59 : 43 }
+        else { startFrame = (homeRun || watching) && age > launch + 2 * stepTime ? 59 : 43 }
         return Self(left: left, index: startFrame + min(15, step), leavingBox: 1, batAge: age < 1.4 ? age : nil)
     }
 
@@ -214,6 +241,7 @@ struct HitRunFrame: Equatable {
     }
     private static let cache = NSCache<NSString, HitRunArt>()
     private static let sheet = loadSheet("batter-inplay-v09", rows: 28)
+    private static let bunt = loadSheet("batter-bunt-exit", rows: 4)
     private static let compact = loadSheet("batter-form-b", rows: 4)
     private static let loaded = loadSheet("batter-form-c", rows: 4)
 
@@ -260,7 +288,8 @@ struct HitRunFrame: Equatable {
 
     static func resolve(_ frame: HitRunFrame, colors: InplayColors, number: Int, kit: Int,
                         style: GameUniformStyle?, form: InplayForm = .basic, finish: InplayForm? = nil) -> HitRunArt? {
-        guard (0...108).contains(frame.index) else { return nil }
+        let isBunt = HitRunFrame.buntFrames.contains(frame.index)
+        guard (0...108).contains(frame.index) || isBunt else { return nil }
         // One row per hair/side pair. Both contact cells and the first step stay on v09.
         let prefix: [UInt8]? = switch frame.index < 12 ? form : .basic {
         case .basic: nil
@@ -273,7 +302,8 @@ struct HitRunFrame: Equatable {
         case .loaded: extended
         case nil: nil
         }
-        let partial = prefix ?? suffix
+        let partial = isBunt ? bunt : prefix ?? suffix
+        if isBunt && partial == nil { return nil }
         guard let sheet = partial ?? sheet else { return nil }
         let group = ((colors.cut ?? 0) >= 4 ? 2 : 0) + (frame.left ? 1 : 0)
         let variant = prefix != nil ? form : (suffix != nil ? finish : nil)

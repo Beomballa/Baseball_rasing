@@ -2475,10 +2475,9 @@ private struct InplayGraphicOverlay<Content:View>:View {
         }
         for (index, runner) in play.runners.enumerated() {
             var display=FieldSpriteAnimation.runner(runner,play:play,time:time,reduced:reduced)
-            if let left = cast.batterLeft, play.hitBases > 0, play.pitchEvent == nil, play.runningEvent == nil,
-               play.battedBall?.kind != .bunt, play.battedBall?.kind != .buntPop {
-                display.motion.hitRun = HitRunFrame.field(runner, left: left, homeRun: false,
-                                                          time: time, motion: display.motion, reduced: reduced)
+            if let left = cast.batterLeft, runner.from == 0 {
+                display.motion.hitRun = HitRunFrame.contactExit(runner, play: play, left: left, time: time,
+                                                               motion: display.motion, reduced: reduced)
             }
             let kit = uniforms?.offense[index] ?? runnerKit(runner)
             actors.append((display.point,display.motion,runner.profile.own,!defenseOwn,kit.number,FieldReplayPresentation.retired(runner,finished:finished),"runner",kit.colors))

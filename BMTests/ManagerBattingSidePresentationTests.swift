@@ -1234,3 +1234,115 @@ extension ManagerBattingSidePresentationTests {
         }
     }
 }
+
+extension ManagerBattingSidePresentationTests {
+    private func contactPlays() throws -> [(String, MatchDetailedPlay)] {
+        let runner = FieldRunnerProfile(speed: 45)
+        let before: [FieldRunnerProfile?] = [runner, nil, nil]
+        let distance = hypot(10.0, 35.0)
+        let ball = MatchBattedBall(kind: .ground, quality: 0.75, contact: 60, power: 60,
+            speed: 35, angle: 0, direction: atan2(10.0, 35.0) * 180 / .pi, distance: distance,
+            flight: distance / (35 * 0.68))
+        var pivot = DetailedFieldRules.resolve(half: 0, order: 0, landing: ball.landing, flight: ball.flight,
+            runners: before, batter: FieldRunnerProfile(speed: 20), outs: 0, stats: nil,
+            defending: false, ownBatter: false, doublePlayEnabled: true, relayEnabled: true)
+        pivot.ball = ball.nodes + pivot.ball.filter { $0.at > ball.flight }
+        pivot.battedBall = ball
+        pivot.version = 5
+        let second = try XCTUnwrap(pivot.secondThrow)
+        XCTAssertEqual([pivot.fielder, pivot.receiver, second.receiver], [3, 5, 2])
+        XCTAssertTrue(second.out)
+        let pop = MatchBattedBall.make(quality: 0.05, contact: 60, power: 60, bunt: true,
+            speedDraw: 0.5, angleDraw: 0.98, directionDraw: 0.5)
+        var short = DetailedFieldRules.resolveFly(half: 0, order: 0, landing: pop.landing, flight: pop.flight,
+            runners: before, batter: runner, outs: 0, stats: nil, defending: false, ownBatter: false, relayEnabled: true)
+        short.battedBall = pop
+        short.ball = pop.nodes + short.ball.filter { $0.at > pop.flight }
+        short.version = 5
+        XCTAssertEqual(pop.kind, .buntPop)
+        return try [
+            ("ground", FieldVerificationScenario.groundOut.make()), ("pivot", pivot),
+            ("choice", FieldVerificationScenario.doublePlay.make()), ("fly", FieldVerificationScenario.tagUp.make()),
+            ("popup", FieldVerificationScenario.firstBasePopup.make()), ("error", FieldVerificationScenario.fieldError.make()),
+            ("bunt", FieldVerificationScenario.bunt.make()), ("short", short)
+        ]
+    }
+
+    func testContactExitOnlyMovesBatterArtAndHonorsTheRecordedStop() throws {
+        for (name, original) in try contactPlays() {
+            let play = try JSONDecoder().decode(MatchDetailedPlay.self, from: JSONEncoder().encode(original))
+            try play.validate()
+            let i = try XCTUnwrap(play.runners.firstIndex { $0.from == 0 })
+            let runner = play.runners[i]
+            let stop = runner.retiredAt ?? runner.arrival
+            let bunt = play.battedBall?.kind == .bunt || play.battedBall?.kind == .buntPop
+            let index = play.fielders.count + i
+            let routes = FieldBackupRoutes.make(play)
+            for left in [true, false] {
+                let sprites = FieldReplaySprites(appearance: .creationDefault, jerseyNumber: 24, ownPosition: nil,
+                    throwingHand: "right", ownTeamFielding: true, cast: InplayCast(batterLeft: left, battingFinish: .loaded))
+                var frames: [Int] = []
+                for tick in 0...90 {
+                    let time = min(stop, Double(tick) / 60)
+                    let actors = sprites.actors(play, time: time, reduced: false, finished: false, backupRoutes: routes)
+                    XCTAssertEqual(actors.compactMap { $0.motion.hitRun }.count, 1, name)
+                    let sample = actors[index]
+                    let frame = try XCTUnwrap(sample.motion.hitRun, name)
+                    XCTAssertEqual(sample.point, FieldSpriteAnimation.runner(runner, play: play, time: time).point)
+                    XCTAssertEqual(frame.left, left)
+                    XCTAssertEqual(HitRunFrame.buntFrames.contains(frame.index), bunt && frame.batAge == nil && frame.index != 108)
+                    if frames.last != frame.index { frames.append(frame.index) }
+                    XCTAssertNotNil(sprites.art(sample, frame: frame))
+                }
+                XCTAssertEqual(frames.first, bunt ? HitRunFrame.buntFrames.lowerBound : 16)
+                XCTAssertTrue(frames.contains(33), name)
+                XCTAssertTrue(frames.contains(42), name)
+                let final = sprites.actors(play, time: stop, reduced: false, finished: true, backupRoutes: routes)[index]
+                if runner.out && runner.arrival(at: 1) == nil {
+                    XCTAssertEqual(final.motion.hitRun?.index, 108)
+                    XCTAssertEqual(final.point, runner.nodes.last?.point)
+                    XCTAssertNotEqual(final.point, DetailedFieldRules.bases[1])
+                }
+                let seek = sprites.actors(play, time: 0, reduced: false, finished: false, backupRoutes: routes)
+                XCTAssertEqual(seek[index].motion.hitRun?.index, frames.first)
+                let reduced = sprites.actors(play, time: 0.4, reduced: true, finished: false, backupRoutes: routes)
+                XCTAssertTrue(reduced.allSatisfy { $0.motion.hitRun == nil })
+            }
+            XCTAssertEqual(play, original)
+        }
+    }
+
+    func testManagerBuntHandsOffWithoutASwingAndReplayPreservesBatterIdentity() throws {
+        for result in [ManagerMatchPitch.inPlay, .foul, .swingingStrike] {
+            let frames = [0.0, 0.7, 0.95].map { progress in
+                let pitch = ManagerSpectatorPlayback.PitchFrame(index: 0, phase: .flight, balls: 0, strikes: 0,
+                                                               caption: "", localProgress: progress)
+                return ManagerBatterPresentation.frame(pitch: pitch, result: result, reduced: false, bunt: true)
+            }
+            XCTAssertEqual(frames, [0, 4, 5])
+        }
+        var live = try game(recorded: true)
+        for _ in 0..<200 where !live.complete {
+            try ManagerMatchEngine.advancePlateAppearance(&live, capturePresentation: true)
+        }
+        let saved = try JSONDecoder().decode(ManagerMatchGame.self, from: JSONEncoder().encode(live))
+        var sides = Set<Bool>()
+        for event in saved.events {
+            guard let play = event.presentation?.play, play.hitBases == 0,
+                  let index = play.runners.firstIndex(where: { $0.from == 0 && $0.out }) else { continue }
+            let top = event.half.isMultiple(of: 2)
+            let cast = InplayCast.manager(game: saved, event: event, batting: top ? saved.away : saved.home,
+                                          defending: top ? saved.home : saved.away)
+            let sprites = FieldReplaySprites(appearance: .creationDefault, jerseyNumber: 18, ownPosition: nil,
+                throwingHand: "right", ownTeamFielding: top, cast: cast)
+            let actor = sprites.actors(play, time: 0.21, reduced: false, finished: false)[play.fielders.count + index]
+            let pose = try XCTUnwrap(actor.motion.hitRun)
+            XCTAssertEqual(pose.left, cast.batterLeft)
+            XCTAssertEqual(actor.number, cast.runners[event.batterID.uuidString]?.number)
+            sides.insert(pose.left)
+        }
+        XCTAssertEqual(sides, [false, true])
+        XCTAssertEqual(saved, live)
+        try saved.validate()
+    }
+}

@@ -15,10 +15,13 @@ import SwiftUI
     }
 
     static func frame(pitch: ManagerSpectatorPlayback.PitchFrame?, result: ManagerMatchPitch?, reduced: Bool, bunt: Bool = false) -> Int {
-        if let pitch, result == .foul {
-            if pitch.phase == .tracking || pitch.phase == .call { return bunt ? 5 : 3 }
-            if bunt, pitch.phase == .flight, pitch.localProgress >= 0.62 { return 4 }
+        if let pitch, bunt, result == .inPlay || result == .foul || result == .swingingStrike {
+            if pitch.phase == .flight, pitch.localProgress >= 0.62 {
+                return pitch.localProgress < 0.88 ? 4 : 5
+            }
+            if result != .inPlay, pitch.phase == .tracking || pitch.phase == .call { return 5 }
         }
+        if let pitch, result == .foul, pitch.phase == .tracking || pitch.phase == .call { return 3 }
         guard !reduced, let pitch, result == .foul || result == .swingingStrike || result == .inPlay else { return 0 }
         if pitch.phase == .flight { return pitch.localProgress < 0.62 ? 0 : pitch.localProgress < 0.88 ? 1 : 2 }
         // In-play contact hands over to the saved runner actor instead of drawing a second batter.
