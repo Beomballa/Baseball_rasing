@@ -194,9 +194,14 @@ enum MatchArt {
     #endif
     static func samples(_ motion:FieldSpriteMotion,kind:String,left:Bool) -> [Sample] {
         if kind == "fielder", let pose = motion.defense, let sample = FieldingArt.sample(pose, left: left) { return [sample] }
+        var turn: FieldFacing?
+        if kind == "fielder", let pose = motion.readiness {
+            turn = pose.turn(toward: motion.facing)
+            if turn == nil, let sample = FieldingArt.sample(pose, left: left) { return [sample] }
+        }
         let bagPose = kind == "fielder" ? motion.bagPose : nil
         let platePose = kind == "catcher" ? motion.platePose : nil
-        let facing = bagPose == nil && platePose == nil ? motion.facing : .east
+        let facing = turn ?? (bagPose == nil && platePose == nil ? motion.facing : .east)
         let direction = left ? (8 - facing.rawValue) % 8 : facing.rawValue
         guard let sheet=indexedFrames?[kind]?[directions[direction]] else {return []}
         let p=max(0,min(1,motion.progress))
@@ -278,10 +283,17 @@ enum MatchArt {
         #if DEBUG
         cacheMetrics.miss()
         #endif
-        guard let url=Bundle.main.url(forResource:request.frame.file,withExtension:nil,subdirectory:"MatchArt"),
-              let original=UIImage(contentsOfFile:url.path)?.cgImage,let result=build(request,original:original) else {return nil}
+        let sheet = request.frame.file == FieldingArt.readyFile ? readySheet : sourceSheet(request.frame.file)
+        guard let original = sheet, let result = build(request, original: original) else { return nil }
         remember(result, for: key)
         return result
+    }
+
+    // The three background fielders share one sheet across their pitch frames.
+    private static let readySheet = sourceSheet(FieldingArt.readyFile)
+    private static func sourceSheet(_ file: String) -> CGImage? {
+        guard let url = Bundle.main.url(forResource: file, withExtension: nil, subdirectory: "MatchArt") else { return nil }
+        return UIImage(contentsOfFile: url.path)?.cgImage
     }
 
     private static func remember(_ image: UIImage, for key: NSString) {
@@ -412,7 +424,7 @@ enum MatchArt {
             c.draw(crop,in:CGRect(x:0,y:0,width:w,height:h));return true
         }
         guard ok else {return nil}
-        if f.file == FieldingArt.file {
+        if FieldingArt.usesPalette(f.file) {
             FieldingArt.tint(&bytes, request: request)
             return rasterImage(bytes, width: w, height: h, format: format)
         }
@@ -546,7 +558,7 @@ enum MatchArt {
             if kind == "runner" { layer.scaleBy(x: 1, y: 1 - motion.runnerCompression) }
             if sample.mirrored {layer.scaleBy(x:-1,y:1)}
             let rect=CGRect(x:-f.pivot[0]*u,y:-f.pivot[1]*u,width:f.rect[2]*u,height:f.rect[3]*u)
-            let downsample = f.file == FieldingArt.file && u < 1
+            let downsample = FieldingArt.usesPalette(f.file) && u < 1
             layer.draw(Image(uiImage: image).interpolation(downsample ? .low : .none), in: rect)
         }
         return true
@@ -1304,6 +1316,7 @@ struct FieldSpriteMotion {
     var runnerStride:FieldRunnerStride? = nil
     var hitRun: HitRunFrame?
     var defense: FieldingMotion?
+    var readiness: FielderReadiness?
     var ballInThrowingHand:Bool {
         if let defense { return defense.throwing }
         return [.windup,.release].contains(stage) || ((relayTransfer || throwTransfer == .pivot) && stage == .gather && progress>=0.5)
@@ -1311,7 +1324,7 @@ struct FieldSpriteMotion {
 
     var bodyOffset:CGPoint {
         // These frames already articulate knees/hips and anchor the contact cleat to the bag.
-        if awaitingTransfer || defense != nil || runnerPose == .slide || bagPose != nil || platePose != nil || baseReceive != .none || errorPose != .none || relayTransfer || throwTransfer != nil {return .zero}
+        if awaitingTransfer || defense != nil || readiness != nil || runnerPose == .slide || bagPose != nil || platePose != nil || baseReceive != .none || errorPose != .none || relayTransfer || throwTransfer != nil {return .zero}
         if let stride=runnerStride {
             let lift=0.38*pow(sin(stride.angle),2)*stride.weight
             let lean=runnerPose == .accelerate ? 0.85 : runnerPose == .decelerate ? -0.40 : 0.40
@@ -2468,8 +2481,17 @@ private struct InplayGraphicOverlay<Content:View>:View {
         for index in play.fielders.indices {
             let own = owns(index, in: play, fielding: defenseOwn)
             let backup = routes[index]
-            let point = FieldNode.sample(backup?.nodes ?? play.fielders[index], at: time)
-            let motion = backup?.motion(at: time, reduced: reduced) ?? FieldSpriteAnimation.motion(play,index:index,time:time,throwsInPlay:throwsInPlay)
+            let nodes = backup?.nodes ?? play.fielders[index]
+            let point = FieldNode.sample(nodes, at: time)
+            var motion = backup?.motion(at: time, reduced: reduced) ?? FieldSpriteAnimation.motion(play,index:index,time:time,throwsInPlay:throwsInPlay)
+            if !reduced, !finished, time < 0.77, (2...8).contains(index), play.battedBall != nil,
+               play.runningEvent == nil, play.pitchEvent == nil, play.special == nil, play.appeal == nil,
+               motion.stage == .ready || motion.stage == .run, motion.defense == nil, motion.bagPose == nil,
+               motion.baseReceive == .none, motion.errorPose == .none, motion.throwTransfer == nil,
+               (!motion.bracing || backup != nil), !motion.awaitingTransfer, !motion.relayTransfer {
+                // A backup braces just before moving. Its weight shift already includes that brace.
+                motion.readiness = FielderReadiness.reaction(index, time: time, nodes: nodes)
+            }
             let kit = uniforms?.defense[index] ?? defenderKit(index, own: own)
             actors.append((point,motion,own,defenseOwn,kit.number,false,index == 1 ? "catcher":"fielder",kit.colors))
         }
@@ -2525,7 +2547,11 @@ private struct InplayGraphicOverlay<Content:View>:View {
                 let tracking = FieldFacing.turn(from: approach, to: watch, fraction: 1 - last.distance(to: p) / stride)
                 facing = FieldFacing.turn(from: tracking, to: .south, fraction: (time - event.flight - 0.72) / 0.50)
             }
-            let motion = FieldSpriteMotion(facing: facing, stage: moving && !reduced ? .run : .ready, gait: time * 12)
+            var motion = FieldSpriteMotion(facing: facing, stage: moving && !reduced ? .run : .ready, gait: time * 12)
+            if !reduced, time < 0.57, index >= 2 {
+                motion.readiness = FielderReadiness.reaction(index, time: time, start: 0.35, end: event.flight,
+                    from: DetailedFieldRules.positions[index], to: event.defender(index, at: event.flight))
+            }
             let own=ownTeamFielding && event.ownDefender == index
             let kit = uniforms?.defense[index] ?? defenderKit(index, own: own)
             actors.append((p,motion,own,ownTeamFielding,kit.number,false,index == 1 ? "catcher":"fielder",kit.colors))
@@ -2619,7 +2645,7 @@ private struct InplayGraphicOverlay<Content:View>:View {
             for (slot, actor) in actors.enumerated() {
                 var motion = actor.motion
                 if (motion.stage == .ready || motion.stage == .run),
-                   motion.runnerPose != .slide, motion.defense == nil, motion.errorPose == .none,
+                   motion.runnerPose != .slide, motion.defense == nil, motion.readiness == nil, motion.errorPose == .none,
                    !motion.bracing, !motion.awaitingTransfer, motion.baseReceive == .none,
                    motion.platePose == nil, motion.bagPose == nil {
                     var stride = StrideSelection(kind: actor.kind, own: actor.own, teamOwn: actor.teamOwn,
@@ -2651,6 +2677,12 @@ private struct InplayGraphicOverlay<Content:View>:View {
                     if motion.stage == .run {motion.gait=progress == 0 ? 0 : -.pi/2}
                     let left=actor.own && throwingHand == "left"
                     var samples=FieldRasterArt.samples(motion,kind:actor.kind,left:left)
+                    if motion.readiness != nil {
+                        // A live Reduce Motion change must also find the original travel frame.
+                        var travel = motion
+                        travel.readiness = nil
+                        samples += FieldRasterArt.samples(travel, kind: actor.kind, left: left)
+                    }
                     if progress == 0, motion.stage == .run, motion.runnerStride != nil {
                         // A change to Reduce Motion holds the same heading on ready art.
                         let still=FieldSpriteMotion(facing:motion.facing,stage:.ready)
@@ -4513,7 +4545,7 @@ enum InplayFairCamera {
                         fallbackTextures += 1
                     }
                     let texture = textures[key]
-                    if sample.frame.file == FieldingArt.file { texture?.filteringMode = .linear }
+                    if FieldingArt.usesPalette(sample.frame.file) { texture?.filteringMode = .linear }
                     node.body.texture = texture
                     node.textureID = textureID
                     textureChanges += 1

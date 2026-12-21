@@ -308,10 +308,6 @@ import SwiftUI
                     BallparkArt.draw(.plate, reduceMotion ? 0 : BallparkMotion.signal(age), in: context,
                         rect: CGRect(x: foot.x + edge * 0.09, y: foot.y - edge * 0.88, width: edge, height: edge))
                     layer.translateBy(x: size.width * windup.mitt.x * 0.27, y: -size.width * windup.mitt.y * 0.25)
-                } else if index > 1 {
-                    layer.translateBy(x: foot.x, y: foot.y)
-                    layer.scaleBy(x: 1, y: 1 - 0.12 * windup.crouch(index))
-                    layer.translateBy(x: -foot.x, y: -foot.y)
                 }
                 guard isPrepared else { continue }
                 drawPreparedActor(layer, point: positions[index], motion: preparationMotion(index),
@@ -392,6 +388,11 @@ import SwiftUI
             let p = pitch?.phase == .flight ? max(0, ((pitch?.localProgress ?? 0) - 0.8) / 0.2)
                 : pitch?.phase == .call && batterResult != .foul ? 1 : 0
             return .init(facing: .north, stage: .catchBall, progress: p)
+        }
+        if index > 1, !reduceMotion, let pitch, pitch.phase == .ready || pitch.phase == .flight {
+            let frame = FielderReadiness.pitchFrame(windup: pitch.phase == .ready ? pitch.localProgress : 1,
+                                                    flight: pitch.phase == .flight ? pitch.localProgress : 0)
+            return FielderReadiness.preparing(index, frame: frame)
         }
         return .init(facing: .south, stage: .ready)
     }
@@ -558,7 +559,8 @@ import SwiftUI
                 }
                 : index == 1 ? [0.0, 0.5, 1].map { FieldSpriteMotion(facing: .north, stage: .catchBall, progress: $0) }
                 : [.init(facing: .south, stage: .ready)]
-            for motion in motions {
+            let preparation = index < 2 ? [] : FielderReadiness.frames.map { FielderReadiness.preparing(index, frame: $0) }
+            for motion in motions + preparation {
                 collect(point: positions[index], motion: motion, teamOwn: ownFielding,
                         own: ownFielding && index == 0, number: number, kind: kind,
                         colors: InplayColors(cast.defense[position]?.appearance))

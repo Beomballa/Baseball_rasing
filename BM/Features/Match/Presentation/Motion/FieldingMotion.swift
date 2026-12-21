@@ -67,13 +67,98 @@ struct FieldingMotion: Equatable, Sendable {
     }
 }
 
+/// The pitch contains no route information. A directional step is available only on a batted play.
+struct FielderReadiness: Equatable, Sendable {
+    enum Clip: String, Sendable {
+        case set, hop, soft, stay, land, settle, left, right, forward
+    }
+    static let frames = 0...9
+    let clip: Clip
+    let frame: Int
+
+    private static func stance(_ position: Int) -> (pitch: Clip, landing: Clip) {
+        switch position {
+        case 2, 4: (.set, .stay)     // 1B, 3B
+        case 6, 8: (.soft, .settle) // LF, RF
+        default: (.hop, .land)     // 2B, SS, CF
+        }
+    }
+
+    static func pitchFrame(windup: Double, flight: Double) -> Int {
+        let phase = 4 * min(1, max(0, windup)) + 5 * min(1, max(0, flight))
+        return Int(phase.rounded())
+    }
+
+    static func preparing(_ position: Int, frame: Int) -> FieldSpriteMotion {
+        var motion = FieldSpriteMotion(facing: .south, stage: .ready)
+        if (2...8).contains(position) {
+            motion.readiness = Self(clip: stance(position).pitch, frame: frame)
+        }
+        return motion
+    }
+
+    /// Turn through the existing profile and three-quarter run before showing a back number.
+    func turn(toward facing: FieldFacing) -> FieldFacing? {
+        guard frame >= 7, facing.back, clip == .left || clip == .right || clip == .forward else { return nil }
+        let west = clip == .left || (clip == .forward && facing == .northWest)
+        if frame == 7 { return west ? .west : .east }
+        return west ? .northWest : .northEast
+    }
+
+    static func reaction(_ position: Int, time: Double, nodes: [FieldNode]) -> Self? {
+        guard let first = nodes.first else { return nil }
+        var start = first
+        for next in nodes.dropFirst() {
+            if next.point != first.point {
+                return reaction(position, time: time, start: start.at, end: next.at,
+                                from: first.point, to: next.point)
+            }
+            start = next
+        }
+        return landing(position, time: time)
+    }
+
+    private static func landing(_ position: Int, time: Double) -> Self? {
+        guard time >= 0, time < 0.45 else { return nil }
+        return Self(clip: stance(position).landing, frame: Int(time * 20))
+    }
+
+    static func reaction(_ position: Int, time: Double, start: Double, end: Double,
+                         from: FieldPoint, to: FieldPoint) -> Self? {
+        // Load the supporting foot just before the recorded first stride. Never carry the
+        // push past a short route or introduce a step for a stationary defender.
+        guard from != to, start < 0.55 else { return landing(position, time: time) }
+        let load = max(0.10, start - 0.15)
+        let finish = min(end, start + 0.22)
+        guard time >= 0, time < finish else { return nil }
+        if time < load { return landing(position, time: min(time, 0.15)) }
+        let dx = to.x - from.x
+        let direction: Clip = abs(dx) < abs(to.y - from.y) * 0.15 ? .forward : dx < 0 ? .left : .right
+        return Self(clip: direction, frame: min(9, Int((time - load) * 10 / (finish - load))))
+    }
+}
+
 @MainActor enum FieldingArt {
     nonisolated static let file = "defense-five-v1.png"
-    private static let clips: [String: [FieldRasterArt.Frame]] = {
-        guard let url = Bundle.main.url(forResource: "defense-five-v1", withExtension: "json", subdirectory: "MatchArt"),
+    nonisolated static let readyFile = "defense-ready-v1.png"
+    nonisolated static func usesPalette(_ name: String) -> Bool { name == file || name == readyFile }
+
+    private static let clips = load("defense-five-v1")
+    private static let preparation = load("defense-ready-v1")
+
+    private static func load(_ resource: String) -> [String: [FieldRasterArt.Frame]] {
+        guard let url = Bundle.main.url(forResource: resource, withExtension: "json", subdirectory: "MatchArt"),
               let data = try? Data(contentsOf: url) else { return [:] }
         return (try? JSONDecoder().decode([String: [FieldRasterArt.Frame]].self, from: data)) ?? [:]
-    }()
+    }
+
+    static func sample(_ pose: FielderReadiness, left: Bool) -> FieldRasterArt.Sample? {
+        var clip = pose.clip
+        // Flip the glove hand without reversing the direction of travel.
+        if left && (clip == .right || clip == .left) { clip = clip == .left ? .right : .left }
+        guard let frames = preparation[clip.rawValue], frames.indices.contains(pose.frame) else { return nil }
+        return .init(frame: frames[pose.frame], weight: 1, unit: 24.0 / 90, mirrored: left)
+    }
 
     static func sample(_ pose: FieldingMotion, left: Bool) -> FieldRasterArt.Sample? {
         let leftShortstop = left && (pose.technique == .ground || pose.technique == .backhand)

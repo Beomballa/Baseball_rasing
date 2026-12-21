@@ -114,7 +114,16 @@ import SwiftUI
     private var pitchReduced = false
     private var livePitch = false
     private var cheeringSections: [SKSpriteNode] = []
-    private var readyFielders: [SKSpriteNode] = []
+    private var readyFielders: [(node: SKSpriteNode, frames: [SKTexture])] = []
+
+    private func setFielders(windup: Double, flight: Double = 0) {
+        guard livePitch, !readyFielders.isEmpty else { return }
+        let frame = pitchReduced ? 0 : FielderReadiness.pitchFrame(windup: windup, flight: flight)
+        for fielder in readyFielders where fielder.frames.indices.contains(frame) {
+            let texture = fielder.frames[frame]
+            if fielder.node.texture !== texture { fielder.node.texture = texture }
+        }
+    }
     private var leads: [(node: SKSpriteNode, base: Int, anchor: CGFloat)] = []
 
     func enableLivePitch(reduced: Bool) {
@@ -146,10 +155,7 @@ import SwiftUI
         }
         // Pitcher motion and the ball share the planted foot. End the small nod before release.
         pitcher.yScale = 1 - 0.025 * windup.sign
-        for (index, fielder) in readyFielders.enumerated() {
-            fielder.yScale = 1 - 0.12 * windup.crouch(index)
-            fielder.zRotation = (index == 0 ? -1 : 1) * 0.045 * windup.crouch(index)
-        }
+        setFielders(windup: progress)
         for lead in leads {
             lead.node.position.x = lead.anchor + (role == .batter ? -1 : 1) * size.width * 0.021 * windup.lead(lead.base)
         }
@@ -234,6 +240,7 @@ import SwiftUI
                 if lastSet < 1 { setDefense(1) }
                 pitcherRecoveryAt = pitcherRecoveryAt ?? timeline.releaseAt
                 let t = min(1, max(0, (now - timeline.releaseAt) / (timeline.duration * MatchDelivery.contactPhase)))
+                setFielders(windup: 1, flight: t)
                 let depth = t / (2.4 - 1.4 * t)
                 pitchStage = .flight
                 ball.isHidden = false
@@ -721,23 +728,28 @@ import SwiftUI
 
 
     private func addBackgroundFielders(appearance: PlayerAppearance, cast: InplayCast) {
-        let motion = FieldSpriteMotion(facing: .south, stage: .ready)
-        guard let sample = FieldRasterArt.samples(motion, kind: "fielder", left: false).first else { return }
         for (index, placement) in [(0.105, 0.295, 0.075), (0.637, 0.245, 0.045), (0.925, 0.295, 0.075)].enumerated() {
             let colors = InplayColors(cast.defense[["LF", "CF", "RF"][index]]?.appearance)
-            guard let image = FieldRasterArt.image(sample, kit: appearance.opponentUniformColor,
-                skin: colors.skin, hair: colors.hair, number: 0, back: false, style: appearance.opponentUniformStyle) else { continue }
-            let texture = SKTexture(image: image)
-            texture.filteringMode = .nearest
+            let samples = FielderReadiness.frames.compactMap { frame in
+                FieldRasterArt.samples(FielderReadiness.preparing(index + 6, frame: frame), kind: "fielder", left: false).first
+            }
+            let textures = samples.compactMap { sample -> SKTexture? in
+                guard let image = FieldRasterArt.image(sample, kit: appearance.opponentUniformColor,
+                    skin: colors.skin, hair: colors.hair, number: 0, back: false, style: appearance.opponentUniformStyle) else { return nil }
+                let texture = SKTexture(image: image)
+                texture.filteringMode = .linear
+                return texture
+            }
+            guard let frame = samples.first?.frame, let texture = textures.first,
+                  textures.count == FielderReadiness.frames.count else { continue }
             let height = size.width * placement.2
-            let frame = sample.frame
             let node = SKSpriteNode(texture: texture)
             node.name = "backgroundFielder-\(index)"
             node.anchorPoint = CGPoint(x: frame.pivot[0] / frame.rect[2], y: 1 - frame.pivot[1] / frame.rect[3])
             node.size = CGSize(width: height * frame.rect[2] / frame.rect[3], height: height)
             node.position = point(placement.0, placement.1)
             node.zPosition = 2
-            readyFielders.append(node)
+            readyFielders.append((node, textures))
             addChild(node)
         }
     }
