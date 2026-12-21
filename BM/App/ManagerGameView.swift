@@ -2523,6 +2523,9 @@ private struct ManagerSpectatorFooterHeight: PreferenceKey {
     private var link: CADisplayLink?
     private var previous: Double?
     private var gaps: [Double] = []
+    private var overlaps: [Double] = []
+    private var footprint: UInt64 = 0
+    private var lastCommandEnd = -Double.infinity
     private var commands: [[String: Any]] = []
 
     func start() {
@@ -2535,13 +2538,19 @@ private struct ManagerSpectatorFooterHeight: PreferenceKey {
     func stop() { link?.invalidate(); link = nil; previous = nil }
     @objc private func delivered(_ link: CADisplayLink) {
         let now = ProcessInfo.processInfo.systemUptime
-        if let previous, gaps.count < 4096 { gaps.append((now - previous) * 1000) }
+        if let previous, gaps.count < 4096 {
+            let gap = (now - previous) * 1000
+            gaps.append(gap)
+            if previous <= lastCommandEnd { overlaps.append(gap) }
+        }
         previous = now
     }
     func beginCommand() -> Double? { enabled ? ProcessInfo.processInfo.systemUptime : nil }
     func endCommand(_ kind: String, started: Double?) {
         guard let started, commands.count < 16 else { return }
-        commands.append(["kind": kind, "seconds": ProcessInfo.processInfo.systemUptime - started])
+        lastCommandEnd = ProcessInfo.processInfo.systemUptime
+        footprint = MatchRenderMetrics.footprint() ?? 0
+        commands.append(["kind": kind, "seconds": lastCommandEnd - started])
     }
     var snapshot: String {
         guard enabled else { return "" }
@@ -2552,6 +2561,7 @@ private struct ManagerSpectatorFooterHeight: PreferenceKey {
         let values: [String: Any] = ["enabled": true, "callbackCount": gaps.count,
             "medianGapMs": percentile(0.5), "p95GapMs": percentile(0.95),
             "maxGapMs": sorted.last ?? 0, "over50ms": gaps.filter { $0 > 50 }.count,
+            "commandOverlapsMs": overlaps, "footprint": footprint,
             "commands": commands, "measurement": "main-thread display-link delivery; not GPU FPS"]
         guard let data = try? JSONSerialization.data(withJSONObject: values, options: [.sortedKeys]) else { return "" }
         return String(data: data, encoding: .utf8) ?? ""

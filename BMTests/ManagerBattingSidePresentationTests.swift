@@ -30,6 +30,40 @@ import SwiftUI
             away: team(fixture.awayID, side: .right), rules: ManagerMatchRules(maximumInnings: 9), seed: 17)
     }
 
+    func testCompletedGameKeepsBothFormsAndOfficialScoresAcrossEveryReplayBoundary() throws {
+        var game = try game(recorded: true)
+        for _ in 0..<240 where !game.complete {
+            try ManagerMatchEngine.advancePlateAppearance(&game, capturePresentation: true)
+        }
+        XCTAssertTrue(game.complete)
+        try game.validate()
+        let reopened = try JSONDecoder().decode(ManagerMatchGame.self, from: JSONEncoder().encode(game))
+        var home = 0, away = 0
+        for event in reopened.events {
+            let top = event.half.isMultiple(of: 2)
+            let cast = InplayCast.manager(game: reopened, event: event, batting: top ? reopened.away : reopened.home,
+                                          defending: top ? reopened.home : reopened.away)
+            let batter = try XCTUnwrap(cast.runners[event.batterID.uuidString])
+            let pitcher = try XCTUnwrap(cast.defense["P"])
+            let original = game.events[event.number]
+            XCTAssertEqual(pitcher.id, original.pitcherID.uuidString)
+            XCTAssertEqual(batter.id, original.batterID.uuidString)
+            XCTAssertEqual(InplayForm.pitching(pitcher.id), .pitching(original.pitcherID.uuidString))
+            XCTAssertEqual(InplayForm.batting(batter.id), .batting(original.batterID.uuidString))
+            XCTAssertEqual(cast.batterLeft, !top)
+            if top { away += event.scored.count } else { home += event.scored.count }
+            let shown = ManagerSpectatorPlayback.displayedGame(reopened, eventNumber: event.number, finished: true,
+                                                                elapsed: ManagerSpectatorPlayback.duration(of: event))
+            XCTAssertEqual(shown.homeScore, home)
+            XCTAssertEqual(shown.awayScore, away)
+        }
+        XCTAssertEqual(reopened.homeScore, home)
+        XCTAssertEqual(reopened.awayScore, away)
+        XCTAssertGreaterThanOrEqual(ManagerSpectatorPlayback.initialElapsed(in: reopened),
+                                    ManagerSpectatorPlayback.totalDuration(of: reopened.events.last))
+        XCTAssertEqual(reopened, game)
+    }
+
     func testReplayUsesItsSavedBattingTeamAndLegacyKeepsTheDefaultBox() throws {
         var saved = try game(recorded: true)
         try ManagerMatchEngine.advanceHalfInning(&saved)
