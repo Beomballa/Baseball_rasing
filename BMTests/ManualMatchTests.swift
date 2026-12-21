@@ -661,6 +661,53 @@ extension ManualMatchTests {
         }
     }
 
+    func testSwingSheetKeepsBothBuntPosesAcrossLineupChangesAndCancellation() throws {
+        let scene = BallparkScene(size: CGSize(width: 320, height: 320))
+        for (left, number, form) in [(true, 24, InplayForm.loaded), (false, 51, .compact), (true, 24, .basic)] {
+            let look = PlayerAppearance(kit: number == 24 ? 1 : 5)
+            let bunts = PlayerMotionArt.textures(role: .batter, appearance: look, number: number, hand: "right", buntOnly: true)
+            let all = PlayerMotionArt.textures(role: .batter, appearance: look, number: number, hand: "right")
+            XCTAssertEqual(bunts.count, 2)
+            XCTAssertEqual(all.count, 6)
+            for (bunt, full) in zip(bunts, all.suffix(2)) {
+                XCTAssertEqual(UIImage(cgImage: bunt.cgImage()).pngData(), UIImage(cgImage: full.cgImage()).pngData())
+            }
+            scene.configure(hand: "right", kit: 1, role: .batter, appearance: look, jerseyNumber: number,
+                            cast: InplayCast(batterLeft: left), battingForm: form)
+            let node = try XCTUnwrap(scene.childNode(withName: "animatedBatter") as? SKSpriteNode)
+            let ready = try XCTUnwrap(HitRunArt.readySwing(left: left, appearance: look, number: number, form: form))
+            XCTAssertTrue(node.texture === ready.texture)
+            scene.finishBat(action: "bunt", outcome: "파울", reduced: false) {}
+            XCTAssertTrue(node.texture === bunts.first)
+            scene.advanceDelivery(at: ProcessInfo.processInfo.systemUptime + 0.01)
+            XCTAssertTrue(node.texture === bunts.last)
+            scene.cancelDelivery()
+            XCTAssertTrue(node.texture === ready.texture)
+        }
+    }
+
+    func testTextureIdentityAndRasterKeysAgreeOnAppearanceHandAndUniform() throws {
+        let sample = try XCTUnwrap(FieldRasterArt.samples(.init(facing: .north, stage: .ready),
+                                                          kind: "fielder", left: false).first)
+        let pro = PlayerAppearance.creationDefault.wearing(teamID: "pro-stars").uniformStyle
+        var requests = [FieldRasterArt.Request]()
+        for style in [nil, pro] {
+            for cut in [nil, 0, 4] {
+                for number in [2, 17] {
+                    for back in [false, true] {
+                        requests.append(.init(sample: sample, kit: 1, skin: 2, hair: 3, number: number,
+                                              back: back, style: style, cut: cut))
+                    }
+                }
+            }
+        }
+        for lhs in requests {
+            for rhs in requests {
+                XCTAssertEqual(lhs.textureID == rhs.textureID, lhs.key == rhs.key)
+            }
+        }
+    }
+
     func testPersonalMotionTextureCacheSeparatesIdentityAndAllPaletteChoicesRender() throws {
         let a = PlayerMotionArt.textures(role: .batter, appearance: PlayerAppearance(), number: 0, hand: "right")
         let b = PlayerMotionArt.textures(role: .batter, appearance: PlayerAppearance(), number: 0, hand: "right")

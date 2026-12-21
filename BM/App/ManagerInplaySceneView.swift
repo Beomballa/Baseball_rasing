@@ -64,6 +64,7 @@ import SwiftUI
     @State private var preparedPitcher: FullBodyPitcherArt.FieldDelivery?
     @State private var preparedFieldArt: FieldRasterArt.Prepared?
     @State private var batterFrames: [UIImage] = []
+    @State private var readySwing: HitRunArt?
     @State private var preparedKey = ""
     #if DEBUG
     @State private var fieldPreparation: FieldReplayPreparationReport?
@@ -269,6 +270,7 @@ import SwiftUI
     private var preparedField: some View {
         Canvas { context, size in
             let batting = self.batting, defending = self.defending, cast = self.cast
+            let isPrepared = preparedKey == preparationKey
             let follow = foulSample(in: size)
             if let follow {
                 context.concatenate(InplayFoulTrace.transform(follow, field: size, viewport: size))
@@ -286,7 +288,7 @@ import SwiftUI
             let positions = fielderPositions
             var releasePoint: CGPoint?
             for index in positions.indices {
-                if index == 0, let pitch, preparingPitch, preparedKey == preparationKey, let preparedPitcher {
+                if index == 0, let pitch, preparingPitch, isPrepared, let preparedPitcher {
                     releasePoint = drawPitcher(context, point: positions[index], size: size, pitch: pitch, art: preparedPitcher)
                     continue
                 }
@@ -307,13 +309,14 @@ import SwiftUI
                     layer.scaleBy(x: 1, y: 1 - 0.12 * windup.crouch(index))
                     layer.translateBy(x: -foot.x, y: -foot.y)
                 }
+                guard isPrepared else { continue }
                 drawPreparedActor(layer, point: positions[index], motion: preparationMotion(index),
                           size: size, teamOwn: ownFielding, own: ownFielding && index == 0,
                           number: id.flatMap { defending.player($0)?.number } ?? index + 1, kind: index == 1 ? "catcher" : "fielder",
                           colors: InplayColors(cast.defense[position]?.appearance))
             }
             let bases = event.map { progress >= 1 && $0.presentation != nil ? $0.basesAfter : $0.basesBefore } ?? game.bases
-            for (index, id) in bases.enumerated() where id != nil {
+            for (index, id) in bases.enumerated() where isPrepared && id != nil {
                 var runner = context
                 let step = windup.lead(index + 1) * size.width * 0.018
                 runner.translateBy(x: step, y: index == 0 ? step * 0.56 : abs(step) * 0.56)
@@ -322,7 +325,7 @@ import SwiftUI
                           number: id.flatMap { batting.player($0)?.number } ?? index + 10, kind: "runner",
                           colors: InplayColors(id.flatMap { cast.runners[$0.uuidString]?.appearance }))
             }
-            drawPreparedBatter(context, size: size)
+            if isPrepared { drawPreparedBatter(context, size: size) }
             if let pitch, pitch.phase == .flight { drawPitchBall(context, size: size, progress: pitch.localProgress, releasePoint: releasePoint) }
             if let follow { InplayFoulTrace.draw(follow, in: context, field: size) }
         }
@@ -390,15 +393,13 @@ import SwiftUI
     }
 
     private func drawPreparedBatter(_ context: GraphicsContext, size: CGSize) {
-        guard preparedKey == preparationKey, !batterFrames.isEmpty else { return }
-        if !isBunt {
+        if let readySwing {
             let pose = ManagerBatterPresentation.swing(pitch: pitch, result: batterResult,
                                                        left: battingSide == .left, reduced: reduceMotion)
-            if let art = HitRunArt.resolve(pose, appearance: batterAppearance, number: batterNumber,
-                                           form: .batting(batterID.uuidString)) {
-                context.draw(Image(uiImage: art.image).interpolation(.low), in: batterRect(in: size))
-                return
-            }
+            let art = pose.index == 0 ? readySwing : HitRunArt.resolve(pose, appearance: batterAppearance,
+                number: batterNumber, form: .batting(batterID.uuidString)) ?? readySwing
+            context.draw(Image(uiImage: art.image).interpolation(.low), in: batterRect(in: size))
+            return
         }
         let frame = batterFrame
         guard batterFrames.indices.contains(frame) else { return }
@@ -419,7 +420,7 @@ import SwiftUI
         #if DEBUG
         if Bundle.main.bundleIdentifier == "dev.bm.career.performanceqa",
            ProcessInfo.processInfo.arguments.contains("-app-entry-verification"),
-           showsBatter, preparedKey == preparationKey, batterFrames.indices.contains(batterFrame) {
+           showsBatter, preparedKey == preparationKey, readySwing != nil || batterFrames.indices.contains(batterFrame) {
             // Match the prepared Canvas size and the enclosing ZStack's bottom-leading alignment, outside its AX leaf.
             GeometryReader { area in
                 let rect = batterRect(in: area.size)
@@ -503,7 +504,7 @@ import SwiftUI
 
     private func drawPreparedActor(_ context: GraphicsContext, point: FieldPoint, motion: FieldSpriteMotion, size: CGSize,
                                    teamOwn: Bool, own: Bool, number: Int, kind: String, colors: InplayColors) {
-        guard preparedKey == preparationKey, let preparedFieldArt else { return }
+        guard let preparedFieldArt else { return }
         let shownMotion = InplayFieldProjection.motion(motion, at: point, size: size)
         let samples = FieldRasterArt.samples(shownMotion, kind: kind, left: false)
         guard samples.allSatisfy({ preparedFieldArt.images[fieldRequest($0, motion: shownMotion,
@@ -565,8 +566,11 @@ import SwiftUI
         }
         let art = await FieldRasterArt.prepare(requests)
         guard !Task.isCancelled else { return }
+        let stance = includesBunt ? nil : HitRunArt.readySwing(left: battingSide == .left,
+            appearance: batterAppearance, number: batterNumber, form: .batting(batterID.uuidString))
         let images: [UIImage]
-        if let cached = Self.batterCache.object(forKey: batterKey as NSString) as? [UIImage] { images = cached }
+        if stance != nil { images = [] }
+        else if let cached = Self.batterCache.object(forKey: batterKey as NSString) as? [UIImage] { images = cached }
         else {
             var prepared: [UIImage] = []
             for frame in 0..<(includesBunt ? 6 : 4) {
@@ -581,6 +585,7 @@ import SwiftUI
             if images.count == 4 { Self.batterCache.setObject(images as NSArray, forKey: batterKey as NSString, cost: 4 * 512 * 512 * 4) }
         }
         guard !Task.isCancelled else { return }
+        readySwing = stance
         preparedPitcher = pitcherArt
         preparedFieldArt = art; batterFrames = images; preparedKey = key
         if let event { onPitchPreparationCompleted(event.number) }

@@ -172,12 +172,15 @@ private struct UniformTrouserRows {
             ].map(String.init)).joined(separator: ":")
         return mirroredBatter ? base + ":mirrored-batter" : base
     }
-    /// 6개 자세가 모두 준비됐을 때만 임시 보관해 다음 요청에서 재사용한다.
-    static func textures(role: PlayerRole, appearance: PlayerAppearance, number: Int?, hand: String) -> [SKTexture] {
+    /// A batter with the full swing sheet only needs the two authored bunt cells.
+    static func textures(role: PlayerRole, appearance: PlayerAppearance, number: Int?, hand: String,
+                         buntOnly: Bool = false) -> [SKTexture] {
         if let number, !(0...99).contains(number) { return [] }
-        let key = cacheKey(role: role, appearance: appearance, number: number ?? -1, hand: hand) as NSString
+        let frames = role == .batter && buntOnly ? 4..<6 : 0..<6
+        let base = cacheKey(role: role, appearance: appearance, number: number ?? -1, hand: hand)
+        let key = (frames.lowerBound == 4 ? base + ":bunt-only" : base) as NSString
         if let cached = cache.object(forKey: key) as? [SKTexture] { return cached }
-        let result = (0..<6).compactMap { frame -> SKTexture? in
+        let result = frames.compactMap { frame -> SKTexture? in
             guard let image = image(role: role, frame: frame, appearance: appearance, number: number, hand: hand) else {
                 return nil
             }
@@ -185,7 +188,7 @@ private struct UniformTrouserRows {
             texture.filteringMode = .nearest
             return texture
         }
-        if result.count == 6 { cache.setObject(result as NSArray, forKey: key, cost: 6 * 512 * 512 * 4) }
+        if result.count == frames.count { cache.setObject(result as NSArray, forKey: key, cost: frames.count * 512 * 512 * 4) }
         return result
     }
     // 이 시점에서는 헬멧 아래 목덜미만 보여 원화의 전체 머리 윤곽은 유지한다.

@@ -307,11 +307,32 @@ enum MatchArt {
             garmentBack = style?.pro != nil && back
             garmentMirrored = style?.pro != nil && sample.mirrored
         }
-        var key:String {
-            let legacy = "\(frame.file):\(frame.rect):\(kit):\(skin):\(hair):\(number):\(back):\(mirrored):\(style?.id ?? "legacy")"
-            let legacyKey = legacy + (cut.map { ":cut\($0)" } ?? "")
-            return style?.pro == nil ? legacyKey : "\(legacyKey):\(garmentBack):\(garmentMirrored)"
+        // The on-screen node compares values every tick. Only a changed pose needs
+        // the string used by the shared image cache and the preload dictionary.
+        struct TextureID: Equatable {
+            let file: String
+            let rect: [Double]
+            let kit, skin, hair, number: Int
+            let back, mirrored: Bool
+            let style: String
+            let cut: Int?
+            let garmentBack, garmentMirrored: Bool?
+
+            var key: String {
+                let base = "\(file):\(rect):\(kit):\(skin):\(hair):\(number):\(back):\(mirrored):\(style)"
+                    + (cut.map { ":cut\($0)" } ?? "")
+                guard let garmentBack, let garmentMirrored else { return base }
+                return "\(base):\(garmentBack):\(garmentMirrored)"
+            }
         }
+
+        var textureID: TextureID {
+            TextureID(file: frame.file, rect: frame.rect, kit: kit, skin: skin, hair: hair, number: number,
+                      back: back, mirrored: mirrored, style: style?.id ?? "legacy", cut: cut,
+                      garmentBack: style?.pro == nil ? nil : garmentBack,
+                      garmentMirrored: style?.pro == nil ? nil : garmentMirrored)
+        }
+        var key: String { textureID.key }
     }
     // Only immutable pixels are shared. The scene, cast and clock belong to the current replay.
     struct Prepared:Sendable {
@@ -2576,18 +2597,20 @@ private struct InplayGraphicOverlay<Content:View>:View {
         var strides = Set<StrideSelection>()
         // A slot may be reused by another runner. Compare its full rendering identity before skipping projection.
         var previous: [(point: FieldPoint, pose: StrideSelection)?] = []
+        var nextYield = ProcessInfo.processInfo.systemUptime + 0.002
         #if DEBUG
         var chunkStart=MatchRenderMetrics.begin()
         MatchRenderMetrics.mark("field.plan.begin")
         #endif
         for index in 0...steps {
             guard !Task.isCancelled else {return nil}
-            if index > 0 && index%32 == 0 {
+            if index.isMultiple(of: 8), ProcessInfo.processInfo.systemUptime >= nextYield {
                 #if DEBUG
                 MatchRenderMetrics.end("fieldPlanChunk",started:chunkStart)
                 #endif
-                // 약 2ms 분량씩 준비하고 실제 표시 큐가 실행될 틈을 둔다.
+                // Bound the main-actor slice by elapsed work, even for long, mostly idle plays.
                 do {try await Task.sleep(for:.microseconds(250))} catch {return nil}
+                nextYield = ProcessInfo.processInfo.systemUptime + 0.002
                 #if DEBUG
                 chunkStart=MatchRenderMetrics.begin()
                 #endif
@@ -3995,7 +4018,7 @@ enum InplayFairCamera {
     @MainActor private final class ActorNode {
         let root=SKNode(),body=SKSpriteNode(),shadow=SKShapeNode(ellipseOf:CGSize(width:14,height:3)),selection=SKShapeNode(ellipseOf:CGSize(width:16,height:4))
         let dust=(0..<3).map {_ in SKSpriteNode(color:UIColor(red:0.76,green:0.60,blue:0.38,alpha:1),size:CGSize(width:2,height:1))}
-        var textureKey:String?
+        var textureID: FieldRasterArt.Request.TextureID?
         #if DEBUG
         let contact=SKShapeNode(circleOfRadius:3)
         #endif
@@ -4461,7 +4484,7 @@ enum InplayFairCamera {
             let left=actor.own && sprites.throwingHand == "left"
             if let frame = motion.hitRun, let sprite = sprites.art(actor, frame: frame) {
                 node.root.position = convertPoint(frame.foot(at: actor.point, size: size))
-                node.textureKey = nil
+                node.textureID = nil
                 node.body.texture = sprite.fieldTexture
                 node.body.anchorPoint = HitRunArt.pivot
                 node.body.size = HitRunArt.rect(foot: .zero, scale: scale).size
@@ -4478,12 +4501,21 @@ enum InplayFairCamera {
             } else if let sample=FieldRasterArt.samples(motion,kind:actor.kind,left:left).first {
                 let back=motion.facing.back && actor.kind != "catcher"
                 let request=FieldRasterArt.Request(sample:sample,kit:actor.teamOwn ? ownKit:opponentKit,skin:actor.colors.skin,hair:actor.colors.hair,number:actor.number,back:back,style:actor.teamOwn ? ownStyle:opponentStyle,cut:actor.colors.cut)
-                if node.textureKey != request.key {
-                    if textures[request.key] == nil,let image=FieldRasterArt.image(sample,kit:request.kit,skin:request.skin,hair:request.hair,number:actor.number,back:back,style:request.style,cut:request.cut) {let texture=SKTexture(image:image);texture.filteringMode = .nearest;textures[request.key]=texture;fallbackTextures+=1}
-                    let texture = textures[request.key]
+                let textureID = request.textureID
+                if node.textureID != textureID {
+                    let key = textureID.key
+                    if textures[key] == nil,
+                       let image = FieldRasterArt.image(sample, kit: request.kit, skin: request.skin, hair: request.hair,
+                                                        number: actor.number, back: back, style: request.style, cut: request.cut) {
+                        let texture = SKTexture(image: image)
+                        texture.filteringMode = .nearest
+                        textures[key] = texture
+                        fallbackTextures += 1
+                    }
+                    let texture = textures[key]
                     if sample.frame.file == FieldingArt.file { texture?.filteringMode = .linear }
                     node.body.texture = texture
-                    node.textureKey = request.key
+                    node.textureID = textureID
                     textureChanges += 1
                     #if DEBUG
                     if MatchRenderMetrics.enabled {MatchRenderMetrics.spriteTextureSwaps+=1;MatchRenderMetrics.spriteFallbacks=fallbackTextures}

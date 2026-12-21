@@ -503,10 +503,13 @@ import SwiftUI
             : OpponentMotionArt.textures(
                 "opponent-pitcher-v52", columns: 4, rows: 2, ownKit: style.uniformColor,
                 teamColor: style.opponentUniformColor, style: style.opponentUniformStyle, colors: opponent)
+        let hasSwing = swingLook.map {
+            HitRunArt.readySwing(left: $0.left, appearance: $0.appearance, number: $0.number, form: battingForm) != nil
+        } ?? false
         batterFrames =
             role == .batter
             ? PlayerMotionArt.textures(role: role, appearance: teammateBatter?.appearance ?? style,
-                                       number: teammateBatter == nil ? jerseyNumber : teammateBatter?.number, hand: hand)
+                                       number: teammateBatter == nil ? jerseyNumber : teammateBatter?.number, hand: hand, buntOnly: hasSwing)
             : OpponentMotionArt.textures(
                 "opponent-batter-v116", columns: 3, rows: 2, ownKit: style.uniformColor,
                 teamColor: style.opponentUniformColor, style: style.opponentUniformStyle, mirrored: batterSide == .right, colors: opponent)
@@ -515,7 +518,7 @@ import SwiftUI
             teamColor: role == .pitcher ? style.uniformColor : style.opponentUniformColor,
             style: role == .pitcher ? style.uniformStyle : style.opponentUniformStyle)
         mittFrames = Array(catcherFrames.suffix(2))
-        guard (nativePitcher != nil || pitcherFrames.count == (role == .pitcher ? 6 : 8)), batterFrames.count == 6, catcherFrames.count == 4
+        guard (nativePitcher != nil || pitcherFrames.count == (role == .pitcher ? 6 : 8)), batterFrames.count == (hasSwing ? 2 : 6), catcherFrames.count == 4
         else {
             ready = false
             return
@@ -811,8 +814,9 @@ import SwiftUI
     }
     private func batterPose(_ frame: Int) {
         if frame < 4 && displaySwing(Double(frame)) { return }
-        guard batterFrames.indices.contains(frame) else { return }
-        batter.texture = batterFrames[frame]
+        let index = frame - (6 - batterFrames.count)
+        guard batterFrames.indices.contains(index) else { return }
+        batter.texture = batterFrames[index]
         batter.warpGeometry = nil
         if role == .pitcher {
             batter.size = CGSize(width: size.width * 0.30, height: size.width * 0.30)

@@ -233,6 +233,12 @@ struct HitRunFrame: Equatable {
     }()
     private init(_ image: UIImage) { self.image = image }
 
+    // Check the shared contact sheet too. A personal prefix alone cannot finish a swing.
+    static func readySwing(left: Bool, appearance: PlayerAppearance, number: Int, form: InplayForm) -> HitRunArt? {
+        guard sheet != nil else { return nil }
+        return resolve(.swing(left: left, phase: 0), appearance: appearance, number: number, form: form)
+    }
+
     static func resolve(_ frame: HitRunFrame, appearance: PlayerAppearance, number: Int,
                         form: InplayForm = .basic) -> HitRunArt? {
         resolve(frame, colors: InplayColors(appearance), number: number, kit: appearance.uniformColor,
@@ -255,13 +261,22 @@ struct HitRunFrame: Equatable {
         if let value = cache.object(forKey: key) { return value }
         let palette = makePalette(colors: colors, number: number, kit: kit, style: style)
         let start = (group * (prefix == nil ? 7 : 1) + frame.index / 16) * 144 * 2560 + frame.index % 16 * 160
-        var pixels = [UInt32](repeating: 0, count: 160 * 144)
-        for y in 0..<144 {
-            for x in 0..<160 {
-                pixels[y * 160 + x] = palette[Int(sheet[start + y * 2560 + x])]
+        // The sheet has one byte per pixel and the palette covers all 256 indices.
+        var data = Data(count: 160 * 144 * MemoryLayout<UInt32>.stride)
+        data.withUnsafeMutableBytes { bytes in
+            let pixels = bytes.bindMemory(to: UInt32.self)
+            sheet.withUnsafeBufferPointer { source in
+                palette.withUnsafeBufferPointer { table in
+                    for y in 0..<144 {
+                        let row = start + y * 2560
+                        let output = y * 160
+                        for x in 0..<160 {
+                            pixels[output + x] = table[Int(source[row + x])]
+                        }
+                    }
+                }
             }
         }
-        let data = pixels.withUnsafeBytes { Data($0) }
         guard let provider = CGDataProvider(data: data as CFData),
               let cg = CGImage(width: 160, height: 144, bitsPerComponent: 8, bitsPerPixel: 32,
                   bytesPerRow: 640, space: CGColorSpaceCreateDeviceRGB(),
