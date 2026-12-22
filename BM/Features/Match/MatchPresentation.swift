@@ -122,7 +122,8 @@ enum MatchArt {
             var offset=motion.bodyOffset
             // The slide is drawn from the toe. The kneeling and standing art is
             // centred between both feet. Keep the leading cleat over the bag.
-            if motion.plantedAfterSlide || frame.action == "slideRecover" {
+            if motion.plantedAfterSlide || frame.action == "slideRecover" ||
+                (frame.file == "runner-slide-v1.png" && (motion.slideFrame ?? 0) >= 12) {
                 offset.x -= motion.facing.vector.x * 4.5
             }
             if let stride=motion.runnerStride,let cleatX {
@@ -1222,8 +1223,10 @@ enum FieldBagPose: String {
         if time < ball - 0.28 { return across ? .bagOpen : .bagPlant }
         if time < ball { return across ? .bagCatch : .bagReach }
         if force {
-            if across { return .bagPull }
-            return time < control + 0.15 ? .bagSecure : .bagStand
+            // Stay on the force, then tuck the glove and stand without a swipe.
+            if time < control + 0.13 { return across ? .bagPull : .bagSecure }
+            if across && time < control + 0.22 { return .bagTurn }
+            return time < control + 0.32 ? .bagStand : .bagSet
         }
         // Hold the catch first. A late tag must not anticipate the saved control time.
         if time < min(control, ball + 0.06) { return across ? .bagPull : .bagSecure }
@@ -1232,8 +1235,9 @@ enum FieldBagPose: String {
             return .bagSweep
         }
         if time < control + 0.12 { return .bagTag }
-        if time < control + 0.19 { return .bagSweep }
-        return time < control + 0.28 ? .bagStand : .bagSet
+        if time < control + 0.15 { return .bagSweep }
+        if time < control + 0.195 { return .bagSecure }
+        return time < control + 0.35 ? .bagStand : .bagSet
     }
 }
 
@@ -1330,6 +1334,7 @@ struct FieldSpriteMotion {
 
     // Compress about the planted foot in both renderers, never move the saved base.
     var runnerCompression = 0.0
+    var slideFrame: Int?
     var plantedAfterSlide = false
     var reducedArrival=false
     var errorPose:FieldErrorPose = .none
@@ -1587,7 +1592,16 @@ enum FieldSpriteAnimation {
             result.motion.runnerPose = .slide
             result.motion.runnerStride = nil
             result.motion.arrivalProgress=max(0,min(1,(time-arrival+approach)/(approach+0.24)))
-            if reduced {result.motion.stage = .ready;result.motion.reducedArrival=true}
+            if reduced {
+                result.motion.stage = .ready
+                result.motion.reducedArrival = true
+            } else {
+                // Frame 8 plants the extended foot at the recorded arrival. A short
+                // return compresses only the approach, never the rise off the bag.
+                let phase = time < arrival ? 8 * (time - arrival + approach) / approach
+                    : 8 + 7 * (time - arrival) / 0.24
+                result.motion.slideFrame = min(14, max(0, Int(phase)))
+            }
         } else if runner.from == 0 && runner.destination == 1 && !runner.out && time>=arrival {
             let window=max(0.001,min(0.4,play.duration-arrival))
             let p=max(0,min(1,(time-arrival)/window))
@@ -2713,6 +2727,7 @@ private struct InplayGraphicOverlay<Content:View>:View {
                 // Keep every timeline sample and all transition poses. Ready/release do not depend on stage progress.
                 let poses: [Double]
                 switch motion.stage {
+                case _ where motion.slideFrame != nil: poses = [0]
                 case .ready, .release: poses = [0]
                 case .run where motion.runnerStride != nil:
                     // A still needs only its saved phase. A moving runner revisits the same heading.
@@ -2729,6 +2744,12 @@ private struct InplayGraphicOverlay<Content:View>:View {
                     if motion.stage == .run { motion.gait = progress }
                     let left=actor.own && throwingHand == "left"
                     var samples=FieldRasterArt.samples(motion,kind:actor.kind,left:left)
+                    if motion.slideFrame != nil {
+                        var still = motion
+                        still.slideFrame = nil
+                        still.reducedArrival = true
+                        samples += FieldRasterArt.samples(still, kind: actor.kind, left: left)
+                    }
                     if motion.battery != nil || motion.readiness != nil || motion.pursuit != nil || motion.plantedThrow {
                         // A live Reduce Motion change must also find the original frame.
                         var travel = motion

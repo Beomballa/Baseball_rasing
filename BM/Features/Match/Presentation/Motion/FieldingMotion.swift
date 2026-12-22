@@ -235,6 +235,7 @@ struct BatteryTransition: Equatable, Sendable {
         return (try? JSONDecoder().decode([String: [FieldRasterArt.Frame]].self, from: data)) ?? [:]
     }
 
+    private static let slideFrames = load("runner-slide-v1")
     private static let strideFrames = load("runner-stride-v1")
     static let strideAngles = (0..<12).map { Double($0) * .pi / 6 }
 
@@ -242,6 +243,11 @@ struct BatteryTransition: Equatable, Sendable {
         let heading = motion.facing.rawValue
         let mirrored = heading > FieldFacing.south.rawValue
         let key = FieldRasterArt.directions[mirrored ? 8 - heading : heading]
+        if let step = motion.slideFrame, let frames = slideFrames[key], frames.indices.contains(step) {
+            let frame = frames[step]
+            return .init(frame: frame, weight: 1, unit: 24 / (frame.referenceHeight ?? 200),
+                         mirrored: mirrored, rearFacing: motion.facing == .north)
+        }
         guard motion.stage == .run, motion.runnerStride != nil,
               let cycle = strideFrames[key], cycle.count == strideAngles.count else { return nil }
         // A mirrored side view swaps legs. Keep the planted foot through a turn.
