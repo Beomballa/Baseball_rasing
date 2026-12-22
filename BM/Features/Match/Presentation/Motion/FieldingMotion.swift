@@ -138,18 +138,61 @@ struct FielderReadiness: Equatable, Sendable {
     }
 }
 
+/// A stride belongs to the saved route, so seeking and changing playback speed keep the same foot planted.
+struct FielderPursuit: Equatable, Sendable {
+    enum Stride: String, Sendable { case run, low, high }
+    let stride: Stride
+    let frame: Int
+    let planted: Bool
+
+    static func pose(_ nodes: [FieldNode], time: Double, pickup: Double, airborne: Bool,
+                     stretching: Bool) -> Self? {
+        guard time >= 0, time < pickup else { return nil }
+        var distance = 0.0
+        var arrival = 0.0
+        for i in nodes.indices.dropFirst() {
+            let a = nodes[i - 1], b = nodes[i]
+            let length = a.point.distance(to: b.point)
+            guard length > 0, b.at > a.at, b.at <= pickup else { continue }
+            arrival = b.at
+            if time > a.at { distance += length * min(1, (time - a.at) / (b.at - a.at)) }
+        }
+        guard distance > 0 else { return nil }
+        // Slide and dive clips take the full running stride. An early arrival sets both feet.
+        if time >= arrival {
+            return stretching ? nil : Self(stride: airborne ? .high : .low, frame: 2, planted: true)
+        }
+        let check = !stretching && arrival - time <= 0.55
+        let cycle = (distance / 2.7).truncatingRemainder(dividingBy: 1)
+        return Self(stride: check ? (airborne ? .high : .low) : .run, frame: min(9, Int(cycle * 10)), planted: false)
+    }
+}
+
 @MainActor enum FieldingArt {
     nonisolated static let file = "defense-five-v1.png"
     nonisolated static let readyFile = "defense-ready-v1.png"
-    nonisolated static func usesPalette(_ name: String) -> Bool { name == file || name == readyFile }
+    nonisolated static let pursuitFile = "defense-pursuit-v1.png"
+    nonisolated static func usesPalette(_ name: String) -> Bool {
+        name == file || name == readyFile || name == pursuitFile
+    }
 
     private static let clips = load("defense-five-v1")
+    private static let pursuit = load("defense-pursuit-v1")
     private static let preparation = load("defense-ready-v1")
 
     private static func load(_ resource: String) -> [String: [FieldRasterArt.Frame]] {
         guard let url = Bundle.main.url(forResource: resource, withExtension: "json", subdirectory: "MatchArt"),
               let data = try? Data(contentsOf: url) else { return [:] }
         return (try? JSONDecoder().decode([String: [FieldRasterArt.Frame]].self, from: data)) ?? [:]
+    }
+
+    static func sample(_ pose: FielderPursuit, facing: FieldFacing, left: Bool) -> FieldRasterArt.Sample? {
+        // Once the ball and feet coincide the heading vector vanishes. Keep the planted
+        // stance facing the play until the authored catch takes over.
+        guard pose.planted || !facing.back else { return nil }
+        let side = pose.planted || facing == .south ? "Front" : ((facing.horizontal < 0) != left ? "Left" : "Right")
+        guard let frames = pursuit[pose.stride.rawValue + side], frames.indices.contains(pose.frame) else { return nil }
+        return .init(frame: frames[pose.frame], weight: 1, unit: 24.0 / 90, mirrored: left)
     }
 
     static func sample(_ pose: FielderReadiness, left: Bool) -> FieldRasterArt.Sample? {

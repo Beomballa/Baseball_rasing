@@ -199,6 +199,8 @@ enum MatchArt {
             turn = pose.turn(toward: motion.facing)
             if turn == nil, let sample = FieldingArt.sample(pose, left: left) { return [sample] }
         }
+        if kind == "fielder", let pose = motion.pursuit,
+           let sample = FieldingArt.sample(pose, facing: motion.facing, left: left) { return [sample] }
         let bagPose = kind == "fielder" ? motion.bagPose : nil
         let platePose = kind == "catcher" ? motion.platePose : nil
         let facing = turn ?? (bagPose == nil && platePose == nil ? motion.facing : .east)
@@ -210,7 +212,10 @@ enum MatchArt {
         var action: String
         switch motion.stage {
         case .ready: action = "ready"
-        case .run: action = sin(motion.gait) >= 0 ? "runB" : "runA"
+        case .run:
+            // Rear views retain the uniform number and the original eight-way art.
+            if let pursuit = motion.pursuit { action = pursuit.frame < 5 ? "runB" : "runA" }
+            else { action = sin(motion.gait) >= 0 ? "runB" : "runA" }
         case .catchBall: action = p < 0.5 ? "ready" : caught
         case .gather:
             if motion.willThrow { action = p < 0.5 ? caught : "gather" }
@@ -1317,6 +1322,7 @@ struct FieldSpriteMotion {
     var hitRun: HitRunFrame?
     var defense: FieldingMotion?
     var readiness: FielderReadiness?
+    var pursuit: FielderPursuit?
     var ballInThrowingHand:Bool {
         if let defense { return defense.throwing }
         return [.windup,.release].contains(stage) || ((relayTransfer || throwTransfer == .pivot) && stage == .gather && progress>=0.5)
@@ -1324,6 +1330,7 @@ struct FieldSpriteMotion {
 
     var bodyOffset:CGPoint {
         // These frames already articulate knees/hips and anchor the contact cleat to the bag.
+        if let pursuit, pursuit.planted || !facing.back { return .zero }
         if awaitingTransfer || defense != nil || readiness != nil || runnerPose == .slide || bagPose != nil || platePose != nil || baseReceive != .none || errorPose != .none || relayTransfer || throwTransfer != nil {return .zero}
         if let stride=runnerStride {
             let lift=0.38*pow(sin(stride.angle),2)*stride.weight
@@ -2492,6 +2499,16 @@ private struct InplayGraphicOverlay<Content:View>:View {
                 // A backup braces just before moving. Its weight shift already includes that brace.
                 motion.readiness = FielderReadiness.reaction(index, time: time, nodes: nodes)
             }
+            if !reduced, !finished, index == play.fielder, (2...8).contains(index),
+               time < play.pickupAt, let ball = play.battedBall, play.misplay == nil,
+               play.special == nil, play.appeal == nil, play.runningEvent == nil, play.pitchEvent == nil,
+               motion.defense == nil, motion.readiness == nil,
+               motion.stage == .ready || motion.stage == .run || (motion.stage == .catchBall && motion.progress < 0.5) {
+                let technique = FieldingMotion.pose(play, time: play.pickupAt)?.technique
+                motion.pursuit = FielderPursuit.pose(nodes, time: time, pickup: play.pickupAt,
+                    airborne: ball.kind.airborne && play.fly?.caught == true,
+                    stretching: technique == .dive || technique == .slide)
+            }
             let kit = uniforms?.defense[index] ?? defenderKit(index, own: own)
             actors.append((point,motion,own,defenseOwn,kit.number,false,index == 1 ? "catcher":"fielder",kit.colors))
         }
@@ -2645,7 +2662,7 @@ private struct InplayGraphicOverlay<Content:View>:View {
             for (slot, actor) in actors.enumerated() {
                 var motion = actor.motion
                 if (motion.stage == .ready || motion.stage == .run),
-                   motion.runnerPose != .slide, motion.defense == nil, motion.readiness == nil, motion.errorPose == .none,
+                   motion.runnerPose != .slide, motion.defense == nil, motion.readiness == nil, motion.pursuit == nil, motion.errorPose == .none,
                    !motion.bracing, !motion.awaitingTransfer, motion.baseReceive == .none,
                    motion.platePose == nil, motion.bagPose == nil {
                     var stride = StrideSelection(kind: actor.kind, own: actor.own, teamOwn: actor.teamOwn,
@@ -2677,10 +2694,11 @@ private struct InplayGraphicOverlay<Content:View>:View {
                     if motion.stage == .run {motion.gait=progress == 0 ? 0 : -.pi/2}
                     let left=actor.own && throwingHand == "left"
                     var samples=FieldRasterArt.samples(motion,kind:actor.kind,left:left)
-                    if motion.readiness != nil {
+                    if motion.readiness != nil || motion.pursuit != nil {
                         // A live Reduce Motion change must also find the original travel frame.
                         var travel = motion
                         travel.readiness = nil
+                        travel.pursuit = nil
                         samples += FieldRasterArt.samples(travel, kind: actor.kind, left: left)
                     }
                     if progress == 0, motion.stage == .run, motion.runnerStride != nil {
