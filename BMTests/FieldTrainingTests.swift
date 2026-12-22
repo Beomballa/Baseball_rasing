@@ -2691,7 +2691,9 @@ import CryptoKit
             for step in [0.25,1.25] {
                 let stride=FieldRunnerStride(distance:step*FieldRunnerStride.distancePerStep,weight:1)
                 let motion=FieldSpriteMotion(facing:facing,stage:.run,gait:stride.angle,runnerStride:stride)
-                let sample=try XCTUnwrap(FieldRasterArt.samples(motion,kind:"runner",left:left).first)
+                var legacy = motion
+                legacy.runnerStride = nil
+                let sample=try XCTUnwrap(FieldRasterArt.samples(legacy,kind:"runner",left:left).first)
                 let x=(try XCTUnwrap(sample.cleatX)-sample.frame.pivot[0])*sample.unit*(sample.mirrored ? -1:1)
                 let offset=sample.bodyOffset(for:motion)
                 let error=x+offset.x-motion.bodyOffset.x
@@ -5472,5 +5474,135 @@ extension FieldTrainingTests {
             XCTAssertEqual(scene.children.count,children)
         }
         return scene
+    }
+}
+
+extension FieldTrainingTests {
+    func testRunnerAlternatingSupportsUseTwelveOpaqueDrawingsThroughEveryHeading() throws {
+        for heading in FieldFacing.allCases {
+            for left in [false, true] {
+                var rectangles = Set<[Double]>()
+                for tick in 0...12 {
+                    let stride = FieldRunnerStride(distance: Double(tick) * FieldRunnerStride.distancePerStep / 6, weight: 1)
+                    let pose = FieldSpriteMotion(facing: heading, stage: .run, gait: stride.angle, runnerStride: stride)
+                    let frames = FieldRasterArt.samples(pose, kind: "runner", left: left)
+                    XCTAssertEqual(frames.count, 1)
+                    let sample = try XCTUnwrap(frames.first)
+                    XCTAssertEqual(sample.frame.file, "runner-stride-v1.png")
+                    XCTAssertEqual(sample.weight, 1)
+                    XCTAssertEqual(sample.mirrored, heading.horizontal < 0)
+                    XCTAssertEqual(sample.rearFacing, heading == .north)
+                    XCTAssertEqual(sample.bodyOffset(for: pose), pose.bodyOffset)
+                    XCTAssertEqual(rectangles.insert(sample.frame.rect).inserted, tick < 12)
+                    let step = (tick + (sample.mirrored ? 6 : 0)) % 12
+                    XCTAssertEqual(sample.frame.action, "stride\(step)")
+                    let raster = try XCTUnwrap(FieldRasterArt.image(sample, kit: 0x165336, skin: 0xdb9561,
+                        hair: 0x301c18, number: 25, back: heading.back)?.cgImage)
+                    XCTAssertEqual(Double(raster.width), sample.frame.rect[2])
+                    XCTAssertEqual(Double(raster.height), sample.frame.rect[3])
+                }
+            }
+        }
+    }
+
+    func testPreparedRunnerCoversMovingPhasesAndStillOnTheSameSavedRoute() async throws {
+        let play = fly(speed: 100)
+        let original = try JSONEncoder().encode(play)
+        let replay = InplayReplay.field(play)
+        let sprites = FieldReplaySprites(appearance: .creationDefault, jerseyNumber: 27, ownPosition: nil,
+                                         throwingHand: "right", ownTeamFielding: false)
+        let routes = replay.backupRoutes
+        let sampler = replay.actorSampler(sprites, backupRoutes: routes)
+        let size = InplayFieldLayout.portrait.sceneSize
+        let requests = await sprites.timelineRequests(for: replay, layout: .portrait, backupRoutes: routes)
+        let keys = try XCTUnwrap(requests)
+        var seen = Set<[Double]>()
+        for tick in 0...Int(play.duration * 60) {
+            let time = Double(tick) / 60
+            for actor in sampler(time, false, false) where actor.kind == "runner" && actor.motion.runnerStride != nil {
+                let pose = InplayFieldProjection.motion(actor.motion, at: actor.point, size: size)
+                let sample = try XCTUnwrap(FieldRasterArt.samples(pose, kind: "runner", left: false).first)
+                let req = FieldRasterArt.Request(sample: sample, kit: sprites.appearance.uniformColor,
+                    skin: actor.colors.skin, hair: actor.colors.hair, number: actor.number, back: pose.facing.back,
+                    style: sprites.appearance.uniformStyle, cut: actor.colors.cut)
+                XCTAssertNotNil(keys[req.key])
+                if seen.isEmpty {
+                    let still = await sprites.requests(forStill: replay, at: time, layout: .portrait, backupRoutes: routes)
+                    XCTAssertNotNil(still?[req.key])
+                }
+                seen.insert(sample.frame.rect)
+            }
+            XCTAssertTrue(sampler(time, true, false).allSatisfy { $0.motion.runnerStride == nil })
+        }
+        XCTAssertGreaterThanOrEqual(seen.count, 12)
+        XCTAssertEqual(try JSONDecoder().decode(MatchDetailedPlay.self, from: original), play)
+    }
+
+    func testRunnerStrideComparisonAcrossSavedStartsStraightTurnsAndHome() throws {
+        let tag = fly(speed: 100)
+        let scoring = try XCTUnwrap(tag.runners.first { $0.from == 3 })
+        let start = try XCTUnwrap(zip(scoring.nodes, scoring.nodes.dropFirst()).first { $0.0.point != $0.1.point }).0.at
+        let lap = homeRunSample(before: [nil, nil, FieldRunnerProfile(speed: 75)])
+        let hitter = try XCTUnwrap(lap.runners.first { $0.from == 0 })
+        let third = try XCTUnwrap(hitter.arrival(at: 3))
+        typealias Display = (Double) -> FieldSpriteAnimation.RunnerSample
+        let run: Display = { FieldSpriteAnimation.runner(scoring, play: tag, time: $0) }
+        let round: Display = { FieldSpriteAnimation.homeRunRunner(hitter, time: $0, reduced: false) }
+        for (key, at, display) in [("push", start - 0.1, run), ("pace", start + 0.7, run),
+                                   ("corner", third - 0.65, round), ("plate", scoring.arrival - 1.18, run)] {
+            try runnerFrames(key, start: at, display: display) { $0.runnerStride = nil }
+        }
+    }
+
+    private func runnerFrames(_ key: String, start: Double,
+                              display: (Double) -> FieldSpriteAnimation.RunnerSample,
+                              baseline: (inout FieldSpriteMotion) -> Void) throws {
+        let size = InplayFieldLayout.portrait.sceneSize
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let look = PlayerAppearance.creationDefault.wearing(teamID: "pro-stars")
+        var path: [[Double]] = []
+        var sheets: [Data] = []
+        for current in [false, true] {
+            let sheet = UIGraphicsImageRenderer(size: CGSize(width: 1600, height: 840), format: format).image { renderer in
+                let c = renderer.cgContext
+                for tick in 0..<60 {
+                    let t = start + Double(tick) / 30
+                    let actor = display(t)
+                    let foot = InplayFieldProjection.point(actor.point, size: size)
+                    let pose = InplayFieldProjection.motion(actor.motion, at: actor.point, size: size)
+                    let row = [Double(foot.x), Double(foot.y), Double(actor.point.x), Double(actor.point.y),
+                               Double(InplayFieldProjection.actorScale(actor.point, size: size)), pose.homeOpacity, t]
+                    if current { XCTAssertEqual(path[tick], row) } else { path.append(row) }
+                    var selection = pose
+                    if !current { baseline(&selection) }
+                    guard let sample = FieldRasterArt.samples(selection, kind: "runner", left: false).first,
+                          let image = FieldRasterArt.image(sample, kit: look.uniformColor, skin: 0xefba8b,
+                              hair: 0x271e21, number: 25, back: pose.facing.back, style: look.uniformStyle)
+                    else { XCTFail("Missing runner frame"); continue }
+                    let offset = sample.bodyOffset(for: pose)
+                    let cell = CGRect(x: tick % 10 * 160, y: tick / 10 * 140, width: 160, height: 140)
+                    c.saveGState()
+                    c.clip(to: cell)
+                    c.translateBy(x: cell.midX + 4 * offset.x, y: cell.maxY - 18 + 4 * offset.y)
+                    c.scaleBy(x: sample.mirrored ? -4 : 4, y: 4 * (1 - pose.runnerCompression))
+                    c.interpolationQuality = .none
+                    let f = sample.frame, u = sample.unit
+                    image.draw(in: CGRect(x: -f.pivot[0] * u, y: -f.pivot[1] * u, width: f.rect[2] * u, height: f.rect[3] * u), blendMode: .normal, alpha: pose.homeOpacity)
+                    c.restoreGState()
+                }
+            }
+            let data = try XCTUnwrap(sheet.pngData())
+            sheets.append(data)
+            let proof = XCTAttachment(data: data, uniformTypeIdentifier: "public.png")
+            proof.name = "stance-\(key)-\(current ? "after" : "before")"
+            proof.lifetime = .keepAlways
+            add(proof)
+        }
+        XCTAssertNotEqual(sheets.first, sheets.last)
+        let trace = XCTAttachment(data: try JSONEncoder().encode(path), uniformTypeIdentifier: "public.json")
+        trace.name = "path-\(key)"
+        trace.lifetime = .keepAlways
+        add(trace)
     }
 }

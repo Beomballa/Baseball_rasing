@@ -235,6 +235,23 @@ struct BatteryTransition: Equatable, Sendable {
         return (try? JSONDecoder().decode([String: [FieldRasterArt.Frame]].self, from: data)) ?? [:]
     }
 
+    private static let strideFrames = load("runner-stride-v1")
+    static let strideAngles = (0..<12).map { Double($0) * .pi / 6 }
+
+    static func runner(_ motion: FieldSpriteMotion) -> FieldRasterArt.Sample? {
+        let heading = motion.facing.rawValue
+        let mirrored = heading > FieldFacing.south.rawValue
+        let key = FieldRasterArt.directions[mirrored ? 8 - heading : heading]
+        guard motion.stage == .run, motion.runnerStride != nil,
+              let cycle = strideFrames[key], cycle.count == strideAngles.count else { return nil }
+        // A mirrored side view swaps legs. Keep the planted foot through a turn.
+        let phase = Int((max(0, motion.gait) / (2 * .pi) * Double(cycle.count)).rounded())
+        let index = (phase + (mirrored ? cycle.count / 2 : 0)) % cycle.count
+        let frame = cycle[index]
+        return .init(frame: frame, weight: 1, unit: 24 / (frame.referenceHeight ?? 200),
+                     mirrored: mirrored, rearFacing: motion.facing == .north)
+    }
+
     static func sample(_ pose: BatteryTransition, left: Bool) -> FieldRasterArt.Sample? {
         let role = pose.catcher ? "catcher" : "pitcher"
         let side = pose.action == .brace ? "" : (pose.west != left ? "Left" : "Right")

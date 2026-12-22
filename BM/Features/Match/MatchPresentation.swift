@@ -199,6 +199,7 @@ enum MatchArt {
     static func resetCacheForVerification() {cache.removeAllObjects();cacheMetrics.reset()}
     #endif
     static func samples(_ motion:FieldSpriteMotion,kind:String,left:Bool) -> [Sample] {
+        if kind == "runner", let sample = FieldingArt.runner(motion) { return [sample] }
         if kind == "fielder", let pose = motion.defense,
            let sample = FieldingArt.sample(pose, left: left, planted: motion.plantedThrow) { return [sample] }
         var turn: FieldFacing?
@@ -2713,7 +2714,10 @@ private struct InplayGraphicOverlay<Content:View>:View {
                 let poses: [Double]
                 switch motion.stage {
                 case .ready, .release: poses = [0]
-                case .run: poses = [0, 1]
+                case .run where motion.runnerStride != nil:
+                    // A still needs only its saved phase. A moving runner revisits the same heading.
+                    poses = duration == 0 ? [motion.gait] : FieldingArt.strideAngles
+                case .run: poses = [0, -.pi / 2]
                 case .windup where motion.throwTransfer != nil && motion.defense == nil:
                     poses = [0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875]
                 case .gather where motion.throwTransfer == .pivot:
@@ -2722,7 +2726,7 @@ private struct InplayGraphicOverlay<Content:View>:View {
                 }
                 for progress in poses {
                     motion.progress=progress
-                    if motion.stage == .run {motion.gait=progress == 0 ? 0 : -.pi/2}
+                    if motion.stage == .run { motion.gait = progress }
                     let left=actor.own && throwingHand == "left"
                     var samples=FieldRasterArt.samples(motion,kind:actor.kind,left:left)
                     if motion.battery != nil || motion.readiness != nil || motion.pursuit != nil || motion.plantedThrow {
@@ -2734,7 +2738,7 @@ private struct InplayGraphicOverlay<Content:View>:View {
                         travel.plantedThrow = false
                         samples += FieldRasterArt.samples(travel, kind: actor.kind, left: left)
                     }
-                    if progress == 0, motion.stage == .run, motion.runnerStride != nil {
+                    if progress == poses.first, motion.stage == .run, motion.runnerStride != nil {
                         // A change to Reduce Motion holds the same heading on ready art.
                         let still=FieldSpriteMotion(facing:motion.facing,stage:.ready)
                         samples += FieldRasterArt.samples(still,kind:actor.kind,left:left)
