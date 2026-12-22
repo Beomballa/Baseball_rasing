@@ -169,15 +169,63 @@ struct FielderPursuit: Equatable, Sendable {
     }
 }
 
+/// First response on the existing play clock. Positions and the ball exchange stay with the replay.
+struct BatteryTransition: Equatable, Sendable {
+    enum Action: String, CaseIterable, Sendable { case brace = "Brace", turn = "Turn", step = "Step" }
+
+    let catcher: Bool
+    let action: Action
+    let west: Bool
+    let frame: Int
+
+    // A pitcher finishes facing home. Pass through the profile before the rear running art.
+    func turn(toward facing: FieldFacing) -> FieldFacing? {
+        guard !catcher, frame >= 12, facing.back else { return nil }
+        let acrossLeft = facing == .northWest || (facing == .north && west)
+        if frame < 14 { return acrossLeft ? .west : .east }
+        return acrossLeft ? .northWest : .northEast
+    }
+
+    static func pose(_ index: Int, time: Double, target: FieldPoint, brace: Bool, step: Bool) -> Self {
+        // Feet and glove begin in the same pose before the eyes pick up the side of the ball.
+        let neutral = time < 0.08
+        let action: Action = neutral ? .brace : step ? .step : brace ? .brace : .turn
+        return Self(catcher: index == 1, action: action, west: action != .brace && target.x < 0,
+                    frame: min(15, Int(time * 25)))
+    }
+
+    static func reaction(_ play: MatchDetailedPlay, index: Int, time: Double, motion: FieldSpriteMotion,
+                         covering: Bool) -> Self? {
+        guard let ball = play.battedBall, play.misplay == nil, play.special == nil,
+              play.appeal == nil, play.runningEvent == nil, play.pitchEvent == nil,
+              play.review?.ruling == nil || play.review?.ruling?.kind == .fairBase,
+              motion.stage == .ready || motion.stage == .run, motion.defense == nil,
+              motion.platePose == nil, motion.bagPose == nil, motion.baseReceive == .none,
+              motion.errorPose == .none, motion.throwTransfer == nil,
+              !motion.awaitingTransfer, !motion.relayTransfer,
+              !covering || motion.stage == .ready,
+              index != play.fielder || time < play.pickupAt else { return nil }
+
+        let direct = index == play.fielder && (ball.kind == .bunt || ball.kind == .buntPop ||
+            ball.distance <= DetailedFieldRules.positions[0].y)
+        let step = direct && play.fielders[index].contains { $0.point != play.fielders[index].first?.point }
+        let upMiddle = (ball.kind == .ground || ball.kind == .line) && abs(ball.direction) <= 8
+        let home = play.targetBase == 4 && play.receiver == 1
+        return pose(index, time: time, target: play.landing, brace: upMiddle || home, step: step)
+    }
+}
+
 @MainActor enum FieldingArt {
     nonisolated static let file = "defense-five-v1.png"
     nonisolated static let readyFile = "defense-ready-v1.png"
     nonisolated static let pursuitFile = "defense-pursuit-v1.png"
+    nonisolated static let batteryFile = "defense-battery-v1.png"
     nonisolated static func usesPalette(_ name: String) -> Bool {
-        name == file || name == readyFile || name == pursuitFile
+        name == file || name == readyFile || name == pursuitFile || name == batteryFile
     }
 
     private static let clips = load("defense-five-v1")
+    private static let battery = load("defense-battery-v1")
     private static let pursuit = load("defense-pursuit-v1")
     private static let preparation = load("defense-ready-v1")
 
@@ -185,6 +233,14 @@ struct FielderPursuit: Equatable, Sendable {
         guard let url = Bundle.main.url(forResource: resource, withExtension: "json", subdirectory: "MatchArt"),
               let data = try? Data(contentsOf: url) else { return [:] }
         return (try? JSONDecoder().decode([String: [FieldRasterArt.Frame]].self, from: data)) ?? [:]
+    }
+
+    static func sample(_ pose: BatteryTransition, left: Bool) -> FieldRasterArt.Sample? {
+        let role = pose.catcher ? "catcher" : "pitcher"
+        let side = pose.action == .brace ? "" : (pose.west != left ? "Left" : "Right")
+        guard let frames = battery[role + pose.action.rawValue + side],
+              frames.indices.contains(pose.frame) else { return nil }
+        return .init(frame: frames[pose.frame], weight: 1, unit: 24.0 / 90, mirrored: left)
     }
 
     static func sample(_ pose: FielderPursuit, facing: FieldFacing, left: Bool) -> FieldRasterArt.Sample? {
@@ -218,8 +274,11 @@ struct FielderPursuit: Equatable, Sendable {
     /// Direct colors (glove, seams, outline and cleats) bypass uniform substitutions.
     nonisolated static func tint(_ pixels: inout [UInt8], request: FieldRasterArt.Request) {
         let style = request.style
-        let palette = [0, style?.body ?? request.kit, style?.pants ?? 0xf4f0df, style?.cap ?? request.kit,
-                       style?.sleeves ?? request.kit, style?.trim ?? 0xf6be53, request.skin, request.hair]
+        // Match the helmet, straps and guards on the existing catcher run and receive frames.
+        let catcher = request.frame.file == batteryFile && request.frame.action.hasPrefix("catcher")
+        let gear = catcher && style?.pro != nil ? style?.gear ?? style?.sleeves : nil
+        let palette = [0, style?.body ?? request.kit, style?.pants ?? 0xf4f0df, gear ?? style?.cap ?? request.kit,
+                       gear ?? style?.sleeves ?? request.kit, style?.trim ?? 0xf6be53, request.skin, request.hair]
         for i in stride(from: 0, to: pixels.count, by: 4) where pixels[i] == 0 && pixels[i + 3] == 255 {
             let index = Int(pixels[i + 1]) / 32
             guard index > 0 else { continue }

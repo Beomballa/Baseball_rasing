@@ -1745,9 +1745,9 @@ extension ManagerBattingSidePresentationTests {
                     if updated { XCTAssertEqual(track[tick], row) } else { track.append(row) }
                     var motion = InplayFieldProjection.motion(actor.motion, at: actor.point, size: size)
                     if !updated { previous(&motion) }
-                    guard let pose = FieldRasterArt.samples(motion, kind: "fielder", left: false).first,
+                    guard let pose = FieldRasterArt.samples(motion, kind: actor.kind, left: false).first,
                           let image = FieldRasterArt.image(pose, kit: look.uniformColor, skin: actor.colors.skin,
-                            hair: actor.colors.hair, number: actor.number, back: motion.facing.back,
+                            hair: actor.colors.hair, number: actor.number, back: motion.facing.back && actor.kind != "catcher",
                             style: look.uniformStyle, cut: actor.colors.cut) else { XCTFail("Missing fielder frame"); continue }
                     let offset = pose.bodyOffset(for: motion)
                     let cell = CGRect(x: tick % 10 * 160, y: tick / 10 * 140, width: 160, height: 140)
@@ -1885,6 +1885,166 @@ extension ManagerBattingSidePresentationTests {
             try recordFieldComparison(name, play: play, index: index, anchor: anchor, lead: 18) {
                 $0.plantedThrow = false
             }
+        }
+    }
+}
+
+extension ManagerBattingSidePresentationTests {
+    private func batteryBunt(quality: Double, side: Double) throws -> MatchDetailedPlay {
+        let shot = MatchBattedBall.make(quality: quality, contact: 60, power: 50, bunt: true,
+                                        speedDraw: 0.5, angleDraw: 0.1, directionDraw: side)
+        var play = DetailedFieldRules.resolve(half: 0, order: 0, landing: shot.landing, flight: shot.flight,
+            runners: [nil, nil, nil], batter: FieldRunnerProfile(speed: 60), outs: 0, stats: nil,
+            defending: false, ownBatter: false, doublePlayEnabled: true, groundBall: false, relayEnabled: true)
+        play.battedBall = shot
+        play.version = 5
+        play.ball = shot.nodes + play.ball.filter { $0.at > shot.flight }
+        try play.validate()
+        return play
+    }
+
+    func testBatteryAtlasSeparatesBothGloveHandsAndRoles() throws {
+        var frames = Set<[Double]>()
+        for catcher in [false, true] {
+            for action in BatteryTransition.Action.allCases {
+                for west in [false, true] {
+                    for frame in 0..<16 {
+                        let pose = BatteryTransition(catcher: catcher, action: action, west: west, frame: frame)
+                        let right = try XCTUnwrap(FieldingArt.sample(pose, left: false))
+                        let left = try XCTUnwrap(FieldingArt.sample(pose, left: true))
+                        frames.insert(right.frame.rect)
+                        XCTAssertTrue(left.mirrored)
+                        XCTAssertFalse(right.mirrored)
+                        XCTAssertEqual(left.frame.rect == right.frame.rect, action == .brace)
+                        XCTAssertEqual(right.frame.file, FieldingArt.batteryFile)
+                        XCTAssertTrue(right.frame.action.hasPrefix(catcher ? "catcher" : "pitcher"))
+                        if action != .brace {
+                            XCTAssertTrue(right.frame.action.hasSuffix(west ? "Left" : "Right"))
+                            XCTAssertTrue(left.frame.action.hasSuffix(west ? "Right" : "Left"))
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(frames.count, 160)
+    }
+
+    func testBatteryKeepsCatcherGearAndTurnsThroughThePitcherProfile() throws {
+        let look = PlayerAppearance.creationDefault.wearing(teamID: "pro-stars")
+        let style = try XCTUnwrap(look.uniformStyle)
+        let gear = try XCTUnwrap(style.gear)
+        XCTAssertNotEqual(style.cap, gear)
+        for catcher in [false, true] {
+            for west in [false, true] {
+                let start = BatteryTransition(catcher: catcher, action: .turn, west: west, frame: 11)
+                let side = BatteryTransition(catcher: catcher, action: .turn, west: west, frame: 12)
+                let diagonal = BatteryTransition(catcher: catcher, action: .turn, west: west, frame: 14)
+                XCTAssertNil(start.turn(toward: .north))
+                XCTAssertNil(side.turn(toward: .south))
+                if catcher {
+                    XCTAssertNil(side.turn(toward: .north))
+                } else {
+                    XCTAssertEqual(side.turn(toward: .north), west ? .west : .east)
+                    XCTAssertEqual(diagonal.turn(toward: .north), west ? .northWest : .northEast)
+                }
+                let pose = try XCTUnwrap(FieldingArt.sample(start, left: false))
+                let request = FieldRasterArt.Request(sample: pose, kit: look.uniformColor, skin: 0, hair: 0,
+                                                     number: 12, back: false, style: style)
+                var pixels: [UInt8] = [0, 96, 180, 255, 0, 128, 180, 255]
+                FieldingArt.tint(&pixels, request: request)
+                for (offset, color) in [(0, catcher ? gear : style.cap), (4, catcher ? gear : style.sleeves)] {
+                    let actual = Int(pixels[offset]) << 16 | Int(pixels[offset + 1]) << 8 | Int(pixels[offset + 2])
+                    XCTAssertEqual(actual, color)
+                }
+            }
+        }
+    }
+
+    func testBatteryReadsFairBallsButDefersToHomeCoverageAndExistingRulings() throws {
+        let sprites = FieldReplaySprites(appearance: .creationDefault, jerseyNumber: 17, ownPosition: "P",
+                                         throwingHand: "left", ownTeamFielding: true)
+        func pair(_ play: MatchDetailedPlay, _ time: Double = 0.25) -> [BatteryTransition?] {
+            sprites.actors(play, time: time, reduced: false, finished: false).prefix(2).map { $0.motion.battery }
+        }
+        let front = defensivePlay(power: 80, angle: 0.05, direction: 0.5)
+        let west = defensivePlay(power: 50, angle: 0.05, direction: 0.2)
+        let east = defensivePlay(power: 50, angle: 0.05, direction: 0.8)
+        XCTAssertEqual(pair(front).map { $0?.action }, [.brace, .brace])
+        XCTAssertEqual(pair(west, 0.04), pair(east, 0.04))
+        XCTAssertEqual(pair(west).map { $0?.west }, [true, true])
+        XCTAssertEqual(pair(east).map { $0?.action }, [.turn, .turn])
+        XCTAssertEqual(pair(east).map { $0?.west }, [false, false])
+        let home = defensivePlay(power: 70, angle: 0.75, direction: 0.24, third: FieldRunnerProfile(speed: 100))
+        XCTAssertEqual(home.targetBase, 4)
+        XCTAssertEqual(pair(home).map { $0?.action }, [.brace, .brace])
+        XCTAssertNil(pair(home, 0.46)[0])
+        XCTAssertNil(pair(home, home.ballAt)[1])
+        var legacy = east
+        legacy.battedBall = nil
+        XCTAssertEqual(pair(legacy), [nil, nil])
+        XCTAssertEqual(pair(try FieldVerificationScenario.fieldError.make()), [nil, nil])
+        let homer = MatchHomeRun(half: 1, order: 0, seed: 42, power: 80, quality: 1, directionOffset: 0,
+            before: [nil, nil, nil], batter: FieldRunnerProfile(speed: 55), defenderSpeeds: Array(repeating: 60, count: 9))
+        for reduced in [false, true] {
+            let actors = sprites.actors(homer, time: 0.32, reduced: reduced)
+            XCTAssertEqual(actors.compactMap { $0.motion.battery }.count, reduced ? 0 : 2)
+        }
+    }
+
+    func testBatteryCoversOnlyTheRecordedShortBallHandlerAndKeepsThePreparedReplay() async throws {
+        for (handler, original) in try [(0, batteryBunt(quality: 0.25, side: 0.9)),
+                                        (1, batteryBunt(quality: 1, side: 0.1))] {
+            let play = try JSONDecoder().decode(MatchDetailedPlay.self, from: JSONEncoder().encode(original))
+            try play.validate()
+            XCTAssertEqual(play.fielder, handler)
+            let sprites = FieldReplaySprites(appearance: .creationDefault, jerseyNumber: 27,
+                ownPosition: DetailedFieldRules.names[handler], throwingHand: handler == 0 ? "left" : "right",
+                ownTeamFielding: true)
+            let replay = InplayReplay.field(play), routes = replay.backupRoutes
+            let sample = replay.actorSampler(sprites, backupRoutes: routes)
+            let plan = await sprites.timelineRequests(for: replay, layout: .portrait, backupRoutes: routes)
+            let poses = try XCTUnwrap(plan)
+            let prepared = await FieldRasterArt.prepare(poses)
+            let size = InplayFieldLayout.portrait.sceneSize
+            for tick in (0...40).reversed() {
+                let time = Double(tick) / 60
+                let actors = sample(time, false, false)
+                XCTAssertFalse(actors.dropFirst(2).contains { $0.motion.battery != nil })
+                let actor = actors[handler]
+                XCTAssertEqual(actor.point, FieldNode.sample(play.fielders[handler], at: time))
+                XCTAssertNil(sample(time, true, false)[handler].motion.battery)
+                XCTAssertNil(sample(time, false, true)[handler].motion.battery)
+                XCTAssertEqual(actor.motion.battery, sprites.actors(play, time: time, reduced: false, finished: false)[handler].motion.battery)
+                if time >= 0.08 && time < 0.64 {
+                    XCTAssertEqual(actor.motion.battery?.action, .step)
+                    XCTAssertNotEqual(actors[1-handler].motion.battery?.action, .step)
+                }
+                guard actor.motion.battery != nil else { continue }
+                let display = InplayFieldProjection.motion(actor.motion, at: actor.point, size: size)
+                let pose = try XCTUnwrap(FieldRasterArt.samples(display, kind: actor.kind, left: handler == 0).first)
+                let request = FieldRasterArt.Request(sample: pose, kit: sprites.appearance.uniformColor, skin: actor.colors.skin,
+                    hair: actor.colors.hair, number: actor.number, back: display.facing.back && actor.kind != "catcher",
+                    style: sprites.appearance.uniformStyle, cut: actor.colors.cut)
+                XCTAssertNotNil(prepared?.images[request.key])
+            }
+            for t in [play.pickupAt, play.releaseAt, play.ballAt] {
+                let actor = sample(t, false, false)[handler]
+                XCTAssertNil(actor.motion.battery)
+                XCTAssertEqual(actor.motion.stage, FieldSpriteAnimation.motion(play, index: handler, time: t).stage)
+            }
+            XCTAssertEqual(original, play)
+        }
+    }
+
+    func testBatteryComparisonTracksTheSameFootAndBallBeforeAndAfter() throws {
+        let plays = try [
+            ("batteryfront", defensivePlay(power: 80, angle: 0.05, direction: 0.5), 0),
+            ("batteryturn", defensivePlay(power: 50, angle: 0.05, direction: 0.2), 0),
+            ("batterymask", defensivePlay(power: 50, angle: 0.05, direction: 0.8), 1),
+            ("batterystep", batteryBunt(quality: 1, side: 0.1), 1)
+        ]
+        for (name, play, index) in plays {
+            try recordFieldComparison(name, play: play, index: index, anchor: 0, lead: 0) { $0.battery = nil }
         }
     }
 }
