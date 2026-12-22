@@ -1798,3 +1798,93 @@ extension ManagerBattingSidePresentationTests {
         XCTAssertEqual(play, saved)
     }
 }
+
+extension ManagerBattingSidePresentationTests {
+    func testThrowFootworkKeepsTheOriginalHandAndMittForBothArmsInEveryDirection() throws {
+        var frames = Set<[Double]>()
+        for facing in FieldFacing.allCases {
+            for transfer in [FieldThrowTransfer.ground, .pivot, .air, .cutoff] {
+                for stage in [FieldSpriteStage.gather, .windup] {
+                    for tick in 0...8 {
+                        var motion = FieldSpriteMotion(facing: facing, stage: stage, progress: Double(tick) / 8)
+                        motion.throwTransfer = transfer
+                        motion.plantedThrow = true
+                        var old = motion
+                        old.plantedThrow = false
+                        for left in [false, true] {
+                            let revised = try XCTUnwrap(FieldRasterArt.samples(motion, kind: "fielder", left: left).first)
+                            let original = try XCTUnwrap(FieldRasterArt.samples(old, kind: "fielder", left: left).first)
+                            XCTAssertEqual(revised.frame.action, original.frame.action)
+                            XCTAssertEqual(revised.unit, original.unit)
+                            XCTAssertEqual(revised.mirrored, original.mirrored)
+                            if revised.frame.action == "release" {
+                                XCTAssertEqual(revised.frame.rect, original.frame.rect)
+                            } else {
+                                XCTAssertEqual(revised.frame.file, "fielder-plant-v1.png")
+                                frames.insert(revised.frame.rect)
+                            }
+                            for hand in [false, true] {
+                                let a = try XCTUnwrap(FieldRasterArt.contact(old, kind: "fielder", left: left, hand: hand))
+                                let b = try XCTUnwrap(FieldRasterArt.contact(motion, kind: "fielder", left: left, hand: hand))
+                                XCTAssertEqual(a.x, b.x, accuracy: 0.0001)
+                                XCTAssertEqual(a.y, b.y, accuracy: 0.0001)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertGreaterThan(frames.count, 100)
+    }
+
+    func testThrowFootworkFollowsOnlySavedTransfersAndLeavesReducedAndFinishedPosesAlone() async throws {
+        let sprites = FieldReplaySprites(appearance: .creationDefault, jerseyNumber: 27, ownPosition: nil,
+                                         throwingHand: "right", ownTeamFielding: true)
+        for scenario in [FieldVerificationScenario.groundOut, .doublePlay, .relay, .throwError, .fieldError, .firstBasePopup] {
+            let saved = try scenario.make()
+            let play = try JSONDecoder().decode(MatchDetailedPlay.self, from: JSONEncoder().encode(saved))
+            let events = FieldSpriteAnimation.throwsIn(play)
+            let replay = InplayReplay.field(play)
+            let actors = replay.actorSampler(sprites, backupRoutes: replay.backupRoutes)
+            let requests = await sprites.timelineRequests(for: replay, layout: .portrait, backupRoutes: replay.backupRoutes)
+            let plan = try XCTUnwrap(requests)
+            var seen = Set<Int>()
+            for tick in (0...Int((play.ballAt + 0.5) * 60)).reversed() {
+                let t = Double(tick) / 60
+                let normal = actors(t, false, false)
+                for i in play.fielders.indices where normal[i].motion.plantedThrow {
+                    seen.insert(i)
+                    XCTAssertTrue(events.contains { $0.fielder == i && $0.caughtAt <= t && t < $0.releaseAt + 0.07 })
+                    XCTAssertEqual(normal[i].point, FieldNode.sample(play.fielders[i], at: t))
+                    XCTAssertFalse(actors(t, false, true)[i].motion.plantedThrow)
+                    let reduced = actors(t, true, false)[i].motion
+                    XCTAssertFalse(reduced.plantedThrow)
+                    for motion in [normal[i].motion, reduced] {
+                        let display = InplayFieldProjection.motion(motion, at: normal[i].point, size: InplayFieldLayout.portrait.sceneSize)
+                        let pose = try XCTUnwrap(FieldRasterArt.samples(display, kind: "fielder", left: false).first)
+                        XCTAssertTrue(plan.values.contains { $0.frame.file == pose.frame.file && $0.frame.rect == pose.frame.rect })
+                    }
+                }
+            }
+            XCTAssertEqual(seen, play.misplay == nil ? Set(events.map(\.fielder).filter { $0 >= 2 }) : [])
+            XCTAssertEqual(saved, play)
+            try play.validate()
+        }
+    }
+
+    func testThrowFootworkComparisonUsesTheSameRecordedFootAndBallTrack() throws {
+        let ss = try FieldVerificationScenario.groundOut.make()
+        let dp = try FieldVerificationScenario.doublePlay.make()
+        let relay = try FieldVerificationScenario.relay.make()
+        let cut = try XCTUnwrap(relay.relay)
+        XCTAssertNotNil(dp.secondThrow)
+        for (name, play, index, anchor) in [("short", ss, ss.fielder, ss.pickupAt),
+                                             ("pivot", dp, dp.receiver, dp.ballAt),
+                                             ("arm", relay, relay.fielder, relay.pickupAt),
+                                             ("cut", relay, cut.fielder, cut.receiveAt)] {
+            try recordFieldComparison(name, play: play, index: index, anchor: anchor, lead: 18) {
+                $0.plantedThrow = false
+            }
+        }
+    }
+}

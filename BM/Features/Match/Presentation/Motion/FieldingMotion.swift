@@ -11,6 +11,7 @@ struct FieldingMotion: Equatable, Sendable {
     let mirrored: Bool
     var oppositeBackhand = false
 
+    var planting: Bool { (technique == .ground || technique == .backhand) && (9...22).contains(frame) }
     var throwing: Bool { (technique == .ground || technique == .backhand) && frame >= 13 && frame <= 22 }
 
     static func pose(_ play: MatchDetailedPlay, time: Double) -> Self? {
@@ -203,9 +204,12 @@ struct FielderPursuit: Equatable, Sendable {
         return .init(frame: frames[pose.frame], weight: 1, unit: 24.0 / 90, mirrored: left)
     }
 
-    static func sample(_ pose: FieldingMotion, left: Bool) -> FieldRasterArt.Sample? {
+    static func sample(_ pose: FieldingMotion, left: Bool, planted: Bool = false) -> FieldRasterArt.Sample? {
         let leftShortstop = left && (pose.technique == .ground || pose.technique == .backhand)
         let technique = leftShortstop ? (pose.oppositeBackhand ? FieldingMotion.Technique.backhand : .ground) : pose.technique
+        if planted, pose.planting, let steps = clips[technique.rawValue + "Plant"], steps.indices.contains(pose.frame - 9) {
+            return .init(frame: steps[pose.frame - 9], weight: 1, unit: 24.0 / 90, mirrored: leftShortstop || pose.mirrored)
+        }
         guard let frames = clips[technique.rawValue], frames.indices.contains(pose.frame) else { return nil }
         return .init(frame: frames[pose.frame], weight: 1, unit: 24.0 / 90, mirrored: leftShortstop || pose.mirrored)
     }

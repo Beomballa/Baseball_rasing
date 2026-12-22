@@ -144,6 +144,12 @@ enum MatchArt {
               let data=try? Data(contentsOf:url) else {return nil}
         return try? JSONDecoder().decode(Manifest.self,from:data)
     }()
+    private static let throwingSteps: [String: Frame] = {
+        guard let url = Bundle.main.url(forResource: "fielder-plant-v1", withExtension: "json", subdirectory: "MatchArt"),
+              let data = try? Data(contentsOf: url) else { return [:] }
+        return (try? JSONDecoder().decode([String: Frame].self, from: data)) ?? [:]
+    }()
+
     private struct IndexedFrame {
         let frame: Frame
         let unit: Double
@@ -193,7 +199,8 @@ enum MatchArt {
     static func resetCacheForVerification() {cache.removeAllObjects();cacheMetrics.reset()}
     #endif
     static func samples(_ motion:FieldSpriteMotion,kind:String,left:Bool) -> [Sample] {
-        if kind == "fielder", let pose = motion.defense, let sample = FieldingArt.sample(pose, left: left) { return [sample] }
+        if kind == "fielder", let pose = motion.defense,
+           let sample = FieldingArt.sample(pose, left: left, planted: motion.plantedThrow) { return [sample] }
         var turn: FieldFacing?
         if kind == "fielder", let pose = motion.readiness {
             turn = pose.turn(toward: motion.facing)
@@ -255,8 +262,15 @@ enum MatchArt {
                 motion.errorPose == .scoop ? "scoop" : "scoopSecure"
         }
         guard let indexed = sheet[action] ?? sheet["ready"] else { return [] }
-        return [Sample(frame: indexed.frame, weight: 1, unit: indexed.unit,
-                       mirrored: left != indexed.frame.sourceLeft, rearFacing: direction == 0,
+        var frame = indexed.frame
+        if kind == "fielder", motion.plantedThrow {
+            // Preserve the original scale and both ball anchors while changing the footwork.
+            let key = directions[direction] + "-" + action
+            let hop = motion.throwTransfer == .air ? throwingSteps["hop-" + key] : nil
+            frame = hop ?? throwingSteps[key] ?? frame
+        }
+        return [Sample(frame: frame, weight: 1, unit: indexed.unit,
+                       mirrored: left != frame.sourceLeft, rearFacing: direction == 0,
                        cleatX: kind == "runner" ? indexed.cleatX : nil)]
     }
     static func contact(_ motion:FieldSpriteMotion,kind:String,left:Bool,hand:Bool) -> CGPoint? {
@@ -1323,6 +1337,7 @@ struct FieldSpriteMotion {
     var defense: FieldingMotion?
     var readiness: FielderReadiness?
     var pursuit: FielderPursuit?
+    var plantedThrow = false
     var ballInThrowingHand:Bool {
         if let defense { return defense.throwing }
         return [.windup,.release].contains(stage) || ((relayTransfer || throwTransfer == .pivot) && stage == .gather && progress>=0.5)
@@ -2509,6 +2524,9 @@ private struct InplayGraphicOverlay<Content:View>:View {
                     airborne: ball.kind.airborne && play.fly?.caught == true,
                     stretching: technique == .dive || technique == .slide)
             }
+            if !reduced, !finished, (2...8).contains(index) {
+                motion.plantedThrow = motion.defense?.planting ?? (motion.throwTransfer != nil)
+            }
             let kit = uniforms?.defense[index] ?? defenderKit(index, own: own)
             actors.append((point,motion,own,defenseOwn,kit.number,false,index == 1 ? "catcher":"fielder",kit.colors))
         }
@@ -2694,11 +2712,12 @@ private struct InplayGraphicOverlay<Content:View>:View {
                     if motion.stage == .run {motion.gait=progress == 0 ? 0 : -.pi/2}
                     let left=actor.own && throwingHand == "left"
                     var samples=FieldRasterArt.samples(motion,kind:actor.kind,left:left)
-                    if motion.readiness != nil || motion.pursuit != nil {
-                        // A live Reduce Motion change must also find the original travel frame.
+                    if motion.readiness != nil || motion.pursuit != nil || motion.plantedThrow {
+                        // A live Reduce Motion change must also find the original frame.
                         var travel = motion
                         travel.readiness = nil
                         travel.pursuit = nil
+                        travel.plantedThrow = false
                         samples += FieldRasterArt.samples(travel, kind: actor.kind, left: left)
                     }
                     if progress == 0, motion.stage == .run, motion.runnerStride != nil {
