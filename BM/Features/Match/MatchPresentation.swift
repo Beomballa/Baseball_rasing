@@ -2510,10 +2510,13 @@ private struct InplayGraphicOverlay<Content:View>:View {
         cast.startsAtBarrel && !reduced ? cast.batterLeft : nil
     }
 
-    // The catcher is shielding the plate. Keep the mitt in front on a tie
-    // instead of switching layers when the runner reaches the same point.
     static func depth(_ actor: Actor) -> Double {
-        actor.motion.platePose == nil ? actor.point.y : -0.01
+        // At shared feet the runner's later node index would cover the receiving mitt.
+        // Use the same tie-break in the canvas and in SpriteKit, without moving a foot.
+        let pose = actor.motion
+        if pose.platePose != nil { return -0.01 }
+        if pose.bagPose != nil || pose.exchange?.bagFacing != nil { return actor.point.y - 0.01 }
+        return actor.point.y
     }
 
     typealias Actor=(point:FieldPoint,motion:FieldSpriteMotion,own:Bool,teamOwn:Bool,number:Int,out:Bool,kind:String,colors:InplayColors)

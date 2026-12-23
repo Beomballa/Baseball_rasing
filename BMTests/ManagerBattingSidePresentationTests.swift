@@ -2386,3 +2386,124 @@ extension ManagerBattingSidePresentationTests {
         }
     }
 }
+
+extension ManagerBattingSidePresentationTests {
+    func testBaseContactScenesKeepEveryFootAndThrowOnTheSavedClock() async throws {
+        let home = DetailedFieldRules.resolveFly(half: 0, order: 0, landing: .init(x: 10, y: 89.4), flight: 5.5,
+            runners: [nil, nil, FieldRunnerProfile(speed: 70)], batter: FieldRunnerProfile(speed: 60),
+            outs: 0, stats: nil, defending: true, ownBatter: false, relayEnabled: false)
+        let cases = try [("first", FieldVerificationScenario.single.make()), ("steal", runningPlay(.steal)),
+                         ("third", clubTag()), ("home", home), ("chase", runningPlay(.rundown)),
+                         ("pick", runningPlay(.pickoff))]
+        for (key, play) in cases {
+            try play.validate()
+            try await recordSequence(key, play: play, index: play.receiver, anchor: play.controlAt, fps: 60)
+        }
+    }
+
+    // Sample the same fixed stadium camera for live and reloaded plays, including both sides of contact.
+    private func recordSequence(_ key: String, play: MatchDetailedPlay, index: Int, anchor: Double, fps: Double) async throws {
+        let saved = try JSONEncoder().encode(play)
+        let restored = try JSONDecoder().decode(MatchDetailedPlay.self, from: saved)
+        XCTAssertEqual(restored, play)
+        let replay = InplayReplay.field(restored)
+        let sprites = FieldReplaySprites(appearance: PlayerAppearance.creationDefault.wearing(teamID: "pro-stars"),
+            jerseyNumber: 27, ownPosition: nil, throwingHand: "right", ownTeamFielding: false)
+        let routes = replay.backupRoutes
+        let requests = await sprites.timelineRequests(for: replay, layout: .portrait, backupRoutes: routes)
+        let images = await FieldRasterArt.prepare(try XCTUnwrap(requests))
+        let scene = InplayFieldScene(replay: replay, sprites: sprites, prepared: try XCTUnwrap(images),
+            scoreText: "H 0 : 0 A", stadium: .init(homeTeamID: "kbo-3"), backupRoutes: routes, layout: .portrait)
+        await scene.preload()
+        let size = scene.size
+        XCTAssertEqual(size, InplayFieldLayout.portrait.sceneSize)
+        let view = SKView(frame: CGRect(origin: .zero, size: size))
+        view.presentScene(scene)
+        defer { view.presentScene(nil) }
+        var trace: [[Double]] = []
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let start = max(0, min(anchor - 36 / fps, play.duration - 59 / fps))
+        let sheet = UIGraphicsImageRenderer(size: CGSize(width: 10 * size.width, height: 6 * size.height), format: format)
+        let data = sheet.pngData { context in
+            context.cgContext.interpolationQuality = .none
+            for tick in 0..<60 {
+                autoreleasepool {
+                    let t = min(play.duration, start + Double(tick) / fps)
+                    scene.display(time: t, finished: false)
+                    let ball = FieldBallPresentation.point(play, time: t, size: size, leftIndex: nil)
+                    let foot = InplayFieldProjection.point(FieldNode.sample(play.fielders[index], at: t), size: size)
+                    XCTAssertEqual(scene.actorPositions[index].x, foot.x, accuracy: 0.001)
+                    XCTAssertEqual(size.height - scene.actorPositions[index].y, foot.y, accuracy: 0.001)
+                    XCTAssertEqual(scene.ballPosition.x, ball.x, accuracy: 0.001)
+                    XCTAssertEqual(size.height - scene.ballPosition.y, ball.y, accuracy: 0.001)
+                    var row: [Double] = [t, anchor, play.ballAt, play.controlAt, play.pickupAt, play.releaseAt,
+                        foot.x, foot.y, ball.x, ball.y]
+                    for position in scene.actorPositions { row += [position.x, size.height - position.y] }
+                    trace.append(row)
+                    guard let image = view.texture(from: scene, crop: CGRect(origin: .zero, size: size))?.cgImage()
+                    else { XCTFail("Missing replay frame"); return }
+                    UIImage(cgImage: image).draw(in: CGRect(x: CGFloat(tick % 10) * size.width,
+                        y: CGFloat(tick / 10) * size.height, width: size.width, height: size.height))
+                }
+            }
+        }
+        XCTAssertEqual(trace.count, 60)
+        XCTAssertEqual(restored, play)
+        for (label, bytes, type) in [("sequence", data, "public.png"), ("clock", try JSONEncoder().encode(trace), "public.json")] {
+            let capture = XCTAttachment(data: bytes, uniformTypeIdentifier: type)
+            capture.name = "\(label)-\(key)"
+            capture.lifetime = .keepAlways
+            add(capture)
+        }
+    }
+}
+
+extension ManagerBattingSidePresentationTests {
+    func testReceivingGloveWinsOnlyTheSharedFootAndLeavesAllFieldPointsIntact() throws {
+        let sprites = FieldReplaySprites(appearance: .creationDefault, jerseyNumber: 27,
+            ownPosition: nil, throwingHand: "right", ownTeamFielding: false)
+        for play in try [runningPlay(.pickoff), runningPlay(.steal), runningPlay(.rundown), clubTag()] {
+            let t = play.controlAt
+            let frames = sprites.actors(play, time: t, reduced: false, finished: false)
+            let receiver = frames[play.receiver]
+            let runner = try XCTUnwrap(play.runners.firstIndex { $0.from == play.targetRunner })
+            let lead = frames[play.fielders.count + runner]
+            XCTAssertEqual(receiver.point, FieldNode.sample(play.fielders[play.receiver], at: t))
+            XCTAssertEqual(lead.point, receiver.point)
+            XCTAssertLessThan(FieldReplaySprites.depth(receiver), FieldReplaySprites.depth(lead))
+            XCTAssertEqual(FieldReplaySprites.depth(lead), lead.point.y)
+            let early = sprites.actors(play, time: 0, reduced: false, finished: false)
+            XCTAssertEqual(FieldReplaySprites.depth(early[play.receiver]), early[play.receiver].point.y)
+        }
+    }
+
+    func testPocketSettlesAfterTheLastThrowAndNeverOnTheRelayOrPivot() throws {
+        let plays = try [runningPlay(.pickoff), runningPlay(.steal), runningPlay(.rundown), clubTag(),
+                         FieldVerificationScenario.single.make(), FieldVerificationScenario.doublePlay.make(),
+                         FieldVerificationScenario.relay.make(), FieldVerificationScenario.throwError.make()]
+        for play in plays {
+            let throwsInPlay = FieldSpriteAnimation.throwsIn(play)
+            for pass in throwsInPlay {
+                for layout in [InplayFieldLayout.wide, .portrait] {
+                    let size = layout.sceneSize
+                    let last = pass.receivedAt == throwsInPlay.last?.receivedAt
+                    for age in [-0.025, 0, 0.04, 0.08, 0.12] {
+                        let t = pass.receivedAt + age
+                        let p = FieldBallPresentation.point(play, time: t, size: size, leftIndex: nil)
+                        let normal = InplayBallLook(size: size, ball: p, ground: InplayFieldProjection.point(
+                            FieldNode.sample(play.ball, at: t), size: size), path: [], remaining: 0, reduced: true)
+                        let factor = last && play.misplay == nil && age > 0 ? (age < 0.08 ? 0.81 : 0.62) : 1
+                        for reduced in [true, false] {
+                            let look = InplayBallLook.frame(.field(play), at: t, size: size, ball: p,
+                                actors: [], leftIndex: nil, swingLeft: nil, reduced: reduced)
+                            XCTAssertEqual(look.ground, normal.ground)
+                            XCTAssertEqual(look.diameter, normal.diameter * factor, accuracy: 0.001)
+                            if factor < 1 { XCTAssertTrue(look.strokes.isEmpty) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
