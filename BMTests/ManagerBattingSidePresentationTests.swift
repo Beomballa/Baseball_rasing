@@ -2325,3 +2325,64 @@ extension ManagerBattingSidePresentationTests {
         add(trace)
     }
 }
+
+extension ManagerBattingSidePresentationTests {
+    func testPlateUmpireMovesToTheEmptyBoxAndKeepsTheLegacyRightHandedDefault() {
+        let catcher = DetailedFieldRules.positions[1]
+        for width: CGFloat in [280, 320, 370, 402, 768] {
+            let size = CGSize(width: width, height: width * 1.5)
+            let foot = InplayFieldProjection.point(catcher, size: size)
+            let left = ManagerBatterPresentation.umpireRect(behind: foot, side: .left, fieldWidth: width)
+            let right = ManagerBatterPresentation.umpireRect(behind: foot, side: .right, fieldWidth: width)
+            XCTAssertEqual(ManagerBatterPresentation.umpireRect(behind: foot, side: nil, fieldWidth: width), right)
+            XCTAssertLessThan(left.maxX, foot.x)
+            XCTAssertGreaterThan(right.minX, foot.x)
+            XCTAssertEqual(foot.x - left.midX, right.midX - foot.x, accuracy: 0.001)
+            XCTAssertEqual(left.size, right.size)
+            XCTAssertEqual(left.width, min(44, width * 0.11))
+            XCTAssertEqual(left.maxY, right.maxY)
+            XCTAssertGreaterThan(left.maxY, foot.y)
+            XCTAssertTrue(CGRect(origin: .zero, size: size).contains(left.union(right)))
+        }
+    }
+
+    func testPlateUmpireSignalClearsBothBattersAndTheCatcherMittThroughoutWindup() throws {
+        // Use the outermost painted columns of all eight poses, including the extended strike call.
+        let mask = try XCTUnwrap(CGContext(data: nil, width: 112, height: 112, bitsPerComponent: 8,
+            bytesPerRow: 448, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        mask.clear(CGRect(x: 0, y: 0, width: 112, height: 112))
+        for index in 0..<8 {
+            let image = try XCTUnwrap(BallparkArt.image(.plate, Double(index) / 7)?.cgImage)
+            mask.draw(image, in: CGRect(x: 0, y: 0, width: 112, height: 112))
+        }
+        let bytes = try XCTUnwrap(mask.data).assumingMemoryBound(to: UInt8.self)
+        let painted = (0..<112).filter { x in (0..<112).contains { y in bytes[y * mask.bytesPerRow + x * 4 + 3] > 0 } }
+        let start = CGFloat(try XCTUnwrap(painted.first)) / 112
+        let end = CGFloat(try XCTUnwrap(painted.last) + 1) / 112
+        let catcher = DetailedFieldRules.positions[1]
+        for width: CGFloat in [320, 402, 768] {
+            let size = CGSize(width: width, height: width * 1.5)
+            let foot = InplayFieldProjection.point(catcher, size: size)
+            let scale = InplayFieldProjection.actorScale(catcher, size: size)
+            for side in [ManagerBattingSide.left, .right] {
+                let rect = ManagerBatterPresentation.umpireRect(behind: foot, side: side, fieldWidth: width)
+                let arm = (rect.minX + start * rect.width)...(rect.minX + end * rect.width)
+                let stance = ManagerBatterPresentation.stance(for: side)
+                let box = HitRunArt.rect(foot: InplayFieldProjection.point(stance, size: size),
+                                         scale: InplayFieldProjection.actorScale(stance, size: size))
+                XCTAssertFalse(arm.overlaps(box.minX...box.maxX))
+                for progress in [0.0, 1.0] {
+                    let motion = FieldSpriteMotion(facing: .north, stage: .catchBall, progress: progress)
+                    let pose = try XCTUnwrap(FieldRasterArt.samples(motion, kind: "catcher", left: false).first)
+                    let unit = pose.unit * scale
+                    let offset = pose.bodyOffset(for: motion).x * scale
+                    let pivot = pose.mirrored ? pose.frame.rect[2] - pose.frame.pivot[0] : pose.frame.pivot[0]
+                    for phase in [0.0, 0.27, 0.68, 1.0] {
+                        let x = foot.x + BallparkMotion(phase).mitt.x * width * 0.27 + offset - pivot * unit
+                        XCTAssertFalse(arm.overlaps(x...(x + pose.frame.rect[2] * unit)))
+                    }
+                }
+            }
+        }
+    }
+}

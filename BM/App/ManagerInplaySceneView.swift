@@ -14,6 +14,14 @@ import SwiftUI
         FieldPoint(x: side == .left ? 1.8 : -1.8, y: -0.7)
     }
 
+    static func umpireRect(behind catcher: CGPoint, side: ManagerBattingSide?, fieldWidth: CGFloat) -> CGRect {
+        let edge = min(44, fieldWidth * 0.11)
+        // The mitt moves with the field scale, but the umpire's signal arm is capped with the sprite.
+        let clearance = fieldWidth * 0.045 + edge * 0.34
+        let centerX = catcher.x + (side == .left ? -clearance : clearance)
+        return CGRect(x: centerX - edge / 2, y: catcher.y - edge * 0.72, width: edge, height: edge)
+    }
+
     static func frame(pitch: ManagerSpectatorPlayback.PitchFrame?, result: ManagerMatchPitch?, reduced: Bool, bunt: Bool = false) -> Int {
         if reduced && result != .foul { return 0 }
         if let pitch, bunt, result == .inPlay || result == .foul || result == .swingingStrike {
@@ -304,9 +312,8 @@ import SwiftUI
                     let strike = batterResult == .calledStrike || batterResult == .swingingStrike
                     let age = pitch.phase == .call && strike ? (pitch.index == (event?.pitches.count ?? 0) - 1
                         ? elapsed : 0.7 * pitch.localProgress) - 0.08 : -1
-                    let edge = min(44, size.width * 0.11)
-                    BallparkArt.draw(.plate, reduceMotion ? 0 : BallparkMotion.signal(age), in: context,
-                        rect: CGRect(x: foot.x + edge * 0.09, y: foot.y - edge * 0.88, width: edge, height: edge))
+                    let umpire = ManagerBatterPresentation.umpireRect(behind: foot, side: battingSide, fieldWidth: size.width)
+                    BallparkArt.draw(.plate, reduceMotion ? 0 : BallparkMotion.signal(age), in: context, rect: umpire)
                     layer.translateBy(x: size.width * windup.mitt.x * 0.27, y: -size.width * windup.mitt.y * 0.25)
                 }
                 guard isPrepared else { continue }
