@@ -235,6 +235,7 @@ struct BatteryTransition: Equatable, Sendable {
         return (try? JSONDecoder().decode([String: [FieldRasterArt.Frame]].self, from: data)) ?? [:]
     }
 
+    private static let breakFrames = load("runner-duels-v1")
     private static let slideFrames = load("runner-slide-v1")
     private static let strideFrames = load("runner-stride-v1")
     static let strideAngles = (0..<12).map { Double($0) * .pi / 6 }
@@ -243,7 +244,9 @@ struct BatteryTransition: Equatable, Sendable {
         let heading = motion.facing.rawValue
         let mirrored = heading > FieldFacing.south.rawValue
         let key = FieldRasterArt.directions[mirrored ? 8 - heading : heading]
-        if let step = motion.slideFrame, let frames = slideFrames[key], frames.indices.contains(step) {
+        if let step = motion.breakFrame ?? motion.slideFrame,
+           let frames = motion.breakFrame != nil ? breakFrames[key] : slideFrames[key],
+           frames.indices.contains(step) {
             let frame = frames[step]
             return .init(frame: frame, weight: 1, unit: 24 / (frame.referenceHeight ?? 200),
                          mirrored: mirrored, rearFacing: motion.facing == .north)
@@ -311,5 +314,82 @@ struct BatteryTransition: Equatable, Sendable {
                 pixels[i + channel] = UInt8(clamping: base * shade / 180)
             }
         }
+    }
+}
+
+extension MatchDetailedPlay {
+    func carryingAfterRundownCatch(at time: Double) -> Bool {
+        runningEvent?.kind == .rundown && runningEvent?.walkOffAt == nil && special == nil && time >= ballAt
+    }
+}
+
+/// Footwork inside an existing exchange. The ball and the actors share the same pose.
+enum FieldExchange: Equatable {
+    case returnThrow, catcherThrow, earlyPlant
+    case bag(FieldBagPose, returning: Bool)
+    case chase(Int)
+
+    var bagFacing: FieldFacing? {
+        guard case .bag(_, let returning) = self else { return nil }
+        return returning ? .west : .east
+    }
+
+    func action(_ motion: FieldSpriteMotion) -> String {
+        let p = motion.progress
+        switch self {
+        case .returnThrow:
+            if motion.stage == .gather { return FieldThrowTransfer.cutoff.gather(p) }
+            return FieldThrowTransfer.cutoff.windup(p, facing: motion.facing)
+        case .catcherThrow:
+            if motion.stage == .gather { return p < 0.42 ? "baseSecure" : "gather" }
+            return p < 0.16 ? "gather" : p < 0.85 ? "windup" : "release"
+        case .earlyPlant:
+            return motion.stage == .gather ? "transferExtract"
+                : FieldThrowTransfer.cutoff.windup(p, facing: motion.facing)
+        case .bag(let pose, _): return pose.rawValue
+        case .chase(let step): return step.isMultiple(of: 2) ? "runA" : "runB"
+        }
+    }
+
+    static func pose(_ play: MatchDetailedPlay, index: Int, time: Double, motion: FieldSpriteMotion) -> Self? {
+        guard play.special == nil, play.misplay == nil, play.appeal == nil, play.pitchEvent == nil,
+              play.secondThrow == nil, motion.defense == nil else { return nil }
+        let transfer = motion.willThrow && (motion.stage == .gather || motion.stage == .windup)
+        if let event = play.runningEvent {
+            guard event.walkOffAt == nil else { return nil }
+            if transfer { return index == 1 ? .catcherThrow : .returnThrow }
+            guard index == play.receiver else { return nil }
+            let age = time - play.ballAt, remaining = play.controlAt - time
+            let returning = play.targetBase == 1
+            if remaining <= -0.28 { return .bag(.bagSet, returning: returning) }
+            guard motion.baseReceive == .tag else { return nil }
+            let pose: FieldBagPose
+            if age < 0 { pose = .bagReach }
+            else if remaining <= 0 {
+                pose = remaining > -0.12 ? .bagTag : remaining > -0.18 ? .bagSweep : .bagStand
+            } else if age < 0.06 { pose = .bagSecure }
+            else if event.kind == .rundown, remaining > 0.16 {
+                // Pursue only the saved distance. Some returns end on the bag without a chase.
+                let bag = DetailedFieldRules.bases[1]
+                let distance = FieldNode.sample(play.fielders[index], at: time).distance(to: bag)
+                if distance > 0 { return .chase(Int(distance / FieldRunnerStride.distancePerStep)) }
+                pose = .bagSecure
+            } else { pose = .bagSweep }
+            return .bag(pose, returning: returning)
+        }
+        // Both modes can throw behind a runner on a hit. Leave pivots, forces and home plays alone.
+        guard play.battedBall != nil, !play.force, (2...3).contains(play.targetBase),
+              let from = play.targetRunner, from > 0 else { return nil }
+        if transfer, motion.throwTransfer == .ground || motion.throwTransfer == .air,
+           motion.stage == .windup || motion.progress >= 0.56 { return .earlyPlant }
+        guard index == play.receiver, motion.bagPose != nil else { return nil }
+        let remaining = play.controlAt - time
+        if motion.bagPose == .bagSweep, remaining > 0.10 {
+            return .bag(.bagTurn, returning: false)
+        }
+        if motion.bagPose == .bagStand, remaining > -0.26 {
+            return .bag(.bagSecure, returning: false)
+        }
+        return nil
     }
 }

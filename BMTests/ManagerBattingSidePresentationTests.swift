@@ -2048,3 +2048,280 @@ extension ManagerBattingSidePresentationTests {
         }
     }
 }
+
+extension ManagerBattingSidePresentationTests {
+    private func runningPlay(_ kind: MatchRunningField.Kind) throws -> MatchDetailedPlay {
+        let fixture = InplayIntegrationTests()
+        var match = fixture.makeMatch(role: .batter, isHome: true)
+        match.enablePitchEvents()
+        match.enableRunning()
+        for _ in 0..<3 { fixture.plate("삼진", in: &match) }
+        fixture.plate("볼넷", in: &match)
+        let original = try XCTUnwrap(match.runnerProfiles?[0])
+        match.runnerProfiles?[0] = FieldRunnerProfile(speed: kind == .rundown ? 0 : 100, own: true,
+            responsiblePitcher: original.responsiblePitcher, id: original.id)
+        let play = try XCTUnwrap(MatchRunningRules.play(match: match, kind: kind == .pickoff ? .pickoff : .steal,
+            id: "running:1", pitchDuration: kind == .steal ? 1.20 : 0.90, aggressive: true))
+        XCTAssertEqual(play.runningEvent?.kind, kind)
+        try play.validate()
+        return play
+    }
+
+    private func clubTag() throws -> MatchDetailedPlay {
+        let template = try game(recorded: true)
+        for seed in 17...32 {
+            var live = try ManagerMatchEngine.make(fixture: template.fixture, home: template.home,
+                away: template.away, rules: ManagerMatchRules(maximumInnings: 9), seed: UInt64(seed))
+            for _ in 0..<240 where !live.complete {
+                try ManagerMatchEngine.advancePlateAppearance(&live, capturePresentation: true)
+                guard let play = live.events.last?.presentation?.play, play.runningEvent == nil,
+                      !play.force, (2...3).contains(play.targetBase), (play.targetRunner ?? 0) > 0,
+                      play.relay == nil, play.secondThrow == nil, play.releaseAt > play.pickupAt,
+                      FieldSpriteAnimation.motion(play, index: play.receiver, time: play.controlAt).bagPose == .bagTag,
+                      FieldSpriteAnimation.motion(play, index: play.fielder, time: play.releaseAt - 0.02).exchange == .earlyPlant
+                else { continue }
+                let saved = try JSONDecoder().decode(ManagerMatchGame.self, from: JSONEncoder().encode(live))
+                XCTAssertEqual(saved, live)
+                try saved.validate()
+                return try XCTUnwrap(saved.events.last?.presentation?.play)
+            }
+        }
+        return try XCTUnwrap(nil, "No manager tag in deterministic fixtures")
+    }
+
+    func testDuelBreakAndThrowFollowSavedPlayerAndManagerClocks() async throws {
+        for play in try [runningPlay(.pickoff), runningPlay(.steal), runningPlay(.rundown), clubTag()] {
+            let original = play
+            let replay = InplayReplay.field(play)
+            let sprites = FieldReplaySprites(appearance: .creationDefault, jerseyNumber: 27, ownPosition: nil,
+                throwingHand: "right", ownTeamFielding: false)
+            let routes = replay.backupRoutes
+            let actors = replay.actorSampler(sprites, backupRoutes: routes)
+            let size = InplayFieldLayout.portrait.sceneSize
+            let requests = await sprites.timelineRequests(for: replay, layout: .portrait, backupRoutes: routes)
+            let plan = try XCTUnwrap(requests)
+            var steps = Set<Int>(), transfers = Set<Int>(), tags = 0
+            for tick in (0...Int(60 * play.duration)).reversed() {
+                let t = Double(tick) / 60
+                let normal = actors(t, false, false)
+                XCTAssertTrue(actors(t, true, false).allSatisfy { $0.motion.breakFrame == nil })
+                for (i, actor) in normal.enumerated() {
+                    let motion = actor.motion
+                    guard motion.breakFrame != nil || motion.exchange != nil else { continue }
+                    let pose = InplayFieldProjection.motion(motion, at: actor.point, size: size)
+                    let sample = try XCTUnwrap(FieldRasterArt.samples(pose, kind: actor.kind, left: false).first)
+                    XCTAssertTrue(plan.values.contains { $0.frame.file == sample.frame.file && $0.frame.rect == sample.frame.rect },
+                                  "Missing prepared \(sample.frame.action) at \(t)")
+                    if let step = motion.breakFrame {
+                        let runner = play.runners[i - play.fielders.count]
+                        XCTAssertGreaterThan(runner.from, 0)
+                        if motion.slideFrame != nil {
+                            XCTAssertEqual(play.runningEvent?.kind, .pickoff)
+                            XCTAssertGreaterThanOrEqual(step, 18)
+                        }
+                        XCTAssertEqual(sample.frame.file, "runner-duels-v1.png")
+                        if steps.isEmpty {
+                            let still = await sprites.requests(forStill: replay, at: t, layout: .portrait, backupRoutes: routes)
+                            XCTAssertTrue(still?.values.contains { $0.frame.file == sample.frame.file && $0.frame.rect == sample.frame.rect } == true)
+                        }
+                        steps.insert(step)
+                    } else {
+                        XCTAssertEqual(actor.point, FieldNode.sample(play.fielders[i], at: t))
+                        if motion.willThrow { transfers.insert(i) }
+                        if case .bag(.bagTag, _) = motion.exchange {
+                            XCTAssertGreaterThanOrEqual(t, play.controlAt)
+                            tags += 1
+                        }
+                    }
+                }
+            }
+            XCTAssertFalse(steps.isEmpty)
+            XCTAssertEqual(steps.contains(9), play.runningEvent?.kind == .rundown)
+            XCTAssertEqual(transfers, Set(FieldSpriteAnimation.throwsIn(play).map(\.fielder)))
+            if play.runningEvent != nil { XCTAssertGreaterThan(tags, 0) }
+            else {
+                XCTAssertEqual(0, tags)
+                XCTAssertEqual(FieldSpriteAnimation.motion(play, index: play.receiver,
+                    time: play.controlAt + 0.22).exchange, .bag(.bagSecure, returning: false))
+            }
+            XCTAssertEqual(original, play)
+            try play.validate()
+        }
+    }
+
+    func testDuelTagKeepsBothBodiesOnOppositeSidesOfTheSameContactPoint() throws {
+        for play in try [runningPlay(.pickoff), runningPlay(.steal), runningPlay(.rundown), clubTag()] {
+            let runner = try XCTUnwrap(play.runners.first { $0.from == play.targetRunner })
+            let size = InplayFieldLayout.portrait.sceneSize
+            let time = play.controlAt + 0.30
+            let attack = FieldSpriteAnimation.runner(runner, play: play, time: time)
+            let defense = FieldSpriteAnimation.motion(play, index: play.receiver, time: time)
+            XCTAssertEqual(attack.point, FieldNode.sample(play.fielders[play.receiver], at: time))
+            if play.runningEvent?.kind == .pickoff {
+                let contact = FieldSpriteAnimation.runner(runner, play: play, time: play.controlAt)
+                XCTAssertEqual(contact.point, DetailedFieldRules.bases[1])
+                XCTAssertEqual(contact.motion.breakFrame, 18)
+                XCTAssertEqual(attack.motion.breakFrame, 23)
+            } else {
+                XCTAssertEqual(attack.motion.breakFrame, 17)
+            }
+            func centre(_ pose: FieldSpriteMotion, kind: String) throws -> Double {
+                let display = InplayFieldProjection.motion(pose, at: attack.point, size: size)
+                let sample = try XCTUnwrap(FieldRasterArt.samples(display, kind: kind, left: false).first)
+                let x = (sample.frame.rect[2] * 0.5 - sample.frame.pivot[0]) * sample.unit
+                return (sample.mirrored ? -x : x) + sample.bodyOffset(for: display).x
+            }
+            let side = play.targetBase == 1 ? -1.0 : 1.0
+            XCTAssertGreaterThan(try centre(attack.motion, kind: "runner") * side, 0)
+            XCTAssertLessThan(try centre(defense, kind: "fielder") * side, 0)
+        }
+    }
+
+    func testDuelChaseKeepsOneBallOnTheReceivingMittAndProtectsWalkOff() throws {
+        let play = try runningPlay(.rundown)
+        let size = InplayFieldLayout.portrait.sceneSize
+        let events = FieldSpriteAnimation.throwsIn(play)
+        XCTAssertEqual(events.map(\.fielder), [1, 3])
+        XCTAssertEqual(events[0].receivedAt, play.runningEvent?.turnAt)
+        XCTAssertEqual(events[1].receivedAt, play.ballAt)
+        for t in stride(from: play.ballAt, through: play.controlAt, by: 1.0 / 60) {
+            let position = FieldNode.sample(play.fielders[play.receiver], at: t)
+            XCTAssertEqual(position, FieldNode.sample(play.ball, at: t))
+            let foot = InplayFieldProjection.point(position, size: size)
+            for left in [nil, play.receiver] as [Int?] {
+                let ball = FieldBallPresentation.point(play, time: t, size: size, leftIndex: left)
+                let hand = FieldBallPresentation.handOffset(play, time: t, size: size, leftIndex: left)
+                XCTAssertEqual(ball.x, foot.x + hand.x, accuracy: 0.001)
+                XCTAssertEqual(ball.y, foot.y + hand.y, accuracy: 0.001)
+            }
+        }
+        let fixture = InplayIntegrationTests()
+        var match = fixture.makeMatch(role: .batter, isHome: true)
+        match.enablePitchEvents()
+        match.enableRunning()
+        for _ in 0..<3 { fixture.plate("삼진", in: &match) }
+        fixture.plate("볼넷", in: &match)
+        match.half = 17
+        match.outs = 2
+        match.homeScore = 2
+        match.awayScore = 2
+        let first = try XCTUnwrap(match.runnerProfiles?[0])
+        match.runnerProfiles?[0] = FieldRunnerProfile(speed: 30, own: true, responsiblePitcher: first.responsiblePitcher, id: first.id)
+        match.runnerProfiles?[2] = FieldRunnerProfile(speed: 100, responsiblePitcher: MatchPitching.starterID(home: false), id: "third")
+        let stopped = try XCTUnwrap(MatchRunningRules.play(match: match, kind: .steal, id: "running:1", aggressive: true))
+        XCTAssertNotNil(stopped.runningEvent?.walkOffAt)
+        try stopped.validate()
+        for t in [0.30, play.releaseAt - 0.05, try XCTUnwrap(play.runningEvent?.turnAt), play.controlAt] {
+            XCTAssertNil(FieldSpriteAnimation.runner(stopped.runners[0], play: stopped, time: t).motion.breakFrame)
+            for index in play.fielders.indices {
+                XCTAssertNil(FieldSpriteAnimation.motion(stopped, index: index, time: t).exchange)
+            }
+        }
+    }
+
+    // Reconstruct only the old screen offset. Both panels use the same immutable world path.
+    private func priorBall(_ play: MatchDetailedPlay, time: Double, size: CGSize) -> CGPoint {
+        func offset(_ t: Double) -> CGPoint {
+            guard let owner = FieldSpriteAnimation.ballContact(play, time: t, leftIndex: nil) else { return .zero }
+            let foot = FieldNode.sample(play.ball, at: t)
+            var pose = InplayFieldProjection.motion(FieldSpriteAnimation.motion(play, index: owner.index, time: t),
+                                                     at: foot, size: size)
+            pose.exchange = nil
+            let scale = InplayFieldProjection.actorScale(foot, size: size)
+            let hand = FieldRasterArt.contact(pose, kind: owner.index == 1 ? "catcher" : "fielder",
+                                              left: false, hand: pose.ballInThrowingHand) ?? .zero
+            return CGPoint(x: (hand.x + pose.bodyOffset.x) * scale, y: (hand.y + pose.bodyOffset.y) * scale)
+        }
+        let current = FieldBallPresentation.point(play, time: time, size: size, leftIndex: nil)
+        if play.runningEvent == nil && time < play.pickupAt { return current }
+        var shift = offset(time)
+        var arc = FieldReplayPresentation.lift(play, time: time, height: size.height)
+        for (a, b) in zip(play.ball, play.ball.dropFirst()) where a.at <= time && time < b.at && a.point != b.point {
+            let start = offset(a.at), end = offset(b.at), p = (time - a.at) / (b.at - a.at)
+            shift = CGPoint(x: start.x + (end.x - start.x) * p, y: start.y + (end.y - start.y) * p)
+            if a.at >= play.releaseAt { arc = sin(.pi * p) * size.height * 0.035 }
+        }
+        let raw = InplayFieldProjection.point(FieldNode.sample(play.ball, at: time), size: size)
+        return CGPoint(x: raw.x + shift.x, y: raw.y + shift.y - arc)
+    }
+
+    func testDuelComparisonUsesSavedRunnerAndBothEndsOfEveryThrow() throws {
+        let plays = try [("pick", runningPlay(.pickoff)), ("steal", runningPlay(.steal)),
+                         ("chase", runningPlay(.rundown)), ("club", clubTag())]
+        for (key, play) in plays { try duelFrames(key, play: play) }
+    }
+
+    private func duelFrames(_ key: String, play: MatchDetailedPlay) throws {
+        let runner = try XCTUnwrap(play.runners.firstIndex { $0.from == play.targetRunner })
+        let slots = FieldSpriteAnimation.throwsIn(play).map(\.fielder) + [play.receiver, play.fielders.count + runner]
+        let size = InplayFieldLayout.portrait.sceneSize
+        let sprites = FieldReplaySprites(appearance: .creationDefault, jerseyNumber: 27,
+                                         ownPosition: nil, throwingHand: "right", ownTeamFielding: false)
+        let replay = InplayReplay.field(play)
+        let actors = replay.actorSampler(sprites, backupRoutes: replay.backupRoutes)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        var path: [[Double]] = []
+        var sheets: [Data] = []
+        let count = 180
+        for current in [false, true] {
+            let canvas = CGSize(width: 1600, height: 140 * slots.count * (count / 10))
+            let sheet = UIGraphicsImageRenderer(size: canvas, format: format).image { renderer in
+                let c = renderer.cgContext
+                for tick in 0..<count {
+                    let t = min(play.duration, Double(tick) * max(1.0 / 30, play.duration / Double(count - 1)))
+                    let frame = actors(t, false, false)
+                    let ball = FieldBallPresentation.point(play, time: t, size: size, leftIndex: nil)
+                    let prior = priorBall(play, time: t, size: size)
+                    var row = [t, play.duration, play.pickupAt, play.releaseAt, play.runningEvent?.turnAt ?? -1,
+                               play.ballAt, play.controlAt, play.runners[runner].arrival, Double(play.targetBase),
+                               Double(prior.x), Double(prior.y), Double(ball.x), Double(ball.y)]
+                    for base in DetailedFieldRules.bases.prefix(4) {
+                        let p = InplayFieldProjection.point(base, size: size)
+                        row += [Double(p.x), Double(p.y)]
+                    }
+                    for (slot, index) in slots.enumerated() {
+                        let actor = frame[index]
+                        let foot = InplayFieldProjection.point(actor.point, size: size)
+                        let scale = InplayFieldProjection.actorScale(actor.point, size: size)
+                        row += [Double(foot.x), Double(foot.y), Double(scale)]
+                        var pose = InplayFieldProjection.motion(actor.motion, at: actor.point, size: size)
+                        if !current {
+                            pose.breakFrame = nil
+                            pose.exchange = nil
+                        }
+                        let kit = actor.kind == "runner" ? "pro-stars" : "pro-foxes"
+                        let look = PlayerAppearance.creationDefault.wearing(teamID: kit)
+                        guard let sample = FieldRasterArt.samples(pose, kind: actor.kind, left: false).first,
+                              let image = FieldRasterArt.image(sample, kit: look.uniformColor, skin: actor.colors.skin,
+                                  hair: actor.colors.hair, number: actor.number, back: pose.facing.back && actor.kind != "catcher",
+                                  style: look.uniformStyle, cut: actor.colors.cut)
+                        else { XCTFail("Missing duel pose"); continue }
+                        let offset = sample.bodyOffset(for: pose)
+                        let cell = CGRect(x: tick % 10 * 160, y: (tick / 10 * slots.count + slot) * 140, width: 160, height: 140)
+                        c.saveGState()
+                        c.clip(to: cell)
+                        c.translateBy(x: cell.midX + 4 * offset.x, y: cell.maxY - 18 + 4 * offset.y)
+                        c.scaleBy(x: sample.mirrored ? -4 : 4, y: 4 * (1 - pose.runnerCompression))
+                        c.interpolationQuality = .none
+                        let f = sample.frame, u = sample.unit
+                        image.draw(in: CGRect(x: -f.pivot[0] * u, y: -f.pivot[1] * u, width: f.rect[2] * u, height: f.rect[3] * u))
+                        c.restoreGState()
+                    }
+                    if current { XCTAssertEqual(row, path[tick]) } else { path.append(row) }
+                }
+            }
+            let data = try XCTUnwrap(sheet.pngData())
+            sheets.append(data)
+            let proof = XCTAttachment(data: data, uniformTypeIdentifier: "public.png")
+            proof.name = "stance-\(key)-\(current ? "after" : "before")"
+            proof.lifetime = .keepAlways
+            add(proof)
+        }
+        XCTAssertNotEqual(sheets.first, sheets.last)
+        let trace = XCTAttachment(data: try JSONEncoder().encode(path), uniformTypeIdentifier: "public.json")
+        trace.name = "path-\(key)"
+        trace.lifetime = .keepAlways
+        add(trace)
+    }
+}

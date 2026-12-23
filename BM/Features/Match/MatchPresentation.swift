@@ -122,7 +122,7 @@ enum MatchArt {
             var offset=motion.bodyOffset
             // The slide is drawn from the toe. The kneeling and standing art is
             // centred between both feet. Keep the leading cleat over the bag.
-            if motion.plantedAfterSlide || frame.action == "slideRecover" ||
+            if (motion.plantedAfterSlide && motion.breakFrame == nil) || frame.action == "slideRecover" ||
                 (frame.file == "runner-slide-v1.png" && (motion.slideFrame ?? 0) >= 12) {
                 offset.x -= motion.facing.vector.x * 4.5
             }
@@ -216,7 +216,7 @@ enum MatchArt {
            let sample = FieldingArt.sample(pose, facing: motion.facing, left: left) { return [sample] }
         let bagPose = kind == "fielder" ? motion.bagPose : nil
         let platePose = kind == "catcher" ? motion.platePose : nil
-        let facing = turn ?? (bagPose == nil && platePose == nil ? motion.facing : .east)
+        let facing = turn ?? motion.exchange?.bagFacing ?? (bagPose == nil && platePose == nil ? motion.facing : .east)
         let direction = left ? (8 - facing.rawValue) % 8 : facing.rawValue
         guard let sheet=indexedFrames?[kind]?[directions[direction]] else {return []}
         let p=max(0,min(1,motion.progress))
@@ -267,9 +267,10 @@ enum MatchArt {
             action = motion.errorPose == .spill ? "spill" : motion.errorPose == .reach ? "missReach" :
                 motion.errorPose == .scoop ? "scoop" : "scoopSecure"
         }
+        if let exchange = motion.exchange { action = exchange.action(motion) }
         guard let indexed = sheet[action] ?? sheet["ready"] else { return [] }
         var frame = indexed.frame
-        if kind == "fielder", motion.plantedThrow {
+        if kind == "fielder", motion.plantedThrow || motion.exchange == .returnThrow {
             // Preserve the original scale and both ball anchors while changing the footwork.
             let key = directions[direction] + "-" + action
             let hop = motion.throwTransfer == .air ? throwingSteps["hop-" + key] : nil
@@ -991,6 +992,7 @@ enum FieldReplayPresentation {
             let t=max(0,min(1,time/max(0.001,play.flight)))
             return play.fly == nil ? abs(sin(t * .pi * 4))*3:sin(t * .pi)*height*0.19
         }
+        if play.carryingAfterRundownCatch(at: time) { return 0 }
         for (a,b) in zip(play.ball,play.ball.dropFirst()) where time>=a.at && time<b.at && a.at>=play.releaseAt && a.point != b.point {
             return sin(.pi*(time-a.at)/max(0.001,b.at-a.at))*height*0.035
         }
@@ -1334,6 +1336,8 @@ struct FieldSpriteMotion {
 
     // Compress about the planted foot in both renderers, never move the saved base.
     var runnerCompression = 0.0
+    var breakFrame: Int?
+    var exchange: FieldExchange?
     var slideFrame: Int?
     var plantedAfterSlide = false
     var reducedArrival=false
@@ -1357,6 +1361,12 @@ struct FieldSpriteMotion {
     var bodyOffset:CGPoint {
         // These frames already articulate knees/hips and anchor the contact cleat to the bag.
         if let pursuit, pursuit.planted || !facing.back { return .zero }
+        if case .bag(let pose, returning: true) = exchange {
+            // Keep the mitt over the lead cleat, with the hips on the infield side.
+            let reach = pose == .bagSweep || pose == .bagTag
+            return CGPoint(x: reach ? 2.6 : 1.3, y: 0)
+        }
+        if exchange != nil || breakFrame != nil { return .zero }
         if awaitingTransfer || battery != nil || defense != nil || readiness != nil || runnerPose == .slide || bagPose != nil || platePose != nil || baseReceive != .none || errorPose != .none || relayTransfer || throwTransfer != nil {return .zero}
         if let stride=runnerStride {
             let lift=0.38*pow(sin(stride.angle),2)*stride.weight
@@ -1524,15 +1534,46 @@ enum FieldSpriteAnimation {
         }
         return .init(point: point, motion: motion)
     }
+    private static func breakFrame(_ play: MatchDetailedPlay, runner: DetailedRunner,
+                                   legs: [RunnerLeg], time: Double) -> Int? {
+        guard runner.from > 0, let first = legs.first, play.special == nil, play.appeal == nil,
+              play.pitchEvent == nil, play.misplay == nil, play.runningEvent?.walkOffAt == nil,
+              play.battedBall != nil || (runner.from == 1 && play.runningEvent != nil) else { return nil }
+        if play.runningEvent?.kind == .rundown, let turn = play.runningEvent?.turnAt,
+           legs.count >= 2, time >= turn - 0.20, time < turn + 0.16, time < legs[1].1.at {
+            // The legs supply heading and distance. Compress into the plant, then push back.
+            return 6 + min(5, Int((time - turn + 0.20) / 0.06))
+        }
+        // The feet can coincide at a tag. Keep the runner on the approach side
+        // of the contact cleat while the defender reaches across from the other side.
+        if runner.from == play.targetRunner, !play.force, (1...3).contains(play.targetBase),
+           runner.out || runner.destination == play.targetBase,
+           play.secondThrow == nil, play.releaseAt > play.pickupAt {
+            let plant = runner.out ? play.controlAt - 0.16 : runner.arrival + 0.24
+            if let last = legs.last, time >= max(plant, last.0.at) {
+                return 12 + min(5, Int((time - plant) / 0.032))
+            }
+        }
+        let start = first.0.at
+        let earliest = play.runningEvent?.kind == .pickoff ? play.releaseAt
+            : (play.fly?.caught == true ? play.flight : 0)
+        let load = max(earliest, start - 0.18)
+        guard time >= load, time < first.1.at, time < start + 0.16 else { return nil }
+        if time < start { return min(2, Int(3 * (time - load) / (start - load))) }
+        return 3 + min(2, Int(3 * (time - start) / 0.16))
+    }
+
     static func runner(_ runner:DetailedRunner,play:MatchDetailedPlay,time:Double,reduced:Bool=false) -> RunnerSample {
         let legs=runnerLegs(runner.nodes),awarded=play.pitchEvent?.kind == .hitByPitch
         var point=FieldNode.sample(runner.nodes,at:time)
         let waiting = legs.first.map { time < $0.0.at } ?? true
         let tagUp = play.fly?.caught == true && play.misplay == nil && runner.destination > runner.from
         let pickoff = play.runningEvent?.kind == .pickoff && runner.from == 1
+        let step = reduced ? nil : breakFrame(play, runner: runner, legs: legs, time: time)
         if !awarded, runner.from > 0, waiting {
             if pickoff {
                 var stance = lead(at: runner.from)
+                stance.breakFrame = step
                 if !reduced, let first = legs.first, time > play.releaseAt {
                     let turn = (time - play.releaseAt) / max(0.001, first.0.at - play.releaseAt)
                     stance.facing = .turn(from: stance.facing, to: heading(first), fraction: turn)
@@ -1550,8 +1591,10 @@ enum FieldSpriteAnimation {
                 look = .turn(from: look, to: heading(first), fraction: windup)
                 bend += 0.04 * windup
             }
-            return .init(point: point, motion: .init(facing: look, stage: .ready,
-                         runnerPose: tagUp ? .tagUp : .settled, runnerCompression: bend))
+            var stance = FieldSpriteMotion(facing: look, stage: .ready,
+                                           runnerPose: tagUp ? .tagUp : .settled, runnerCompression: bend)
+            stance.breakFrame = step
+            return .init(point: point, motion: stance)
         }
         var starting:Double?
         if !awarded,let first=legs.first,time>=first.0.at,time<min(first.0.at+0.32,first.1.at) {
@@ -1564,6 +1607,7 @@ enum FieldSpriteAnimation {
         }
         var result=RunnerSample(point:point,motion:runnerMotion(legs,time:time,point:point,reduced:reduced,starting:starting))
         guard !awarded else {return result}
+        result.motion.breakFrame = step
         let reachesBase=runner.destination>0 && runner.destination<DetailedFieldRules.bases.count && runner.nodes.last?.point == DetailedFieldRules.bases[runner.destination]
         if runner.destination == 4, let last = legs.last, last.0.point == DetailedFieldRules.bases[3],
            reachesBase || runner.out, play.special == nil, play.appeal == nil, play.runningEvent == nil {
@@ -1586,9 +1630,14 @@ enum FieldSpriteAnimation {
         let slides = [2,3].contains(runner.destination) || returning
         // A short dive back cannot start before the runner breaks for the bag.
         let approach = returning ? min(0.34, max(0, arrival - (legs.last?.0.at ?? arrival))) : 0.34
+        // Keep the returner's lead cleat down through a late swipe. The slide clock
+        // still records first contact, while the upper body rises after the tag.
+        let holdReturn = returning && pickoff && !reduced && play.special == nil &&
+            play.runningEvent?.walkOffAt == nil && time >= arrival + 0.035
         result.motion.plantedAfterSlide = slides && time >= arrival + 0.24
         if slides && time >= arrival - approach && time < arrival + 0.24 {
             result.motion.runnerCompression = 0
+            result.motion.breakFrame = nil
             result.motion.runnerPose = .slide
             result.motion.runnerStride = nil
             result.motion.arrivalProgress=max(0,min(1,(time-arrival+approach)/(approach+0.24)))
@@ -1623,6 +1672,10 @@ enum FieldSpriteAnimation {
                                        y:result.point.y+(last.1.point.y-last.0.point.y)/length*overshoot)
             }
         }
+        if holdReturn {
+            let rise = max(arrival, play.controlAt) + 0.05
+            result.motion.breakFrame = 18 + min(5, Int(max(0, time - rise) / 0.032))
+        }
         return result
     }
     static func motion(_ play:MatchDetailedPlay,index:Int,time:Double, throwsInPlay: [ThrowEvent]? = nil) -> FieldSpriteMotion {
@@ -1635,6 +1688,9 @@ enum FieldSpriteAnimation {
         }
         var result = fieldingMotion(play, index: index, time: time, events: events)
         if index == play.fielder { result.defense = FieldingMotion.pose(play, time: time) }
+        if result.willThrow || (play.runningEvent != nil && index == play.receiver && time >= play.controlAt + 0.28) {
+            result.exchange = FieldExchange.pose(play, index: index, time: time, motion: result)
+        }
         // Read the incoming throw before the transfer. The saved receive frame still owns contact.
         if play.misplay == nil, play.runningEvent == nil, play.special == nil,
            (play.relay?.fielder == index || (play.secondThrow != nil && index == play.receiver)) {
@@ -1693,6 +1749,7 @@ enum FieldSpriteAnimation {
         else if receive.force || time<min(receive.control,receive.at+0.06) {result.receivePose = .secure}
         else if result.platePose == .plateHold || time<receive.control+0.12 {result.receivePose = .tag}
         else {result.receivePose = .recover}
+        result.exchange = FieldExchange.pose(play, index: index, time: time, motion: result)
         return result
     }
     private static func fieldingMotion(_ play:MatchDetailedPlay,index:Int,time:Double,events:[ThrowEvent]) -> FieldSpriteMotion {
@@ -2163,7 +2220,10 @@ enum InplayFieldProjection {
             play.battedBall?.kind == .ground && play.misplay == nil &&
             ((play.fielder >= 6 && play.special == nil && play.review?.ruling == nil) ||
              play.secondThrow != nil || FieldingMotion.pose(play, time: time) != nil)
-        if !handlingGrounder, let segment=zip(play.ball,play.ball.dropFirst()).first(where:{time >= $0.0.at && time < $0.1.at && $0.0.point != $0.1.point}) {
+        // In a rundown the final moving ball node is a defender carrying the ball.
+        // Keep it on the active mitt instead of interpolating a third throw.
+        let carrying = play.carryingAfterRundownCatch(at: time)
+        if !handlingGrounder, !carrying, let segment=zip(play.ball,play.ball.dropFirst()).first(where:{time >= $0.0.at && time < $0.1.at && $0.0.point != $0.1.point}) {
             let a=handOffset(play,time:segment.0.at,size:size,leftIndex:leftIndex)
             let b=handOffset(play,time:segment.1.at,size:size,leftIndex:leftIndex)
             let f=(time-segment.0.at)/max(0.001,segment.1.at-segment.0.at)
@@ -2708,7 +2768,7 @@ private struct InplayGraphicOverlay<Content:View>:View {
             for (slot, actor) in actors.enumerated() {
                 var motion = actor.motion
                 if (motion.stage == .ready || motion.stage == .run),
-                   motion.runnerPose != .slide, motion.defense == nil, motion.battery == nil, motion.readiness == nil, motion.pursuit == nil, motion.errorPose == .none,
+                   motion.breakFrame == nil, motion.exchange == nil, motion.runnerPose != .slide, motion.defense == nil, motion.battery == nil, motion.readiness == nil, motion.pursuit == nil, motion.errorPose == .none,
                    !motion.bracing, !motion.awaitingTransfer, motion.baseReceive == .none,
                    motion.platePose == nil, motion.bagPose == nil {
                     var stride = StrideSelection(kind: actor.kind, own: actor.own, teamOwn: actor.teamOwn,
@@ -2727,13 +2787,13 @@ private struct InplayGraphicOverlay<Content:View>:View {
                 // Keep every timeline sample and all transition poses. Ready/release do not depend on stage progress.
                 let poses: [Double]
                 switch motion.stage {
-                case _ where motion.slideFrame != nil: poses = [0]
+                case _ where motion.slideFrame != nil || motion.breakFrame != nil: poses = [0]
                 case .ready, .release: poses = [0]
                 case .run where motion.runnerStride != nil:
                     // A still needs only its saved phase. A moving runner revisits the same heading.
                     poses = duration == 0 ? [motion.gait] : FieldingArt.strideAngles
                 case .run: poses = [0, -.pi / 2]
-                case .windup where motion.throwTransfer != nil && motion.defense == nil:
+                case .windup where (motion.throwTransfer != nil || motion.exchange != nil) && motion.defense == nil:
                     poses = [0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875]
                 case .gather where motion.throwTransfer == .pivot:
                     poses = [0, 0.375, 0.75]
@@ -2744,9 +2804,14 @@ private struct InplayGraphicOverlay<Content:View>:View {
                     if motion.stage == .run { motion.gait = progress }
                     let left=actor.own && throwingHand == "left"
                     var samples=FieldRasterArt.samples(motion,kind:actor.kind,left:left)
+                    if motion.breakFrame != nil {
+                        let still = FieldSpriteMotion(facing: motion.facing, stage: .ready)
+                        samples += FieldRasterArt.samples(still, kind: actor.kind, left: left)
+                    }
                     if motion.slideFrame != nil {
                         var still = motion
                         still.slideFrame = nil
+                        still.breakFrame = nil
                         still.reducedArrival = true
                         samples += FieldRasterArt.samples(still, kind: actor.kind, left: left)
                     }
