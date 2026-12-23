@@ -1285,6 +1285,16 @@ struct FieldRunnerStride {
     let distance:Double
     let weight:Double
     var angle:Double {distance/Self.distancePerStep * .pi}
+
+    // The stride atlas plants at 2/8 on the north and side views, 0/6 facing home.
+    // Ease the nearer one onto the bag without changing distance or restarting the stride.
+    func turnAngle(at bag: Double, facing: FieldFacing) -> Double {
+        let steps = bag / Self.distancePerStep
+        let phase = facing == .south ? 0.0 : 1.0 / 3
+        let support = (steps - phase).rounded() + phase
+        let p = max(0, 1 - abs(distance - bag) / Self.distancePerStep)
+        return angle + (support - steps) * .pi * p * p * (3 - 2 * p)
+    }
 }
 // Transfer art stays on the saved catch-to-release clock, including a short pivot at second.
 enum FieldThrowTransfer {
@@ -1297,6 +1307,18 @@ enum FieldThrowTransfer {
         case .pivot where progress < 0.28: return "pivotTuck"
         case .pivot, .cutoff: return progress < 0.5 ? "transferSecure" : "transferExtract"
         }
+    }
+
+    func turnProgress(_ progress: Double) -> Double {
+        // Receive facing the incoming throw. Turn over the planted foot as the glove comes in.
+        let tuck: Double
+        switch self {
+        case .pivot: tuck = 0.28
+        case .cutoff: tuck = 0.16
+        case .air, .ground: return progress
+        }
+        let p = max(0, (progress - tuck) / (1 - tuck))
+        return p * p * (3 - 2 * p)
     }
 
     func windup(_ progress: Double, facing: FieldFacing) -> String {
@@ -1488,6 +1510,8 @@ enum FieldSpriteAnimation {
 
             var pose:FieldRunnerPose = .stride
             var facing=direction,weight=1.0
+            let traveled = distance + leg.0.point.distance(to: point)
+            var corner: (distance: Double, heading: FieldFacing)?
             // Anticipate and complete a contiguous corner without resetting which foot is next.
             for boundary in [index,index+1] where boundary>0 && boundary<legs.count {
                 let incoming=legs[boundary-1],outgoing=legs[boundary]
@@ -1497,7 +1521,14 @@ enum FieldSpriteAnimation {
                 guard delta > 0 else { continue }
                 let legTime = incoming.1.at - incoming.0.at
                 guard legTime > 0 else { continue }
-                let speed = incoming.0.point.distance(to: incoming.1.point) / legTime
+                let length = incoming.0.point.distance(to: incoming.1.point)
+                if delta == 2 || delta == 6 {
+                    let bag = distance + (index < boundary ? length : 0)
+                    if abs(traveled - bag) < FieldRunnerStride.distancePerStep {
+                        corner = (bag, .turn(from: before, to: after, fraction: 0.5))
+                    }
+                }
+                let speed = length / legTime
                 let radius = min(0.30, FieldRunnerStride.distancePerStep / speed,
                                  legTime / 3, (outgoing.1.at - outgoing.0.at) / 3)
                 let relative=time-outgoing.0.at
@@ -1513,8 +1544,9 @@ enum FieldSpriteAnimation {
                 pose = .accelerate
                 weight = 0.55+0.45*starting
             }
-            let stride=FieldRunnerStride(distance:distance+leg.0.point.distance(to:point),weight:weight)
-            return .init(facing:facing,stage:reduced ? .ready:.run,gait:reduced ? 0:stride.angle,runnerPose:pose,
+            let stride = FieldRunnerStride(distance: traveled, weight: weight)
+            let gait = corner.map { stride.turnAngle(at: $0.distance, facing: $0.heading) } ?? stride.angle
+            return .init(facing:facing,stage:reduced ? .ready:.run,gait:reduced ? 0:gait,runnerPose:pose,
                          arrivalProgress:starting ?? 0,
                          runnerCompression: reduced ? 0 : (1 - weight) * 0.14,
                          runnerStride:reduced ? nil:stride)
@@ -1795,7 +1827,6 @@ enum FieldSpriteAnimation {
             let incoming=FieldNode.sample(play.ball,at:max(0,event.caughtAt-0.12))
             let catchFacing=FieldFacing.direction(dx:incoming.x-at.x,dy:incoming.y-at.y)
             if motion.stage == .catchBall {motion.facing=catchFacing}
-            else if motion.stage == .gather {motion.facing=FieldFacing.turn(from:catchFacing,to:motion.facing,fraction:motion.progress)}
             motion.airCatch=play.misplay == nil && index == play.fielder && play.fly?.caught == true
             motion.chestCatch=play.misplay == nil && index != play.fielder
             motion.relayTransfer=play.misplay == nil && play.relay?.fielder == index && [.gather,.windup].contains(motion.stage)
@@ -1804,13 +1835,17 @@ enum FieldSpriteAnimation {
                play.pitchEvent == nil, play.runningEvent == nil, play.appeal == nil {
                 if play.secondThrow != nil && index == play.receiver {
                     motion.throwTransfer = .pivot
-                    // Pull the receiving glove in before turning across the bag.
-                    if motion.stage == .gather && motion.progress < 0.28 { motion.facing = catchFacing }
                 } else if motion.relayTransfer {
                     motion.throwTransfer = .cutoff
                 } else {
                     motion.throwTransfer = motion.airCatch ? .air : .ground
                 }
+            }
+            if motion.stage == .gather {
+                let progress = motion.throwTransfer?.turnProgress(motion.progress) ?? motion.progress
+                motion.facing = .turn(from: catchFacing, to: motion.facing, fraction: progress)
+            } else if motion.stage == .windup, motion.throwTransfer == .pivot || motion.throwTransfer == .cutoff {
+                motion.progress *= 0.65 + 0.35 * motion.progress
             }
             return motion
         }

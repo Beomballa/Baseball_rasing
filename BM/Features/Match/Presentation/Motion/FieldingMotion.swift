@@ -34,7 +34,15 @@ struct FieldingMotion: Equatable, Sendable {
             if delta < 0 {
                 frame = approach
             } else if time < play.releaseAt {
-                frame = 8 + min(13, Int(14 * delta / transfer))
+                // Keep frame 13 (mitt to hand) on the original clock as the foot loads.
+                let handAt = play.pickupAt + transfer * 5 / 14
+                if time < handAt {
+                    let p = delta / (handAt - play.pickupAt)
+                    frame = 8 + min(4, Int(5 * p * (0.55 + 0.45 * p)))
+                } else {
+                    let p = (time - handAt) / (play.releaseAt - handAt)
+                    frame = 13 + min(8, Int(9 * p * (0.65 + 0.35 * p)))
+                }
             } else {
                 frame = 22 + min(5, Int((time - play.releaseAt) / 0.07))
             }
@@ -44,7 +52,8 @@ struct FieldingMotion: Equatable, Sendable {
         guard (6...8).contains(play.fielder), ball.kind == .line || ball.kind == .fly,
               let fly = play.fly, fly.caught else { return nil }
         // A tag-up throw needs the normal standing transfer and wind-up.
-        if transfer > 0 && delta >= min(0.16, transfer * 0.4) { return nil }
+        let handoff = min(0.16, transfer * 0.4)
+        if transfer > 0 && delta >= handoff { return nil }
         let margin = play.pickupAt - fly.reachAt
         let stretched = transfer == 0 && (0...0.30).contains(margin) && hypot(dx, dy) >= 3
         let technique: Technique
@@ -59,10 +68,17 @@ struct FieldingMotion: Equatable, Sendable {
         let frame: Int
         if delta < 0 {
             frame = approach
+        } else if transfer > 0 {
+            // Lower the overhead mitt to chest height before the standing transfer.
+            frame = 8 + min(5, Int(6 * delta / handoff))
         } else if delta < 0.32 {
-            frame = 8 + min(7, Int(delta / 0.04))
+            let p = delta / 0.32
+            let impact = technique == .high ? p : p + 0.45 * p * (1 - p)
+            frame = 8 + min(7, Int(8 * impact))
         } else {
-            frame = 16 + min(11, Int((delta - 0.32) / 0.085))
+            let p = min(1, (delta - 0.32) / 1.02)
+            let recovery = technique == .high ? p : p - 0.30 * p * (1 - p)
+            frame = 16 + min(11, Int(12 * recovery))
         }
         return Self(technique: technique, frame: frame, mirrored: dx < 0)
     }

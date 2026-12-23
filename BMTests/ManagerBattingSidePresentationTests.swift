@@ -2432,7 +2432,9 @@ extension ManagerBattingSidePresentationTests {
                     let t = min(play.duration, start + Double(tick) / fps)
                     scene.display(time: t, finished: false)
                     let ball = FieldBallPresentation.point(play, time: t, size: size, leftIndex: nil)
-                    let foot = InplayFieldProjection.point(FieldNode.sample(play.fielders[index], at: t), size: size)
+                    let nodes = index < play.fielders.count ? play.fielders[index]
+                        : play.runners[index - play.fielders.count].nodes
+                    let foot = InplayFieldProjection.point(FieldNode.sample(nodes, at: t), size: size)
                     XCTAssertEqual(scene.actorPositions[index].x, foot.x, accuracy: 0.001)
                     XCTAssertEqual(size.height - scene.actorPositions[index].y, foot.y, accuracy: 0.001)
                     XCTAssertEqual(scene.ballPosition.x, ball.x, accuracy: 0.001)
@@ -2503,6 +2505,117 @@ extension ManagerBattingSidePresentationTests {
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+extension ManagerBattingSidePresentationTests {
+    func testContinuousFieldingAndTheRunnerTurnUseTheSameSavedRoutesAfterReload() async throws {
+        let backhand = defensivePlay(power: 30, angle: 0.05, direction: 0)
+        let high = defensivePlay(power: 70, angle: 0.75, direction: 0.24, third: .init(speed: 100))
+        let dive = defensivePlay(power: 70, angle: 0.75, direction: 0.24)
+        let pivot = try FieldVerificationScenario.doublePlay.make()
+        let relay = try FieldVerificationScenario.relay.make()
+        let club = try doubleForCorner()
+        let runner = try XCTUnwrap(club.runners.firstIndex { $0.from == 0 })
+        let corner = try XCTUnwrap(club.runners[runner].arrival(at: 1))
+        let cut = try XCTUnwrap(relay.relay)
+        XCTAssertNotNil(pivot.secondThrow)
+        for (key, play, index, anchor) in [
+            ("backhand", backhand, backhand.fielder, backhand.pickupAt),
+            ("fly", high, high.fielder, high.pickupAt),
+            ("dive", dive, dive.fielder, dive.pickupAt),
+            ("pivot", pivot, pivot.receiver, pivot.ballAt),
+            ("relay", relay, cut.fielder, cut.receiveAt),
+            ("corner", club, club.fielders.count + runner, corner)
+        ] {
+            try play.validate()
+            try await recordSequence(key, play: play, index: index, anchor: anchor, fps: 30)
+        }
+    }
+
+    private func doubleForCorner() throws -> MatchDetailedPlay {
+        let template = try game(recorded: true)
+        for seed in 17...32 {
+            var live = try ManagerMatchEngine.make(fixture: template.fixture, home: template.home,
+                away: template.away, rules: ManagerMatchRules(maximumInnings: 9), seed: UInt64(seed))
+            for _ in 0..<240 where !live.complete {
+                try ManagerMatchEngine.advancePlateAppearance(&live, capturePresentation: true)
+                guard let play = live.events.last?.presentation?.play, play.hitBases == 2,
+                      play.runners.contains(where: { $0.from == 0 && $0.arrival(at: 1) != nil }) else { continue }
+                let saved = try JSONDecoder().decode(ManagerMatchGame.self, from: JSONEncoder().encode(live))
+                XCTAssertEqual(saved, live)
+                try saved.validate()
+                return try XCTUnwrap(saved.events.last?.presentation?.play)
+            }
+        }
+        return try XCTUnwrap(nil, "Missing recorded double")
+    }
+}
+
+extension ManagerBattingSidePresentationTests {
+    func testFieldingLoadProtectsPickupThrowAndHighCatchHandoff() throws {
+        let ground = defensivePlay(power: 30, angle: 0.05, direction: 0)
+        let fly = defensivePlay(power: 70, angle: 0.75, direction: 0.24, third: .init(speed: 100))
+        let dive = defensivePlay(power: 70, angle: 0.75, direction: 0.24)
+        for play in [ground, fly, dive] {
+            let catchAt = play.pickupAt
+            XCTAssertEqual(FieldingMotion.pose(play, time: catchAt - 0.001)?.frame, 7)
+            XCTAssertEqual(FieldingMotion.pose(play, time: catchAt)?.frame, 8)
+        }
+        let mid = (ground.releaseAt + ground.pickupAt) / 2
+        let handAt = ground.pickupAt + (ground.releaseAt - ground.pickupAt) * 5 / 14
+        XCTAssertEqual(FieldingMotion.pose(ground, time: handAt - 0.001)?.throwing, false)
+        XCTAssertEqual(FieldingMotion.pose(ground, time: handAt)?.frame, 13)
+        XCTAssertEqual(FieldingMotion.pose(ground, time: mid)?.frame, 14)
+        XCTAssertEqual(FieldingMotion.pose(ground, time: ground.releaseAt)?.frame, 22)
+        let handoff = min(0.16, 0.4 * (fly.releaseAt - fly.pickupAt))
+        XCTAssertGreaterThan(handoff, 0)
+        XCTAssertEqual(FieldingMotion.pose(fly, time: fly.pickupAt + handoff - 0.001)?.frame, 13)
+        XCTAssertNil(FieldingMotion.pose(fly, time: fly.pickupAt + handoff + 0.001))
+        XCTAssertEqual(FieldingMotion.pose(dive, time: dive.pickupAt + 0.16)?.frame, 12)
+        XCTAssertEqual(FieldingMotion.pose(dive, time: dive.pickupAt + 0.29)?.frame, 15)
+    }
+
+    func testPivotAndCutoffKeepTheCatchFacingUntilTheGloveIsSecured() throws {
+        for scenario in [FieldVerificationScenario.doublePlay, .relay] {
+            let play = try scenario.make()
+            let transfer = try XCTUnwrap(FieldSpriteAnimation.throwsIn(play).last)
+            let duration = transfer.releaseAt - transfer.caughtAt
+            let start = transfer.caughtAt + min(0.10, duration * 0.25)
+            let end = transfer.releaseAt - min(0.20, duration * 0.50)
+            func pose(_ t: Double) -> FieldSpriteMotion {
+                FieldSpriteAnimation.motion(play, index: transfer.fielder, time: t)
+            }
+            let kind: FieldThrowTransfer = scenario == .doublePlay ? .pivot : .cutoff
+            let early = pose(start + (end - start) * 0.15)
+            XCTAssertEqual(early.throwTransfer, kind)
+            XCTAssertEqual(early.facing, pose(transfer.caughtAt).facing)
+            XCTAssertEqual(kind.turnProgress(early.progress), 0)
+            XCTAssertEqual(pose(end - 0.001).facing, pose(end + 0.001).facing)
+            let load = pose((end + transfer.releaseAt) / 2)
+            XCTAssertEqual(load.stage, .windup)
+            XCTAssertLessThan(load.progress, 0.5)
+            XCTAssertEqual(pose(transfer.releaseAt).stage, .release)
+        }
+    }
+
+    func testRecordedDoublePlantsOnFirstWithoutReversingTheStride() throws {
+        let play = try doubleForCorner()
+        let runner = try XCTUnwrap(play.runners.first { $0.from == 0 })
+        let at = try XCTUnwrap(runner.arrival(at: 1))
+        var previous = 0.0
+        for tick in -60...60 {
+            let t = at + Double(tick) / 120
+            let sample = FieldSpriteAnimation.runner(runner, play: play, time: t)
+            XCTAssertEqual(sample.point, FieldNode.sample(runner.nodes, at: t))
+            XCTAssertGreaterThan(sample.motion.gait, previous)
+            previous = sample.motion.gait
+            if tick == 0 {
+                XCTAssertEqual(sample.motion.runnerPose, .turn)
+                XCTAssertEqual(Int((sample.motion.gait * 6 / .pi).rounded()) % 6, 2)
+                XCTAssertNil(FieldSpriteAnimation.runner(runner, play: play, time: t, reduced: true).motion.runnerStride)
             }
         }
     }
