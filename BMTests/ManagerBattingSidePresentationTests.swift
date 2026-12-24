@@ -3096,3 +3096,224 @@ extension ManagerBattingSidePresentationTests {
         XCTAssertNil(WalkAdvance(batter: "c", before: trace.beforeRunners, after: trace.afterRunners, scored: []))
     }
 }
+
+extension ManagerBattingSidePresentationTests {
+    func testReceivedPitchHasOneArrivalAndOneCompletionDuringReturn() throws {
+        for (key, rear, left, outcome) in [
+            ("back", true, false, "루킹 스트라이크"),
+            ("throw", false, false, "볼"), ("glove", false, true, "헛스윙")
+        ] {
+            let size = CGSize(width: 360, height: 360)
+            let scene = BallparkScene(size: size)
+            scene.configure(hand: "right", kit: 1, role: rear ? .batter : .pitcher,
+                appearance: PlayerAppearance.creationDefault.wearing(teamID: "pro-stars"), jerseyNumber: 24,
+                batterSide: left ? .left : .right, cast: InplayCast(batterLeft: left))
+            scene.enableLivePitch(reduced: false)
+            let view = SKView(frame: CGRect(origin: .zero, size: size))
+            view.presentScene(scene)
+            defer { view.presentScene(nil) }
+            scene.isPaused = true
+            let batter = try XCTUnwrap(scene.childNode(withName: "animatedBatter"))
+            let ball = try XCTUnwrap(scene.childNode(withName: "baseball"))
+            let initial = batter.position
+            var arrivals = 0, completions = 0
+            let flight = 0.8
+            let timeline = MatchInputTimeline(startedAt: ProcessInfo.processInfo.systemUptime + 30,
+                windup: 0.4, duration: flight / MatchDelivery.contactPhase)
+            let x = outcome == "볼" ? 0.12 : 0.58
+            if rear {
+                XCTAssertTrue(scene.demonstrate(reduceMotion: false, x: x, y: 0.65,
+                    matchJudgment: true, inputTimeline: timeline))
+            } else {
+                XCTAssertTrue(scene.demonstrate(reduceMotion: false, flightDuration: flight, x: x, y: 0.65,
+                    outcome: outcome, matchJudgment: true, onArrival: { arrivals += 1 }, completion: { completions += 1 }))
+            }
+            // Drive both cameras from an explicit release, independent of the speed of PNG encoding.
+            scene.advanceDelivery(at: timeline.releaseAt)
+            var trace: [[Double]] = []
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let sheet = UIGraphicsImageRenderer(size: CGSize(width: 10 * size.width, height: 6 * size.height), format: format)
+            let data = sheet.pngData { context in
+                context.cgContext.interpolationQuality = .none
+                for tick in 0..<60 {
+                    autoreleasepool {
+                        let elapsed = tick == 59 ? 2.04 : Double(tick) / 30
+                        if tick == 0 { scene.advanceDelivery(at: timeline.contactAt - 0.03) }
+                        if rear && tick == 0 {
+                            scene.finishBat(action: "watch", outcome: outcome, reduced: false, matchJudgment: true,
+                                onArrival: { arrivals += 1 }, completion: { completions += 1 })
+                        }
+                        scene.advanceDelivery(at: timeline.contactAt + elapsed + 0.00001)
+                        XCTAssertEqual(arrivals, 1)
+                        XCTAssertEqual(completions, 0)
+                        if tick == 31 {
+                            let returning = scene.childNode(withName: "catcherReturnBall")
+                            XCTAssertEqual(returning?.isHidden, false)
+                            XCTAssertTrue(ball.isHidden)
+                            XCTAssertTrue((scene.childNode(withName: "receivedBaseball") as? SKSpriteNode)?.texture === PixelBaseball.location)
+                        }
+                        if tick == 59 { XCTAssertNil(scene.childNode(withName: "catcherReturnBall")) }
+                        trace.append([elapsed, Double(arrivals), Double(completions), ball.position.x, ball.position.y,
+                            ball.isHidden ? 1 : 0, batter.position.x, batter.position.y])
+                        guard let image = view.texture(from: scene, crop: CGRect(origin: .zero, size: size))?.cgImage()
+                        else { XCTFail("Missing plate frame"); return }
+                        UIImage(cgImage: image).draw(in: CGRect(x: CGFloat(tick % 10) * size.width,
+                            y: CGFloat(tick / 10) * size.height, width: size.width, height: size.height))
+                    }
+                }
+            }
+            scene.advanceDelivery(at: timeline.contactAt + 2.09)
+            XCTAssertEqual(completions, 0)
+            scene.advanceDelivery(at: timeline.contactAt + 2.11)
+            scene.advanceDelivery(at: timeline.contactAt + 3)
+            XCTAssertEqual(completions, 1)
+            scene.cancelDelivery()
+            XCTAssertEqual(batter.position, initial)
+            XCTAssertEqual(trace.count, 60)
+            for (label, bytes, type) in [("sequence", data, "public.png"), ("clock", try JSONEncoder().encode(trace), "public.json")] {
+                let capture = XCTAttachment(data: bytes, uniformTypeIdentifier: type)
+                capture.name = "\(label)-\(key)"
+                capture.lifetime = .keepAlways
+                add(capture)
+            }
+        }
+    }
+}
+
+extension ManagerBattingSidePresentationTests {
+    func testIntermediateCatchAndResetUseTheSameRecordedNextPitch() async throws {
+        var game = try game(recorded: true)
+        for _ in 0..<200 where !game.complete {
+            try ManagerMatchEngine.advancePlateAppearance(&game, capturePresentation: true)
+            if let event = game.events.last, event.pitches.count > 1, event.pitches.first == .ball { break }
+        }
+        let restored = try JSONDecoder().decode(ManagerMatchGame.self, from: JSONEncoder().encode(game))
+        let event = try XCTUnwrap(restored.events.last)
+        XCTAssertGreaterThan(event.pitches.count, 1)
+        XCTAssertEqual(event.pitches.first, .ball)
+        let offset = 0.90
+        let firstCall = ManagerSpectatorPlayback.pitchFrame(of: event, elapsed: offset + 0.40)
+        XCTAssertNotNil(PlateReturn.replay(event, pitch: firstCall, reduced: false)?.flight)
+        XCTAssertNil(PlateReturn.replay(event, pitch: firstCall, reduced: true))
+        let next = ManagerSpectatorPlayback.pitchFrame(of: event, elapsed: 1.62)
+        XCTAssertNil(PlateReturn.replay(event, pitch: next, reduced: false))
+        let terminal = ManagerSpectatorPlayback.pitchFrame(of: event, elapsed: ManagerSpectatorPlayback.pitchSequenceOffset(of: event) + 0.4)
+        XCTAssertNil(PlateReturn.replay(event, pitch: terminal, reduced: false))
+        let start = CGPoint(x: 178, y: 420)
+        let glove = CGPoint(x: 182, y: 322)
+        func location(_ time: Double) -> CGPoint? {
+            let sample = ManagerSpectatorPlayback.pitchFrame(of: event, elapsed: offset + time)
+            return PlateReturn.replay(event, pitch: sample, reduced: false)?.ball(from: start, to: glove, rise: -32)
+        }
+        let atCatch = try XCTUnwrap(location(0.4))
+        XCTAssertNil(location(0.72))
+        XCTAssertNil(location(0.18))
+        for speed in [1, 2, 4] {
+            var position: CGPoint?
+            for step in 0...(24 / speed) { position = location(Double(step * speed) / 60) }
+            XCTAssertEqual(position, atCatch)
+            XCTAssertEqual(location(0.4), atCatch)
+        }
+        let windowScene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let previous = windowScene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: windowScene)
+        var prepared = false
+        func frame(_ time: Double) -> some View {
+            ManagerInplaySceneView(game: restored, event: event, elapsed: max(0, time + offset - ManagerSpectatorPlayback.pitchSequenceOffset(of: event)), width: 360,
+                managedTeamID: restored.home.teamID,
+                pitch: ManagerSpectatorPlayback.pitchFrame(of: event, elapsed: offset + time),
+                onPitchPreparationCompleted: { prepared = $0 == event.number })
+                .frame(width: 360, height: 540)
+        }
+        let host = UIHostingController(rootView: frame(-0.6))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; previous?.makeKey() }
+        for _ in 0..<100 where !prepared { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertTrue(prepared)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let size = CGSize(width: 360, height: 540)
+        let tile = UIGraphicsImageRenderer(size: size, format: format)
+        var samples: [UIImage] = []
+        for tick in 0..<60 {
+            let time = Double(tick - 18) / 30
+            host.rootView = frame(time)
+            host.view.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(36))
+            samples.append(tile.image { _ in
+                let bounds = host.view.safeAreaLayoutGuide.layoutFrame
+                let rect = host.view.bounds.offsetBy(dx: 180 - bounds.midX, dy: 270 - bounds.midY)
+                host.view.drawHierarchy(in: rect, afterScreenUpdates: true)
+            })
+        }
+        let sheet = UIGraphicsImageRenderer(size: CGSize(width: 3600, height: 3240), format: format)
+        let png = sheet.pngData { _ in
+            for (i, sample) in samples.enumerated() {
+                sample.draw(at: CGPoint(x: (i % 10) * 360, y: (i / 10) * 540))
+            }
+        }
+        let shot = XCTAttachment(data: png, uniformTypeIdentifier: "public.png")
+        shot.name = "manager-reset"; shot.lifetime = .keepAlways; add(shot)
+        XCTAssertEqual(restored, game)
+    }
+}
+
+extension ManagerBattingSidePresentationTests {
+    func testThrowBackRequiresAnOrdinaryLivePitchAndSamePlate() throws {
+        for name in ["볼", "루킹 스트라이크", "헛스윙"] {
+            XCTAssertTrue(PlateReturn.eligible(outcome: name, reduced: false, live: true, regular: true))
+            XCTAssertFalse(PlateReturn.eligible(outcome: name, reduced: true, live: true, regular: true))
+            XCTAssertFalse(PlateReturn.eligible(outcome: name, reduced: false, live: false, regular: true))
+            XCTAssertFalse(PlateReturn.eligible(outcome: name, reduced: false, live: true, regular: false))
+        }
+        for name in ["볼넷", "삼진", "안타", "홈런", "범타", "파울", "사구", "낫아웃", "폭투"] {
+            XCTAssertFalse(PlateReturn.eligible(outcome: name, reduced: false, live: true, regular: true))
+        }
+    }
+
+    func testReturnFlightStartsAtTheHandAndEndsBeforeTheNextWindup() throws {
+        for compact in [true, false] {
+            let start = CGPoint(x: 8, y: 75)
+            let target = CGPoint(x: 78, y: 21)
+            let release = compact ? 0.31 : 0.83
+            let caught = compact ? 0.59 : 1.48
+            func point(_ t: Double) -> CGPoint? {
+                PlateReturn(age: t, compact: compact).ball(from: start, to: target, rise: -20)
+            }
+            XCTAssertNil(point(release - 0.01))
+            XCTAssertEqual(point(release), start)
+            XCTAssertLessThan(try XCTUnwrap(point((release + caught) / 2)).y, 48)
+            let end = try XCTUnwrap(point(caught - 0.00001))
+            XCTAssertEqual(end.x, target.x, accuracy: 0.01)
+            XCTAssertEqual(end.y, target.y, accuracy: 0.01)
+            XCTAssertNil(point(caught))
+            XCTAssertNil(point(compact ? 0.7 : 2.1))
+        }
+    }
+
+    func testCancellingReturnRemovesTheBallAndDoesNotCompleteAPitch() throws {
+        for hand in ["left", "right"] {
+            let scene = BallparkScene(size: CGSize(width: 360, height: 360))
+            scene.configure(hand: hand, kit: 1, role: .pitcher)
+            scene.enableLivePitch(reduced: false)
+            var completions = 0
+            XCTAssertTrue(scene.demonstrate(reduceMotion: false, flightDuration: 0.5,
+                outcome: "볼", preparedRelease: true, matchJudgment: true, completion: { completions += 1 }))
+            let now = ProcessInfo.processInfo.systemUptime + 0.51
+            scene.advanceDelivery(at: now)
+            scene.advanceDelivery(at: now + 1)
+            let returning = try XCTUnwrap(scene.childNode(withName: "catcherReturnBall"))
+            XCTAssertFalse(returning.isHidden)
+            scene.advanceDelivery(at: now + 1.479)
+            let gloveX = hand == "left" ? 0.42 : 0.58
+            XCTAssertEqual(returning.position.x / scene.size.width, gloveX, accuracy: 0.002)
+            XCTAssertEqual(1 - returning.position.y / scene.size.height, 0.655, accuracy: 0.003)
+            scene.cancelDelivery()
+            scene.advanceDelivery(at: now + 3)
+            XCTAssertNil(scene.childNode(withName: "catcherReturnBall"))
+            XCTAssertEqual(completions, 0)
+        }
+    }
+}

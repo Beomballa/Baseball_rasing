@@ -475,3 +475,60 @@ struct HitRunFrame: Equatable {
         return table
     }
 }
+
+/// Uses the time left in the existing receipt. This never starts or resolves a pitch.
+struct PlateReturn {
+    let age: Double
+    let compact: Bool
+    private var lift: Double { compact ? 0.19 : 0.55 }
+    private var release: Double { compact ? 0.31 : 0.83 }
+    private var caught: Double { compact ? 0.59 : 1.48 }
+
+    static func eligible(outcome: String?, reduced: Bool, live: Bool, regular: Bool) -> Bool {
+        live && !reduced && regular && (outcome == "볼" || outcome == "루킹 스트라이크" || outcome == "헛스윙")
+    }
+
+    static func replay(_ event: ManagerMatchEvent?, pitch: ManagerSpectatorPlayback.PitchFrame?,
+                       reduced: Bool) -> Self? {
+        guard !reduced, let event, event.presentation != nil, let pitch,
+              event.pitches.indices.contains(pitch.index), pitch.index < event.pitches.count - 1,
+              let age = pitch.callAge(in: event) else { return nil }
+        switch event.pitches[pitch.index] {
+        case .ball, .calledStrike, .swingingStrike: return Self(age: age, compact: true)
+        case .foul, .inPlay: return nil
+        }
+    }
+
+    private func smooth(_ value: Double) -> Double {
+        let t = min(1, max(0, value))
+        return t * t * (3 - 2 * t)
+    }
+    var gather: Double { smooth((age - lift) / (release - lift)) }
+    var relax: Double { smooth((age - release) / (compact ? 0.23 : 0.36)) }
+    var give: Double {
+        let span = compact ? 0.05 : 0.14
+        return smooth((age - caught + span * 0.35) / span) * (1 - smooth((age - caught) / (2 * span)))
+    }
+    var flight: Double? {
+        guard age >= release, age < caught else { return nil }
+        return (age - release) / (caught - release)
+    }
+
+    func ball(from start: CGPoint, to target: CGPoint, rise: CGFloat) -> CGPoint? {
+        guard let t = flight else { return nil }
+        return CGPoint(x: start.x + (target.x - start.x) * t,
+                       y: start.y + (target.y - start.y) * t + 4 * t * (1 - t) * rise)
+    }
+
+    static let catcherFrames: [FieldSpriteMotion] = [
+        .init(facing: .north, stage: .gather, progress: 1, willThrow: true),
+        .init(facing: .north, stage: .windup, progress: 0.7),
+        .init(facing: .north, stage: .release, progress: 1),
+        .init(facing: .north, stage: .followThrough, progress: 0.64),
+        .init(facing: .north, stage: .catchBall)
+    ]
+    var catcher: FieldSpriteMotion? {
+        guard age >= 0.14 else { return nil }
+        return Self.catcherFrames[age < 0.21 ? 0 : age < 0.29 ? 1 : age < 0.36 ? 2 : age < 0.51 ? 3 : 4]
+    }
+}

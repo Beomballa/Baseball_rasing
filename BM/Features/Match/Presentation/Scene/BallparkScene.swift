@@ -195,6 +195,7 @@ import SwiftUI
         advancePitcherFlight(at: now)
         advanceBatFinish(at: now)
         advanceTake(at: now)
+        advanceReturn(at: now)
         advanceContactFlight(at: now)
         advanceFoulFlight(at: now)
         completeReceipt(at: now)
@@ -332,6 +333,7 @@ import SwiftUI
                         reduced: flight.reduced, arrival: flight.arrival, completion: flight.completion, startedAt: now)
                 } else {
                     finishPitch(outcome: flight.outcome, foulBunt: flight.foulBunt, reduced: flight.reduced, now: now)
+                    startReturn(flight.outcome, reduced: flight.reduced, now: now)
                     pitchReceipt = (now + flight.receipt, flight.completion)
                     flight.arrival?()
                 }
@@ -391,6 +393,7 @@ import SwiftUI
                 } else if finish.outcome != "파울" && !failedCatch && !bodyHit {
                     ball.isHidden = true
                 }
+                startReturn(finish.outcome, reduced: finish.reduced, now: now)
                 pitchReceipt = (
                     now + finish.receipt,
                     { [weak self] in
@@ -468,6 +471,7 @@ import SwiftUI
     /// 포구 대기가 끝나면 등록된 완료 알림 함수을 한 번 호출한다.
     private func completeReceipt(at now: Double) {
         if let receipt = pitchReceipt, now >= receipt.deadline {
+            clearReturn()
             pitchReceipt = nil
             // 판정 확인 뒤 투수는 세트 자세로 복귀한다. 같은 타석의 타격 마무리는 따로 유지한다.
             preparationPhase = 0
@@ -839,6 +843,89 @@ import SwiftUI
         outcome == "볼" || outcome == "루킹 스트라이크" || outcome == "볼넷"
     }
 
+    private var normalReceipt = false
+    private var returnAt: Double?
+    private let returnBall = SKSpriteNode(texture: PixelBaseball.texture)
+    private let throwingArm = SKShapeNode()
+
+    private func startReturn(_ outcome: String?, reduced: Bool, now: Double) {
+        guard PlateReturn.eligible(outcome: outcome, reduced: reduced, live: livePitch,
+                                   regular: normalReceipt && !failedCatch && !bodyHit) else { return }
+        returnAt = now
+        returnBall.name = "catcherReturnBall"
+        returnBall.zPosition = 7
+        returnBall.isHidden = true
+        addChild(returnBall)
+    }
+
+    private func clearReturn() {
+        guard returnAt != nil else { return }
+        returnAt = nil
+        returnBall.removeFromParent()
+        throwingArm.removeFromParent()
+        if role == .pitcher {
+            catcher.position = point(0.5, 0.41)
+            catcher.texture = catcherFrames[0]
+            mitt.texture = mittFrames[0]
+            mitt.position = point(hand == "left" ? 0.45 : 0.55, 0.475)
+            elbow.removeFromParent()
+            sleeve.removeFromParent()
+        }
+        pitcher.position = pointForPitcher()
+    }
+
+    private func pointForPitcher() -> CGPoint {
+        let pose = PitcherPresentationPose(role: role, frame: 0, hand: hand)
+        return point(pose.foot.x, pose.foot.y)
+    }
+
+    private func advanceReturn(at now: Double) {
+        guard let start = returnAt else { return }
+        let pass = PlateReturn(age: now - start, compact: false)
+        guard pass.age >= PlateTake.callDelay else { return }
+        receivedBall.texture = PixelBaseball.location
+        let rear = role == .batter
+        // The close pitcher camera is mirrored for a left-hander. Keep the glove on the open side.
+        let side = hand == "left" ? -1.0 : 1.0
+        let target = rear ? point(0.5 + side * 0.018, 0.30) : point(0.5 + side * 0.08, 0.655)
+        let release = rear ? point(0.54, 1.03) : point(0.459, 0.372)
+        if !rear {
+            let (shock, settle) = PlateTake.recoil(pass.age)
+            let load = pass.gather - pass.relax
+            let center = point(0.505 + 0.031 * pass.gather, 0.439 + 0.022 * pass.gather)
+            catcher.position = point(0.5 - load * 0.008, 0.41 - load * 0.01)
+            reachMitt(to: CGPoint(x: destination.x + (center.x - destination.x) * settle,
+                                  y: destination.y + (center.y - destination.y) * settle - size.height * shock * 0.014),
+                      shock: shock)
+            if pass.gather > 0 && pass.relax < 1 {
+                let arm = CGMutablePath()
+                arm.move(to: point(0.48, 0.416))
+                arm.addLine(to: point(0.467 - load * 0.018, 0.449 - load * 0.033))
+                arm.addLine(to: point(0.505 - 0.046 * pass.gather + 0.032 * pass.relax,
+                                      0.439 - 0.067 * pass.gather + 0.08 * pass.relax))
+                throwingArm.strokeColor = sleeve.strokeColor
+                throwingArm.lineWidth = size.width * 0.015
+                throwingArm.lineCap = .round
+                throwingArm.lineJoin = .round
+                throwingArm.zPosition = 2.3
+                throwingArm.path = arm
+                if throwingArm.parent == nil { addChild(throwingArm) }
+            } else { throwingArm.removeFromParent() }
+        }
+        if let position = pass.ball(from: release, to: target, rise: size.height * (rear ? 0.084 : 0.155)),
+           let p = pass.flight {
+            let edge = size.width * (rear ? 0.030 - p * 0.016 : 0.015 + p * 0.011)
+            returnBall.size = CGSize(width: edge, height: edge)
+            // The catcher and pitcher line up in this camera. Arc past the open shoulder, clear of the cap.
+            let offset = rear ? 0 : side * size.width * 0.043 * 4 * p * (1 - p)
+            returnBall.position = CGPoint(x: position.x - offset, y: position.y)
+            returnBall.isHidden = false
+        } else { returnBall.isHidden = true }
+        let foot = pointForPitcher()
+        pitcher.position = CGPoint(x: foot.x, y: foot.y - size.height * 0.005 * pass.give)
+        if pass.age >= 1.83 { clearReturn() }
+    }
+
     private var takeReaction: (arrival: Double, walk: Bool)?
     private var sideTakes: [SKTexture] = []
     private let looseBat = SKShapeNode()
@@ -887,7 +974,7 @@ import SwiftUI
         let age = now - reaction.arrival
         let take = PlateTake.received(age, walk: reaction.walk, left: swingLook?.left ?? (batterSide == .left))
         drawTake(take)
-        if role == .pitcher {
+        if role == .pitcher, returnAt == nil {
             let (shock, settle) = PlateTake.recoil(age)
             if age >= PlateTake.callDelay, receivedBall.texture !== PixelBaseball.location {
                 receivedBall.texture = PixelBaseball.location
@@ -979,6 +1066,8 @@ import SwiftUI
         GameSound.shared.stop()
         strikeAt = nil
         takeReaction = nil
+        normalReceipt = false
+        clearReturn()
         looseBat.removeFromParent()
         elbow.removeFromParent()
         sleeve.removeFromParent()
@@ -1056,6 +1145,7 @@ import SwiftUI
         cancelDelivery()
         pitchReduced = reduceMotion
         lastSet = manualPreparation ? preparedProgress : 0
+        normalReceipt = matchJudgment && pitchEvent == nil
         failedCatch = pitchEvent?.observation != nil
         bodyHit = pitchEvent?.kind == .hitByPitch
         destination = arrivalPoint(x: x, y: y)
@@ -1183,6 +1273,7 @@ import SwiftUI
         fieldPlay: MatchDetailedPlay? = nil, homeRun: MatchHomeRun? = nil, pitchEvent: MatchPitchEvent? = nil, onArrival: (@MainActor () -> Void)? = nil,
         completion: @escaping @MainActor () -> Void
     ) {
+        normalReceipt = matchJudgment && pitchEvent == nil
         failedCatch = pitchEvent?.observation != nil
         bodyHit = pitchEvent?.kind == .hitByPitch
         let now = ProcessInfo.processInfo.systemUptime

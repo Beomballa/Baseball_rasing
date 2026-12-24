@@ -363,6 +363,16 @@ import SwiftUI
                 }
             }
             if let pitch, pitch.phase == .flight { drawPitchBall(context, size: size, progress: pitch.localProgress, releasePoint: releasePoint) }
+            if isPrepared, let pass = ballReturn {
+                let target = InplayFieldProjection.point(positions[0], size: size)
+                let glove = CGPoint(x: target.x + size.width * 0.008,
+                                    y: target.y - 12 * InplayFieldProjection.actorScale(positions[0], size: size))
+                let hand = pitchContact(in: size)
+                let origin = CGPoint(x: hand.x + size.width * 0.014, y: hand.y - size.width * 0.016)
+                if let point = pass.ball(from: origin, to: glove, rise: -size.width * 0.112) {
+                    PixelBaseball.draw(in: context, at: point, diameter: max(5, size.width * 0.015))
+                }
+            }
             if let follow { InplayFoulTrace.draw(follow, in: context, field: size) }
         }
         .frame(height: max(1, width) / fieldLayout.aspectRatio)
@@ -418,6 +428,10 @@ import SwiftUI
     private var watching: Bool { batterResult == .ball || batterResult == .calledStrike }
     private var usesBuntArt: Bool { isBunt && (reduceMotion || !watching) }
 
+    private var ballReturn: PlateReturn? {
+        PlateReturn.replay(event, pitch: pitch, reduced: reduceMotion)
+    }
+
     private var receiveAge: Double? {
         guard !reduceMotion, watching, let event else { return nil }
         return pitch?.callAge(in: event)
@@ -429,6 +443,7 @@ import SwiftUI
             if pitch.phase == .flight { return .init(facing: .south, stage: .followThrough, progress: pitch.localProgress) }
         }
         if index == 1 {
+            if let motion = ballReturn?.catcher { return motion }
             if let age = receiveAge { return ManagerBatterPresentation.catcher(age: age) }
             if !reduceMotion, watching, pitch?.phase == .flight {
                 return .init(facing: .north, stage: .catchBall, progress: 0.49 * (pitch?.localProgress ?? 0))
@@ -519,7 +534,7 @@ import SwiftUI
         switch pitch.phase {
         case .ready: phase = reduceMotion ? 0 : pitch.localProgress
         case .flight: phase = reduceMotion ? 1 : 1 + pitch.localProgress
-        default: phase = 2
+        default: phase = (ballReturn?.age ?? 0) >= 0.44 ? 0 : 2
         }
         var layer = context
         layer.fill(Path(ellipseIn: CGRect(x: mound.x - 7 * scale, y: mound.y - scale, width: 14 * scale, height: 3 * scale)),
@@ -533,6 +548,7 @@ import SwiftUI
             layer.translateBy(x: 0, y: lean * mound.y)
             layer.scaleBy(x: 1, y: 1 - lean)
         }
+        if let pass = ballReturn { layer.translateBy(x: 0, y: pass.give * 1.5 * scale) }
         layer.draw(Image(uiImage: art.image(at: phase)).interpolation(.none), in: rect)
         return art.origin(in: rect)
     }
@@ -628,7 +644,8 @@ import SwiftUI
                 : [.init(facing: .south, stage: .ready)]
             let preparation = index < 2 ? [] : FielderReadiness.frames.map { FielderReadiness.preparing(index, frame: $0) }
             let receive = index == 1 ? [0.18, 0.39, 0.61].map { ManagerBatterPresentation.catcher(age: $0) } : []
-            for motion in motions + preparation + receive {
+            let returns = index == 1 ? PlateReturn.catcherFrames : []
+            for motion in motions + preparation + receive + returns {
                 collect(point: positions[index], motion: motion, teamOwn: ownFielding,
                         own: ownFielding && index == 0, number: number, kind: kind,
                         colors: InplayColors(cast.defense[position]?.appearance))
