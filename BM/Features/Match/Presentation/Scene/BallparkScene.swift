@@ -43,6 +43,7 @@ import SwiftUI
     private var contactAt = 0.0
     private struct PendingBatDecision {
         let animatesSwing: Bool
+        let watching: Bool
         var reachedContact = false
         var turnPhase = 1.7
     }
@@ -193,6 +194,7 @@ import SwiftUI
         advancePendingBatDecision(at: now)
         advancePitcherFlight(at: now)
         advanceBatFinish(at: now)
+        advanceTake(at: now)
         advanceContactFlight(at: now)
         advanceFoulFlight(at: now)
         completeReceipt(at: now)
@@ -248,7 +250,12 @@ import SwiftUI
                     from: flight.start, to: flight.end, size: size, role: .batter, hand: hand, code: flight.code,
                     progress: t)
                 ball.setScale(0.35 + depth * 0.9)
-                if batFinish == nil && batRecovery == nil { batterMotion(min(1.7, max(0, (t - 0.48) / 0.52) * 1.7)) }
+                if !flight.reduced, swingLook != nil, !failedCatch, !bodyHit,
+                   batFinish?.action == "watch" || (batFinish == nil && (pendingBatDecision?.watching ?? true)) {
+                    drawTake(PlateTake.tracking(t, form: battingForm))
+                } else if batFinish == nil && batRecovery == nil {
+                    batterMotion(min(1.7, max(0, (t - 0.48) / 0.52) * 1.7))
+                }
                 if now >= timeline.contactAt {
                     batterFlight = nil
                     pitchStage = .received
@@ -291,7 +298,13 @@ import SwiftUI
             let swing = flight.fieldPlay != nil || flight.homeRun != nil
                 || ["헛스윙", "파울", "안타", "홈런", "범타"].contains(flight.outcome ?? "")
             animateSideTurn = swing && !bunt && !flight.reduced
-            if batRecovery == nil {
+            if !flight.reduced, !swing, !bunt, !failedCatch, !bodyHit, Self.isTake(flight.outcome) {
+                drawTake(PlateTake.tracking(t, form: battingForm))
+                let p = min(1, t / 0.96)
+                let reach = p * p * (3 - 2 * p)
+                reachMitt(to: CGPoint(x: mittOrigin.x + (flight.end.x - mittOrigin.x) * reach,
+                                      y: mittOrigin.y + (flight.end.y - mittOrigin.y) * reach), shock: 0)
+            } else if batRecovery == nil {
                 if bunt && t >= 0.62 { batterPose(4) }
                 else { batterMotion(min(1.7, max(0, (t - 0.55) / 0.45) * 1.7)) }
             }
@@ -341,7 +354,11 @@ import SwiftUI
             let origin = swingImpact ?? MatchPresentation.batContact(action: finish.action)
             if finish.action != "watch" { batterPose(finish.action == "bunt" ? 5 : 2) }
             if finish.action == "swing" { batRecovery = now }
-            if finish.action == "watch" { batterPose(0) }
+            if finish.action == "watch" {
+                if !finish.reduced, !hit, !failedCatch, !bodyHit, Self.isTake(finish.outcome) || finish.outcome == "삼진" {
+                    takeReaction = (now, finish.outcome == "볼넷")
+                } else { batterPose(0) }
+            }
             if finish.play != nil || finish.homeRun != nil {
                 startContact(
                     finish.play, homeRun: finish.homeRun, origin: origin,
@@ -535,6 +552,10 @@ import SwiftUI
             BatterTurn.sheet, columns: 6, rows: 4, ownKit: style.uniformColor,
             teamColor: style.opponentUniformColor, style: style.opponentUniformStyle,
             mirrored: batterSide == .right, colors: opponent, finish: battingFinish) : []
+        sideTakes = role == .pitcher ? OpponentMotionArt.textures(
+            PlateTake.sideSheet, columns: 6, rows: 4, ownKit: style.uniformColor,
+            teamColor: style.opponentUniformColor, style: style.opponentUniformStyle,
+            mirrored: batterSide == .right, colors: opponent) : []
         catcherFrames = OpponentMotionArt.textures(
             "catcher-parts", columns: 2, rows: 2, ownKit: style.uniformColor, opponent: false,
             teamColor: role == .pitcher ? style.uniformColor : style.opponentUniformColor,
@@ -758,6 +779,7 @@ import SwiftUI
         MatchPitchProjection(role: role).scenePoint(x: x, y: y, size: size)
     }
     private func markArrival() {
+        receivedBall.texture = PixelBaseball.texture
         receivedBall.position = destination
         receivedBall.isHidden = failedCatch || bodyHit
     }
@@ -813,9 +835,96 @@ import SwiftUI
             y: (1 - pose.hand.y - pitcher.anchorPoint.y) * pitcher.size.height)
         return pitcher.convert(local, to: self)
     }
-    private func displaySwing(_ phase: Double) -> Bool {
+    private static func isTake(_ outcome: String?) -> Bool {
+        outcome == "볼" || outcome == "루킹 스트라이크" || outcome == "볼넷"
+    }
+
+    private var takeReaction: (arrival: Double, walk: Bool)?
+    private var sideTakes: [SKTexture] = []
+    private let looseBat = SKShapeNode()
+    private let elbow = SKShapeNode()
+    private let sleeve = SKShapeNode()
+    private var mittOrigin = CGPoint.zero
+
+    private func drawTake(_ take: PlateTake?) {
+        guard let take else { batterPose(0); return }
+        let left: Bool
+        let unit: CGFloat
+        if let look = swingLook {
+            left = look.left
+            unit = size.width * HitRunArt.closeUnit
+            guard displaySwing(0, take: take) else { batterPose(0); return }
+        } else if role == .pitcher, sideTakes.indices.contains(take.side) {
+            left = batterSide == .left
+            unit = size.width * 0.30 / 120
+            batterPose(0)
+            batter.texture = sideTakes[take.side]
+            if take.batAge != nil { batter.xScale = -1 }
+        } else {
+            batterPose(0)
+            return
+        }
+        if let path = take.wood(left: left, sideView: role == .pitcher) {
+            if looseBat.parent == nil {
+                looseBat.name = "walkBat"
+                looseBat.strokeColor = SKColor(red: 1, green: 0.73, blue: 0.35, alpha: 1)
+                looseBat.lineWidth = 5
+                looseBat.lineCap = .round
+                looseBat.zPosition = 2.8
+                addChild(looseBat)
+            }
+            looseBat.position = batter.position
+            looseBat.setScale(unit)
+            looseBat.path = path
+        }
+        let distance = unit * 71.5 * take.stride
+        batter.position.x += role == .pitcher ? -distance : distance
+        batter.position.y += distance * (role == .pitcher ? -0.3 : 0.14)
+    }
+
+    private func advanceTake(at now: Double) {
+        guard let reaction = takeReaction else { return }
+        let age = now - reaction.arrival
+        let take = PlateTake.received(age, walk: reaction.walk, left: swingLook?.left ?? (batterSide == .left))
+        drawTake(take)
+        if role == .pitcher {
+            let (shock, settle) = PlateTake.recoil(age)
+            if age >= PlateTake.callDelay, receivedBall.texture !== PixelBaseball.location {
+                receivedBall.texture = PixelBaseball.location
+            }
+            let center = point(0.505, 0.439)
+            let target = CGPoint(x: destination.x + (center.x - destination.x) * settle,
+                                 y: destination.y - size.height * 0.014 * shock + (center.y - destination.y) * settle)
+            reachMitt(to: target, shock: shock)
+        }
+        if take == nil || age >= 2 { takeReaction = nil }
+    }
+
+    private func reachMitt(to target: CGPoint, shock: Double) {
+        mitt.position = target
+        let shoulder = point(0.532, 0.414)
+        let joint = CGPoint(x: (shoulder.x + target.x) * 0.5 + size.width * 0.016,
+                            y: (shoulder.y + target.y) * 0.5 - size.height * (0.021 + shock * 0.009))
+        let arm = CGMutablePath()
+        arm.move(to: shoulder)
+        arm.addLine(to: joint)
+        arm.addLine(to: target)
+        for node in [elbow, sleeve] {
+            if node.parent == nil {
+                node.lineCap = .round
+                node.lineJoin = .round
+                node.zPosition = node === elbow ? 2.1 : 2.2
+                node.strokeColor = node === elbow ? .black : SKColor(red: 0.18, green: 0.25, blue: 0.39, alpha: 1)
+                node.lineWidth = size.width * (node === elbow ? 0.023 : 0.016)
+                addChild(node)
+            }
+            node.path = arm
+        }
+    }
+
+    private func displaySwing(_ phase: Double, take: PlateTake? = nil) -> Bool {
         guard let look = swingLook else { return false }
-        let frame = HitRunFrame.swing(left: look.left, phase: phase)
+        let frame = take?.pose(left: look.left) ?? HitRunFrame.swing(left: look.left, phase: phase)
         guard let art = HitRunArt.resolve(frame, appearance: look.appearance, number: look.number,
                                           form: battingForm, finish: battingFinish) else { return false }
         // The barrel, not the centre of the sheet, meets the existing contact point.
@@ -869,6 +978,10 @@ import SwiftUI
     func cancelDelivery() {
         GameSound.shared.stop()
         strikeAt = nil
+        takeReaction = nil
+        looseBat.removeFromParent()
+        elbow.removeFromParent()
+        sleeve.removeFromParent()
         if livePitch {
             setDefense(0)
             if role == .pitcher { BallparkArt.pose(plateUmpire, .plate, 0) }
@@ -981,6 +1094,8 @@ import SwiftUI
             if self.role == .pitcher && !["안타", "홈런", "범타"].contains(outcome ?? "") {
                 if reduceMotion {
                     self.mitt.position = self.destination
+                } else if Self.isTake(outcome), !self.failedCatch, !self.bodyHit {
+                    self.mittOrigin = self.mitt.position
                 } else {
                     self.mitt.run(.move(to: self.destination, duration: duration * 0.8))
                 }
@@ -1030,7 +1145,9 @@ import SwiftUI
                call == .strike || call == .strikeout { strikeAt = now + 0.08 }
             catcher.texture = catcherFrames[1]
             mitt.texture = mittFrames[1]
-            if !reduced {
+            if !reduced, Self.isTake(outcome) {
+                takeReaction = (now, outcome == "볼넷")
+            } else if !reduced {
                 mitt.run(.sequence([.moveBy(x: 0, y: -2, duration: 0.06), .moveBy(x: 0, y: 2, duration: 0.1)]))
             }
         }
@@ -1057,7 +1174,7 @@ import SwiftUI
             reduced: reduced, arrival: arrival, completion: completion)
     }
     func awaitBatDecision(action: String, reduced: Bool) {
-        pendingBatDecision = PendingBatDecision(animatesSwing: action == "swing" && !reduced)
+        pendingBatDecision = PendingBatDecision(animatesSwing: action == "swing" && !reduced, watching: action == "watch")
         receivedBall.isHidden = true
     }
 

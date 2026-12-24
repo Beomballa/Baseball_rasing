@@ -584,7 +584,9 @@ struct CareerGameView: View {
         }
         let id=UUID();commitID=id
         if player.role == .batter {
-            scene.awaitBatDecision(action: pending.attempt.input.rawValue, reduced: reduced)
+            // An expired batting input has no timing. Hold the take until the saved result arrives.
+            scene.awaitBatDecision(action: pending.control.timing == nil ? "watch" : pending.attempt.input.rawValue,
+                                   reduced: reduced)
         }
         commitTask=Task { @MainActor in
             defer {if commitID == id {commitID=nil;commitTask=nil}}

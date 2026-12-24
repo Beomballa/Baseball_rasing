@@ -56,6 +56,8 @@ ART_HASHES.update({
     'BM/Resources/MatchArt/pitcher-finish-c-back.png': '4e52fb761d8188e065f161c6d15d2ddd1ab777525bee275b66729dc4e4ce868d',
     'BM/Resources/MatchArt/pitcher-finish-c-front.png': 'fd5d3357aec516ea2d64d13d6485f5669f3ef68b69f9a12fc6112ad1c10efb18',
     'BM/Resources/MatchArt/pitcher-finish-c.json': '8d8d23ba355afe31d003ac431b124e376af2d8afd165b12fe6981caf90465026',
+    'BM/Resources/MatchArt/batter-take-v1.png': 'cbeb1f66cebe5ea66f2a13858d6afeb72a1a31052c34e20d67436cfce03fd121',
+    'BM/Resources/MatchArt/opponent-batter-take.png': '7f611ef863e977c57991084561eaae716822a94368da4efd22837545bc27ff21',
     'BM/Resources/MatchArt/batter-form-b.png': '1ce73f5938d0829d10e2a9d101a40b66c6bbd74905073c96f0afcd80c10e4b92',
     'BM/Resources/MatchArt/batter-form-c.png': '1a4788f50fda5905710336e780ef18a1efd9d7e799f7b4229a3c7d10e49efd48',
     'BM/Resources/MatchArt/pitcher-form-b-back.png': '0999f40078a720fc09d0af06969e0f0ebaab1fb13cfbbe82e244c0f2ebd178c8',

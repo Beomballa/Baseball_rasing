@@ -52,6 +52,23 @@ import SwiftUI
         return .swing(left: left, phase: BatterTurn.phase(phase, form: form, finish: finish))
     }
 
+    static func take(event: ManagerMatchEvent?, pitch: ManagerSpectatorPlayback.PitchFrame?,
+                     left: Bool, reduced: Bool, form: InplayForm) -> PlateTake? {
+        guard !reduced, let event, event.presentation != nil,
+              let pitch, event.pitches.indices.contains(pitch.index) else { return nil }
+        let result = event.pitches[pitch.index]
+        guard result == .ball || result == .calledStrike else { return nil }
+        if pitch.phase == .flight { return PlateTake.tracking(pitch.localProgress, form: form) }
+        guard let age = pitch.callAge(in: event) else { return nil }
+        let walk = pitch.index == event.pitches.count - 1 && result == .ball && event.outcome == .walk
+        return PlateTake.received(age, walk: walk, left: left)
+    }
+
+    static func catcher(age: Double) -> FieldSpriteMotion {
+        if age < 0.18 { return .init(facing: .north, stage: .catchBall, progress: 1) }
+        return .init(facing: .north, stage: .gather, progress: min(1, (age - 0.18) / 0.42))
+    }
+
     static func footY(frame: Int) -> Double { [496.0, 494, 503, 469, 496, 496][frame] }
 }
 
@@ -315,6 +332,10 @@ import SwiftUI
                     let umpire = ManagerBatterPresentation.umpireRect(behind: foot, side: battingSide, fieldWidth: size.width)
                     BallparkArt.draw(.plate, reduceMotion ? 0 : BallparkMotion.signal(age), in: context, rect: umpire)
                     layer.translateBy(x: size.width * windup.mitt.x * 0.27, y: -size.width * windup.mitt.y * 0.25)
+                    if let age = receiveAge {
+                        let recoil = PlateTake.recoil(age)
+                        layer.translateBy(x: 0, y: 2.6 * recoil.shock * InplayFieldProjection.actorScale(positions[index], size: size))
+                    }
                 }
                 guard isPrepared else { continue }
                 drawPreparedActor(layer, point: positions[index], motion: preparationMotion(index),
@@ -332,7 +353,9 @@ import SwiftUI
                           number: id.flatMap { batting.player($0)?.number } ?? index + 10, kind: "runner",
                           colors: InplayColors(id.flatMap { cast.runners[$0.uuidString]?.appearance }))
             }
-            if isPrepared { drawPreparedBatter(context, size: size) }
+            if isPrepared && !(event?.outcome == .walk && progress >= 1) {
+                drawPreparedBatter(context, size: size)
+            }
             if let pitch, pitch.phase == .flight { drawPitchBall(context, size: size, progress: pitch.localProgress, releasePoint: releasePoint) }
             if let follow { InplayFoulTrace.draw(follow, in: context, field: size) }
         }
@@ -386,12 +409,24 @@ import SwiftUI
         return "\(game.fixture.id):\(event?.number ?? -1):\(managedTeamID):\(batterID):\(batterKey):\(fielders):\(runners):\(defensiveAlignment.rawValue)" + individual
     }
 
+    private var watching: Bool { batterResult == .ball || batterResult == .calledStrike }
+    private var usesBuntArt: Bool { isBunt && (reduceMotion || !watching) }
+
+    private var receiveAge: Double? {
+        guard !reduceMotion, watching, let event else { return nil }
+        return pitch?.callAge(in: event)
+    }
+
     private func preparationMotion(_ index: Int) -> FieldSpriteMotion {
         if index == 0, let pitch {
             if pitch.phase == .ready { return .init(facing: .south, stage: .windup, progress: pitch.localProgress) }
             if pitch.phase == .flight { return .init(facing: .south, stage: .followThrough, progress: pitch.localProgress) }
         }
         if index == 1 {
+            if let age = receiveAge { return ManagerBatterPresentation.catcher(age: age) }
+            if !reduceMotion, watching, pitch?.phase == .flight {
+                return .init(facing: .north, stage: .catchBall, progress: 0.49 * (pitch?.localProgress ?? 0))
+            }
             let p = pitch?.phase == .flight ? max(0, ((pitch?.localProgress ?? 0) - 0.8) / 0.2)
                 : pitch?.phase == .call && batterResult != .foul ? 1 : 0
             return .init(facing: .north, stage: .catchBall, progress: p)
@@ -405,13 +440,22 @@ import SwiftUI
     }
 
     private func drawPreparedBatter(_ context: GraphicsContext, size: CGSize) {
-        if let readySwing {
+        if !usesBuntArt, let readySwing {
             let form = InplayForm.batting(batterID.uuidString)
             let finish = InplayForm.battingFinish(batterID.uuidString)
-            let pose = ManagerBatterPresentation.swing(pitch: pitch, result: batterResult,
+            let take = currentTake
+            let pose = take?.pose(left: battingSide == .left) ?? ManagerBatterPresentation.swing(pitch: pitch, result: batterResult,
                 left: battingSide == .left, reduced: reduceMotion, form: form, finish: finish)
             let art = pose.index == 0 ? readySwing : HitRunArt.resolve(pose, appearance: batterAppearance,
                 number: batterNumber, form: form, finish: finish) ?? readySwing
+            if let wood = take?.wood(left: battingSide == .left, sideView: false) {
+                var layer = context
+                let rect = batterRect(in: size, stationary: true)
+                layer.translateBy(x: rect.midX, y: rect.minY + rect.height * 133 / 144)
+                layer.scaleBy(x: rect.width / 160, y: -rect.width / 160)
+                layer.stroke(Path(wood), with: .color(.black), lineWidth: 7)
+                layer.stroke(Path(wood), with: .color(.orange), lineWidth: 4)
+            }
             context.draw(Image(uiImage: art.image).interpolation(.low), in: batterRect(in: size))
             return
         }
@@ -420,10 +464,20 @@ import SwiftUI
         context.draw(Image(uiImage: batterFrames[frame]).interpolation(.none), in: batterRect(in: size))
     }
 
-    private func batterRect(in size: CGSize) -> CGRect {
+    private var currentTake: PlateTake? {
+        ManagerBatterPresentation.take(event: event, pitch: pitch, left: battingSide == .left,
+            reduced: reduceMotion, form: .batting(batterID.uuidString))
+    }
+
+    private func batterRect(in size: CGSize, stationary: Bool = false) -> CGRect {
         let stance = ManagerBatterPresentation.stance(for: battingSide)
         let foot = InplayFieldProjection.point(stance, size: size)
-        if !isBunt { return HitRunArt.rect(foot: foot, scale: InplayFieldProjection.actorScale(stance, size: size)) }
+        if !usesBuntArt {
+            let rect = HitRunArt.rect(foot: foot, scale: InplayFieldProjection.actorScale(stance, size: size))
+            guard !stationary, readySwing != nil, let take = currentTake else { return rect }
+            let step = take.stride * 71.5 * rect.width / 160
+            return rect.offsetBy(dx: step, dy: -step * 0.52)
+        }
         let edge = 44 * InplayFieldProjection.actorScale(stance, size: size)
         return CGRect(x: foot.x - edge * 0.5,
                       y: foot.y - edge * ManagerBatterPresentation.footY(frame: batterFrame) / 512,
@@ -434,7 +488,7 @@ import SwiftUI
         #if DEBUG
         if Bundle.main.bundleIdentifier == "dev.bm.career.performanceqa",
            ProcessInfo.processInfo.arguments.contains("-app-entry-verification"),
-           showsBatter, preparedKey == preparationKey, readySwing != nil || batterFrames.indices.contains(batterFrame) {
+           showsBatter, preparedKey == preparationKey, (!usesBuntArt && readySwing != nil) || batterFrames.indices.contains(batterFrame) {
             // Match the prepared Canvas size and the enclosing ZStack's bottom-leading alignment, outside its AX leaf.
             GeometryReader { area in
                 let rect = batterRect(in: area.size)
@@ -567,7 +621,8 @@ import SwiftUI
                 : index == 1 ? [0.0, 0.5, 1].map { FieldSpriteMotion(facing: .north, stage: .catchBall, progress: $0) }
                 : [.init(facing: .south, stage: .ready)]
             let preparation = index < 2 ? [] : FielderReadiness.frames.map { FielderReadiness.preparing(index, frame: $0) }
-            for motion in motions + preparation {
+            let receive = index == 1 ? [0.18, 0.39, 0.61].map { ManagerBatterPresentation.catcher(age: $0) } : []
+            for motion in motions + preparation + receive {
                 collect(point: positions[index], motion: motion, teamOwn: ownFielding,
                         own: ownFielding && index == 0, number: number, kind: kind,
                         colors: InplayColors(cast.defense[position]?.appearance))
@@ -582,10 +637,12 @@ import SwiftUI
         }
         let art = await FieldRasterArt.prepare(requests)
         guard !Task.isCancelled else { return }
-        let stance = includesBunt ? nil : HitRunArt.readySwing(left: battingSide == .left,
+        // A bunt instruction can still end on a watched pitch. Prepare both poses once per PA.
+        let needsStance = !includesBunt || event?.pitches.contains { $0 == .ball || $0 == .calledStrike } == true
+        let stance = !needsStance ? nil : HitRunArt.readySwing(left: battingSide == .left,
             appearance: batterAppearance, number: batterNumber, form: .batting(batterID.uuidString))
         let images: [UIImage]
-        if stance != nil { images = [] }
+        if !includesBunt, stance != nil { images = [] }
         else if let cached = Self.batterCache.object(forKey: batterKey as NSString) as? [UIImage] { images = cached }
         else {
             var prepared: [UIImage] = []

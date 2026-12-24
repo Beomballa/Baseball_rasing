@@ -79,7 +79,7 @@ enum MatchArt {
     static let names = ["batter-view-clean", "stadium-clean", "batter-actions", "pitcher-delivery-v2", "catcher-parts",
                         "grip-fastball", "grip-slider", "grip-changeup", "grips-extra", "inplay-stadium-arcade-v1", "inplay-stadium-wide-v240",
                         "batter-field-v52", "pitcher-field-v52", "opponent-pitcher-v52", "opponent-batter-v52",
-                        "batter-actions-v75", "pitcher-delivery-v75", "batting-practice-v75", "opponent-batter-v116", BatterTurn.sheet]
+                        "batter-actions-v75", "pitcher-delivery-v75", "batting-practice-v75", "opponent-batter-v116", BatterTurn.sheet, PlateTake.sideSheet]
     private static let images: [String: UIImage] = Dictionary(uniqueKeysWithValues: names.compactMap { name in
         guard let url = Bundle.main.url(forResource: name, withExtension: "png", subdirectory: "MatchArt"),
               let image = UIImage(contentsOfFile: url.path) else { return nil }
@@ -3561,6 +3561,24 @@ struct PitchLocationBoard: View {
         }
     }()
     static let texture: SKTexture = {let t=SKTexture(image:image);t.filteringMode = .nearest;return t}()
+    // Keep the pitch location visible when the closed mitt moves away.
+    static let location: SKTexture = {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let ring = UIGraphicsImageRenderer(size: CGSize(width: 12, height: 12), format: format).image { renderer in
+            let context = renderer.cgContext
+            let path = CGRect(x: 2, y: 2, width: 8, height: 8)
+            context.setLineWidth(3)
+            context.setStrokeColor(UIColor.black.withAlphaComponent(0.52).cgColor)
+            context.strokeEllipse(in: path)
+            context.setLineWidth(1.5)
+            context.setStrokeColor(UIColor.white.withAlphaComponent(0.86).cgColor)
+            context.strokeEllipse(in: path)
+        }
+        let texture = SKTexture(image: ring)
+        texture.filteringMode = .nearest
+        return texture
+    }()
     static func draw(in context: GraphicsContext, at point: CGPoint, diameter: CGFloat) {
         let transform=context.transform
         let scaleX=hypot(transform.a,transform.b),scaleY=hypot(transform.c,transform.d)
@@ -4879,8 +4897,10 @@ extension InplayReplay {
         }
         guard decoded else {return nil}
         let turn = name == BatterTurn.sheet ? BatterTurn.garment(frame) : nil
-        let shirt = turn?.shirt ?? torso(name,frame:frame), catcher=name == "catcher-parts", batter=name.hasPrefix("opponent-batter-")
-        let helmet = turn?.helmet ?? batterHelmet(frame:frame)
+        let take = name == PlateTake.sideSheet
+        let shirt = turn?.shirt ?? (take ? CGRect(x: 0.30, y: 0.41, width: 0.30, height: 0.20) : torso(name,frame:frame))
+        let catcher=name == "catcher-parts", batter=name.hasPrefix("opponent-batter-")
+        let helmet = turn?.helmet ?? (take ? CGRect(x: 0.30, y: 0.10, width: 0.43, height: 0.31) : batterHelmet(frame:frame))
         let head = batter ? helmet : CGRect(x: shirt.midX - 0.13, y: shirt.minY - 0.26, width: 0.26, height: 0.26)
         let pro = style?.pro != nil
         let garmentMirrored = pro && mirrored
@@ -4941,7 +4961,9 @@ extension InplayReplay {
             let capCenters: [[Double]] = name == "opponent-pitcher-v52"
                 ? [[0.49,0.19],[0.51,0.17],[0.56,0.22],[0.59,0.20],[0.64,0.26],[0.68,0.36],[0.66,0.33],[0.52,0.15]]
                 : [[0.58,0.25],[0.51,0.26],[0.38,0.28],[0.60,0.20],[0.51,0.27],[0.40,0.27]]
-            let cap: [Double] = turn.map { [Double($0.helmet.midX) + 0.075, Double($0.helmet.midY) - 0.035] } ?? capCenters[frame]
+            let cap: [Double] = turn != nil || take
+                ? [Double(helmet.midX) + 0.075, Double(helmet.midY) - 0.035]
+                : capCenters[frame]
             style.drawMark(at:CGPoint(x:cap[0]*Double(w),y:cap[1]*Double(h)),unit:1,mirrored:garmentMirrored,eligible:fabric,bytes:&data,width:w,height:h)
         }
         guard let provider=CGDataProvider(data:Data(data) as CFData),let image=CGImage(width:w,height:h,bitsPerComponent:8,bitsPerPixel:32,bytesPerRow:w*4,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGBitmapInfo(rawValue:format),provider:provider,decode:nil,shouldInterpolate:false,intent:.defaultIntent) else {return nil}

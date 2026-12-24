@@ -43,6 +43,13 @@ enum ManagerSpectatorPlayback {
         let caption: String
         let localProgress: Double
         var foulElapsed: Double? = nil
+
+        func callAge(in event: ManagerMatchEvent) -> Double? {
+            guard phase == .call else { return nil }
+            let duration = index == event.pitches.count - 1 ? ManagerSpectatorPlayback.duration(of: event)
+                : ManagerSpectatorPlayback.pitchSpan - ManagerSpectatorPlayback.pitchArrival
+            return localProgress * duration
+        }
     }
 
     private static let pitchSpan = 1.6

@@ -106,6 +106,70 @@ enum BatterTurn {
     }
 }
 
+/// Two camera sets share one display clock. No fourth-ball pose is exposed before the call.
+struct PlateTake {
+    static let sideSheet = "opponent-batter-take"
+    static let frames = 128...175
+    static let callDelay = 0.08
+    static let drop = 0.54
+    let rear: Int
+    let side: Int
+    var stride: Double = 0
+    var batAge: Double?
+
+    static func tracking(_ flight: Double, form: InplayForm) -> Self? {
+        let t = min(1, max(0, (flight - 0.39) / 0.61))
+        guard t > 0 else { return nil }
+        let p = BatterTurn.phase(0.75 + 0.95 * t, form: form, finish: nil)
+        let plant = min(1, max(0, (p - 0.75) / 0.95))
+        return Self(rear: Int((11 * plant).rounded()), side: Int((5 * plant).rounded()))
+    }
+
+    static func received(_ elapsed: Double, walk: Bool, left: Bool) -> Self? {
+        guard elapsed > callDelay else { return Self(rear: 11, side: 5) }
+        if !walk {
+            let t = (elapsed - callDelay) / 0.50
+            guard t < 1 else { return nil }
+            return Self(rear: 12 + Int(10 * t), side: 5 - Int(6 * t))
+        }
+        let age = elapsed - drop
+        if age < 0 {
+            let t = (elapsed - callDelay) / (drop - callDelay)
+            return Self(rear: 22 + min(11, Int(12 * t)), side: 6 + min(5, Int(6 * t)))
+        }
+        let phase = (age - (left ? 0.49 : 0.42)) * 1.19
+        // The first step opens the hips. Continue on the matching v02 relaxed stride.
+        let frame = age < 0.70 ? 34 + min(13, Int(age * 20)) : 59 + Int((phase - floor(phase)) * 16)
+        let travel = age < 0.66 ? age * age / 1.32 : age - 0.33
+        return Self(rear: frame, side: 12 + Int(age * 14) % 12, stride: travel, batAge: age)
+    }
+
+    func pose(left: Bool) -> HitRunFrame {
+        HitRunFrame(left: left, index: rear < 48 ? Self.frames.lowerBound + rear : rear)
+    }
+
+    // In local dot coordinates, y points up. The discarded bat stays at the box.
+    func wood(left: Bool, sideView: Bool) -> CGPath? {
+        guard let age = batAge else { return nil }
+        let p = min(1, age / 0.32)
+        let sign = left ? -1.0 : 1.0
+        let path = CGMutablePath()
+        let x = sideView ? -21.0 : -15.0
+        let y = sideView ? 47.0 : 69.0
+        path.move(to: CGPoint(x: sign * (x + 6 - 12 * p), y: (1 - p * p) * y + 2))
+        path.addLine(to: CGPoint(x: sign * (x - 32 - 12 * p), y: (1 - p * p) * (y - (sideView ? 35 : 7)) + 3))
+        return path
+    }
+
+    static func recoil(_ age: Double) -> (shock: Double, settle: Double) {
+        func eased(_ t: Double) -> Double {
+            let p = min(1, max(0, t))
+            return p * p * (3 - 2 * p)
+        }
+        return (eased(age / 0.10) * (1 - eased((age - 0.12) / 0.22)), eased((age - 0.21) / 0.36))
+    }
+}
+
 /// Atlas indices are display samples only. A seek anywhere in a saved play must give the same pose.
 struct HitRunFrame: Equatable {
     let left: Bool
@@ -282,6 +346,7 @@ struct HitRunFrame: Equatable {
     }
     private static let cache = NSCache<NSString, HitRunArt>()
     private static let sheet = loadSheet("batter-inplay-v09", rows: 28)
+    private static let take = loadSheet("batter-take-v1", rows: 12)
     private static let bunt = loadSheet("batter-bunt-exit", rows: 4)
     private static let compact = loadSheet("batter-form-b", rows: 4)
     private static let loaded = loadSheet("batter-form-c", rows: 4)
@@ -330,7 +395,8 @@ struct HitRunFrame: Equatable {
     static func resolve(_ frame: HitRunFrame, colors: InplayColors, number: Int, kit: Int,
                         style: GameUniformStyle?, form: InplayForm = .basic, finish: InplayForm? = nil) -> HitRunArt? {
         let isBunt = HitRunFrame.buntFrames.contains(frame.index)
-        guard (0...108).contains(frame.index) || isBunt else { return nil }
+        let isTake = PlateTake.frames.contains(frame.index)
+        guard (0...108).contains(frame.index) || isBunt || isTake else { return nil }
         // One row per hair/side pair. Both contact cells and the first step stay on v09.
         let prefix: [UInt8]? = switch frame.index < 12 ? form : .basic {
         case .basic: nil
@@ -343,15 +409,16 @@ struct HitRunFrame: Equatable {
         case .loaded: extended
         case nil: nil
         }
-        let partial = isBunt ? bunt : prefix ?? suffix
-        if isBunt && partial == nil { return nil }
+        let partial = isTake ? take : isBunt ? bunt : prefix ?? suffix
+        if (isBunt || isTake) && partial == nil { return nil }
         guard let sheet = partial ?? sheet else { return nil }
         let group = ((colors.cut ?? 0) >= 4 ? 2 : 0) + (frame.left ? 1 : 0)
         let variant = prefix != nil ? form : (suffix != nil ? finish : nil)
         let key = "\(variant?.rawValue ?? "-"):\(group):\(frame.index):\(colors.key):\(number):\(kit):\(style?.id ?? "")" as NSString
         if let value = cache.object(forKey: key) { return value }
         let palette = makePalette(colors: colors, number: number, kit: kit, style: style)
-        let row = partial == nil ? group * 7 + frame.index / 16 : group
+        let row = isTake ? group * 3 + (frame.index - PlateTake.frames.lowerBound) / 16
+            : partial == nil ? group * 7 + frame.index / 16 : group
         let start = row * 144 * 2560 + frame.index % 16 * 160
         // The sheet has one byte per pixel and the palette covers all 256 indices.
         var data = Data(count: 160 * 144 * MemoryLayout<UInt32>.stride)
