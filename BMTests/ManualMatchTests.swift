@@ -2605,3 +2605,31 @@ extension ManualMatchTests {
         XCTAssertTrue(art === reloaded)
     }
 }
+
+extension ManualMatchTests {
+    func testDirectBallFourFollowsOnlyItsOwnSavedBatterAndRunners() throws {
+        let container = try CareerStore.makeContainer(inMemory: true)
+        let (player, calendar, record) = try fixture(in: container.mainContext)
+        while try record.snapshot().canPrepareRunning {
+            _ = try CareerMatchStore.running(player: player, state: calendar, record: record, revision: record.revision, in: container.mainContext)
+        }
+        let initial = try record.snapshot()
+        for seed in 1...100 {
+            var state = initial
+            state.random = UInt64(seed)
+            state.balls = 3
+            let before = state
+            try state.advance(.watch, control: ManualMatchInput())
+            guard state.lastManual?.outcome == "볼넷", state.lastManual?.pitchEventSequence == nil else { continue }
+            let saved = try JSONDecoder().decode(CareerMatch.self, from: JSONEncoder().encode(state))
+            let walk = try XCTUnwrap(WalkAdvance.manual(before: before, after: saved))
+            let index = try XCTUnwrap(before.playerRecords?.plateTrace?.count)
+            XCTAssertEqual(walk.legs.first?.id, saved.playerRecords?.plateTrace?[index].batter)
+            XCTAssertEqual(walk.legs.first?.to, 1)
+            XCTAssertNil(WalkAdvance.manual(before: saved, after: saved))
+            XCTAssertEqual(state, saved)
+            return
+        }
+        XCTFail("No manual fourth ball in the controlled sample")
+    }
+}

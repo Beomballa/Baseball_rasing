@@ -121,6 +121,7 @@ struct CareerGameView: View {
 
     @State private var visualSnapshot: CareerMatch?
     @State private var presenting = false
+    @State private var walkPlayback: (advance: WalkAdvance, start: TimeInterval)?
     @State private var foulFollow: InplayFoulTrace.Flight?
     @State private var activePitchEvent: MatchPitchEvent?
     @State private var catchComparison: MatchPitchEvent?
@@ -634,7 +635,8 @@ struct CareerGameView: View {
                 let pitchEvent = updated.lastManual?.pitchEventSequence.flatMap { sequence in
                     updated.pitchEvents?.events.first { $0.sequence == sequence && $0.direct }
                 }
-                let fieldPlay=homeRun == nil ? pitchEvent?.play ?? added.first { $0.ownBatter || $0.ownParticipation || (player.role == .pitcher && $0.half == previous.half) } : nil
+                let walk = pitchEvent == nil ? WalkAdvance.manual(before: previous, after: updated) : nil
+                let fieldPlay=homeRun == nil && walk == nil ? pitchEvent?.play ?? added.first { $0.ownBatter || $0.ownParticipation || (player.role == .pitcher && $0.half == previous.half) } : nil
                 activePitchEvent = pitchEvent
                 fieldPreparation?.cancel();fieldPreparation=nil
                 let inplay=homeRun.map {InplayReplay.homeRun($0)} ?? fieldPlay.map {InplayReplay.field($0)}
@@ -682,7 +684,15 @@ struct CareerGameView: View {
                         } else {
                             let announce: @MainActor () -> Void = {
                                 judgment = result
-                                arrivedSnapshot = pitchEvent.map { $0.after.displayMatch(updated) } ?? updated
+                                if let advance = walk, !reduced, !runningVoiceOver {
+                                    var shown = previous
+                                    shown.balls = 0
+                                    shown.strikes = 0
+                                    arrivedSnapshot = shown
+                                    walkPlayback = (advance, ProcessInfo.processInfo.systemUptime)
+                                } else {
+                                    arrivedSnapshot = pitchEvent.map { $0.after.displayMatch(updated) } ?? updated
+                                }
                                 pulse = MatchPresentation.countPulse(result.outcome)
                                 pulseAt = Date()
                                 GameSound.shared.announce(outcome: result.outcome)
@@ -696,6 +706,7 @@ struct CareerGameView: View {
                     }
                     let showResult: @MainActor () -> Void = {
                         guard fieldPlay == nil && homeRun == nil else {return}
+                        walkPlayback = nil
                         foulFollow = nil
                         judgment = nil;presenting = false; visualSnapshot = nil; arrivedSnapshot = nil; activePitchEvent = nil
                     }
@@ -707,7 +718,7 @@ struct CareerGameView: View {
                         if !started { showCall(); showResult() }
                     } else {
                         // Saved fair contact drives the barrel motion; localized multi-base labels are not contact flags.
-                        scene.finishBat(action: result.action, outcome: pitchEvent?.kind == .foulBunt ? "파울" : added.contains(where: \.ownBatter) ? "안타" : result.outcome,
+                        scene.finishBat(action: result.action, outcome: pitchEvent?.kind == .foulBunt ? "파울" : walk == nil && added.contains(where: \.ownBatter) ? "안타" : result.outcome,
                                         reduced: reduced, matchJudgment: true, fieldPlay:contact, homeRun:homeRun, pitchEvent:pitchEvent, onArrival: showCall, completion: showResult)
                     }
                 }
@@ -725,6 +736,7 @@ struct CareerGameView: View {
     }
     private func cancelInput() {
         liveCutEventID = nil; instant = nil
+        walkPlayback = nil
         foulFollow = nil
         pitchCameraTask?.cancel(); pitchCameraTask = nil; activePitchEvent = nil; activeRunningEvent = nil
         fieldPreparation?.cancel();fieldPreparation=nil
@@ -1642,7 +1654,14 @@ struct CareerGameView: View {
                     }
                 }
                 .overlay {
-                    if let flight = foulFollow, let before = visualSnapshot {
+                    if !reduced, !runningVoiceOver, let walkPlayback, let before = visualSnapshot {
+                        let diamond = walkField(walkPlayback.advance, match: before)
+                        TimelineView(.animation(minimumInterval: 1.0 / 30)) { _ in
+                            let age = ProcessInfo.processInfo.systemUptime - walkPlayback.start
+                            if age >= WalkAdvance.cut { diamond.frame(at: age) }
+                        }
+                        .allowsHitTesting(false)
+                    } else if let flight = foulFollow, let before = visualSnapshot {
                         foulField(flight, match: before).allowsHitTesting(false)
                     }
                 }
@@ -1659,6 +1678,19 @@ struct CareerGameView: View {
             return InplayIdentity(id: player.id.uuidString, appearance: look, number: player.jerseyNumber)
         }
     }
+    private func walkField(_ advance: WalkAdvance, match: CareerMatch) -> CareerWalkDiamond {
+        let look = renderAppearance
+        let away = match.half.isMultiple(of: 2)
+        var cast = InplayCast.career(match, half: match.half, order: away ? match.awayOrder : match.homeOrder,
+                                     runners: [], own: look, number: player.jerseyNumber, live: true)
+        for runner in InplayBaseRunner.career(match, own: look, name: player.name, number: player.jerseyNumber) {
+            cast.runners[runner.athlete.id] = runner.athlete
+        }
+        cast.runners[advance.legs[0].id] = pitchBatter(match)
+        return CareerWalkDiamond(advance: advance, stadium: stadium, look: look, cast: cast,
+            defending: !match.offense, left: player.role == .pitcher ? opponentSide == .left : cast.batterLeft == true)
+    }
+
     private func foulField(_ flight: InplayFoulTrace.Flight, match: CareerMatch) -> some View {
         let look = renderAppearance
         let cast = InplayCast.career(match, half: match.half, order: match.half.isMultiple(of: 2) ? match.awayOrder : match.homeOrder,
@@ -3320,6 +3352,47 @@ private struct OpponentStarCallout: View {
 }
 
 /// A cut to the live diamond, using only the lineup and bases from before this pitch.
+@MainActor struct CareerWalkDiamond {
+    let advance: WalkAdvance
+    let stadium: StadiumIdentity
+    let look: PlayerAppearance
+    let cast: InplayCast
+    let defending: Bool
+    let left: Bool
+
+    func frame(at age: Double) -> some View {
+        Canvas { context, viewport in
+            let field = CGSize(width: viewport.width, height: viewport.width * 1.5)
+            let zoom = max(1.25, viewport.height / field.height)
+            let focus = min(field.height * zoom - viewport.height, field.height * zoom * 0.65 - viewport.height * 0.5)
+            context.translateBy(x: viewport.width * (1 - zoom) / 2, y: -max(0, focus))
+            context.scaleBy(x: zoom, y: zoom)
+            _ = InplayStadiumArt.draw(in: context, size: field, stadium: stadium)
+            drawDefense(in: context, size: field, age: age)
+            advance.draw(in: context, size: field, age: age, cast: cast,
+                         look: look, defending: defending, left: left)
+        }
+        .clipped()
+    }
+
+    private func drawDefense(in context: GraphicsContext, size: CGSize, age: Double) {
+        func actor(_ id: InplayIdentity?, at point: FieldPoint, kind: String, own: Bool) {
+            let colors = InplayColors(id?.appearance)
+            let motion = FieldSpriteMotion(facing: kind == "fielder" ? .south : .north, stage: .ready)
+            FieldRasterArt.draw(in: context, at: InplayFieldProjection.point(point, size: size),
+                scale: InplayFieldProjection.actorScale(point, size: size),
+                motion: InplayFieldProjection.motion(motion, at: point, size: size), kind: kind,
+                kit: own ? look.uniformColor : look.opponentUniformColor, skin: colors.skin, hair: colors.hair,
+                number: id?.number ?? -1, left: false, selected: false, out: false,
+                style: own ? look.uniformStyle : look.opponentUniformStyle, cut: colors.cut)
+        }
+        for (index, point) in advance.fielders(DetailedFieldRules.positions, age: age).enumerated() {
+            actor(cast.defense[DetailedFieldRules.names[index]], at: point,
+                  kind: index == 1 ? "catcher" : "fielder", own: defending)
+        }
+    }
+}
+
 private struct CareerFoulField: View {
     let flight: InplayFoulTrace.Flight
     let layout: InplayFieldLayout

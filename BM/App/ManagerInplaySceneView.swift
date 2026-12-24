@@ -314,7 +314,8 @@ import SwiftUI
                         y: size.height * 0.128, width: size.width * 0.26, height: size.width * 0.042))
                 }
             }
-            let positions = fielderPositions
+            let award = WalkAdvance.spectator(event, pitch: pitch, reduced: reduceMotion)
+            let positions = award?.fielders(fielderPositions, age: elapsed) ?? fielderPositions
             var releasePoint: CGPoint?
             for index in positions.indices {
                 if index == 0, let pitch, preparingPitch, isPrepared, let preparedPitcher {
@@ -343,18 +344,23 @@ import SwiftUI
                           number: id.flatMap { defending.player($0)?.number } ?? index + 1, kind: index == 1 ? "catcher" : "fielder",
                           colors: InplayColors(cast.defense[position]?.appearance))
             }
-            let bases = event.map { progress >= 1 && $0.presentation != nil ? $0.basesAfter : $0.basesBefore } ?? game.bases
-            for (index, id) in bases.enumerated() where isPrepared && id != nil {
-                var runner = context
-                let step = windup.lead(index + 1) * size.width * 0.018
-                runner.translateBy(x: step, y: index == 0 ? step * 0.56 : abs(step) * 0.56)
-                drawPreparedActor(runner, point: DetailedFieldRules.bases[index + 1], motion: FieldSpriteAnimation.lead(at: index + 1),
-                          size: size, teamOwn: !ownFielding, own: false,
-                          number: id.flatMap { batting.player($0)?.number } ?? index + 10, kind: "runner",
-                          colors: InplayColors(id.flatMap { cast.runners[$0.uuidString]?.appearance }))
-            }
-            if isPrepared && !(event?.outcome == .walk && progress >= 1) {
-                drawPreparedBatter(context, size: size)
+            if let award, isPrepared {
+                award.draw(in: context, size: size, age: elapsed, cast: cast, look: appearance,
+                           defending: ownFielding, left: battingSide == .left)
+            } else {
+                let bases = event.map { progress >= 1 && $0.presentation != nil ? $0.basesAfter : $0.basesBefore } ?? game.bases
+                for (index, id) in bases.enumerated() where isPrepared && id != nil {
+                    var runner = context
+                    let step = windup.lead(index + 1) * size.width * 0.018
+                    runner.translateBy(x: step, y: index == 0 ? step * 0.56 : abs(step) * 0.56)
+                    drawPreparedActor(runner, point: DetailedFieldRules.bases[index + 1], motion: FieldSpriteAnimation.lead(at: index + 1),
+                              size: size, teamOwn: !ownFielding, own: false,
+                              number: id.flatMap { batting.player($0)?.number } ?? index + 10, kind: "runner",
+                              colors: InplayColors(id.flatMap { cast.runners[$0.uuidString]?.appearance }))
+                }
+                if isPrepared && !(event?.outcome == .walk && progress >= 1) {
+                    drawPreparedBatter(context, size: size)
+                }
             }
             if let pitch, pitch.phase == .flight { drawPitchBall(context, size: size, progress: pitch.localProgress, releasePoint: releasePoint) }
             if let follow { InplayFoulTrace.draw(follow, in: context, field: size) }

@@ -2888,3 +2888,211 @@ extension ManagerBattingSidePresentationTests {
         }
     }
 }
+
+extension ManagerBattingSidePresentationTests {
+    func testAwardedBaseReplayKeepsTheTwoSecondReceiptForBothCameras() throws {
+        for (key, rear, left, outcome) in [
+            ("box-right", true, false, "볼넷"), ("box-left", true, true, "볼넷"),
+            ("mound", false, false, "볼넷")
+        ] {
+            let size = CGSize(width: 360, height: 360)
+            let scene = BallparkScene(size: size)
+            scene.configure(hand: "right", kit: 1, role: rear ? .batter : .pitcher,
+                appearance: PlayerAppearance.creationDefault.wearing(teamID: "pro-stars"), jerseyNumber: 24,
+                batterSide: left ? .left : .right, cast: InplayCast(batterLeft: left))
+            scene.enableLivePitch(reduced: false)
+            let view = SKView(frame: CGRect(origin: .zero, size: size))
+            view.presentScene(scene)
+            defer { view.presentScene(nil) }
+            scene.isPaused = true
+            let batter = try XCTUnwrap(scene.childNode(withName: "animatedBatter"))
+            let ball = try XCTUnwrap(scene.childNode(withName: "baseball"))
+            let initial = batter.position
+            var arrivals = 0, completions = 0
+            let flight = 0.8
+            let timeline = MatchInputTimeline(startedAt: ProcessInfo.processInfo.systemUptime + 30,
+                windup: 0.4, duration: flight / MatchDelivery.contactPhase)
+            let x = outcome == "볼" ? 0.12 : 0.58
+            if rear {
+                XCTAssertTrue(scene.demonstrate(reduceMotion: false, x: x, y: 0.65,
+                    matchJudgment: true, inputTimeline: timeline))
+            } else {
+                XCTAssertTrue(scene.demonstrate(reduceMotion: false, flightDuration: flight, x: x, y: 0.65,
+                    outcome: outcome, matchJudgment: true, onArrival: { arrivals += 1 }, completion: { completions += 1 }))
+            }
+            // Drive both cameras from an explicit release, independent of the speed of PNG encoding.
+            scene.advanceDelivery(at: timeline.releaseAt)
+            var trace: [[Double]] = []
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let walk = try XCTUnwrap(WalkAdvance(batter: "24", before: [nil, nil, nil], after: ["24", nil, nil], scored: []))
+            let look = PlayerAppearance.creationDefault.wearing(teamID: "pro-stars")
+            var cast = InplayCast(batterLeft: left)
+            cast.runners["24"] = InplayIdentity(id: "24", appearance: look, number: 24)
+            let diamond = CareerWalkDiamond(advance: walk, stadium: StadiumIdentity(homeTeamID: "pro-stars"),
+                look: look, cast: cast, defending: !rear, left: left)
+            let sheet = UIGraphicsImageRenderer(size: CGSize(width: 10 * size.width, height: 6 * size.height), format: format)
+            let data = sheet.pngData { context in
+                context.cgContext.interpolationQuality = .none
+                for tick in 0..<60 {
+                    autoreleasepool {
+                        let elapsed = tick == 59 ? 2.04 : Double(tick) / 30
+                        if tick == 0 { scene.advanceDelivery(at: timeline.contactAt - 0.03) }
+                        if rear && tick == 0 {
+                            scene.finishBat(action: "watch", outcome: outcome, reduced: false, matchJudgment: true,
+                                onArrival: { arrivals += 1 }, completion: { completions += 1 })
+                        }
+                        scene.advanceDelivery(at: timeline.contactAt + elapsed + 0.00001)
+                        XCTAssertEqual(arrivals, 1)
+                        XCTAssertEqual(completions, 0)
+                        trace.append([elapsed, Double(arrivals), Double(completions), ball.position.x, ball.position.y,
+                            ball.isHidden ? 1 : 0, batter.position.x, batter.position.y])
+                        guard let image = view.texture(from: scene, crop: CGRect(origin: .zero, size: size))?.cgImage()
+                        else { XCTFail("Missing plate frame"); return }
+                        var frame = UIImage(cgImage: image)
+                        if elapsed >= WalkAdvance.cut {
+                            let render = ImageRenderer(content: diamond.frame(at: elapsed).frame(width: 360, height: 360))
+                            guard let field = render.uiImage else { XCTFail("Missing walk field"); return }
+                            frame = field
+                        }
+                        frame.draw(in: CGRect(x: CGFloat(tick % 10) * size.width,
+                            y: CGFloat(tick / 10) * size.height, width: size.width, height: size.height))
+                    }
+                }
+            }
+            scene.advanceDelivery(at: timeline.contactAt + 2.09)
+            XCTAssertEqual(completions, 0)
+            scene.advanceDelivery(at: timeline.contactAt + 2.11)
+            scene.advanceDelivery(at: timeline.contactAt + 3)
+            XCTAssertEqual(completions, 1)
+            scene.cancelDelivery()
+            XCTAssertEqual(batter.position, initial)
+            XCTAssertEqual(trace.count, 60)
+            for (label, bytes, type) in [("sequence", data, "public.png"), ("clock", try JSONEncoder().encode(trace), "public.json")] {
+                let capture = XCTAttachment(data: bytes, uniformTypeIdentifier: type)
+                capture.name = "\(label)-\(key)"
+                capture.lifetime = .keepAlways
+                add(capture)
+            }
+        }
+    }
+}
+
+extension ManagerBattingSidePresentationTests {
+    func testForcedWalkReplaysFromTheLastBallThroughHomeAndFirst() async throws {
+        let initial = try game(recorded: true)
+        var game = initial
+        for seed in 17...48 {
+            game = try ManagerMatchEngine.make(fixture: initial.fixture, home: initial.home, away: initial.away,
+                                               rules: initial.rules, seed: UInt64(seed))
+            for _ in 0..<240 where !game.complete {
+                try ManagerMatchEngine.advancePlateAppearance(&game, capturePresentation: true)
+                if game.events.last?.outcome == .walk, game.events.last?.scored.count == 1 { break }
+            }
+            if game.events.last?.outcome == .walk, game.events.last?.scored.count == 1 { break }
+        }
+        let restored = try JSONDecoder().decode(ManagerMatchGame.self, from: JSONEncoder().encode(game))
+        let event = try XCTUnwrap(restored.events.last)
+        XCTAssertEqual(event.outcome, .walk)
+        XCTAssertEqual(event.pitches.last, .ball)
+        XCTAssertEqual(event.basesAfter.first ?? nil, event.batterID)
+        XCTAssertEqual(event.scored.first, event.basesBefore[2])
+        XCTAssertEqual(event.scored.count, 1)
+        let offset = ManagerSpectatorPlayback.pitchSequenceOffset(of: event)
+        func walk(_ time: Double, reduced: Bool = false) -> WalkAdvance? {
+            WalkAdvance.spectator(event, pitch: ManagerSpectatorPlayback.pitchFrame(of: event, elapsed: offset + time),
+                                  reduced: reduced)
+        }
+        XCTAssertNil(walk(-1.5))
+        XCTAssertNil(walk(0.65))
+        XCTAssertNil(walk(1.33, reduced: true))
+        XCTAssertEqual(walk(1.33)?.legs.map(\.to), [1, 2, 3, 4])
+        XCTAssertNil(walk(2.01))
+        let windowScene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let previous = windowScene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: windowScene)
+        var prepared = false
+        func frame(_ time: Double) -> some View {
+            ManagerInplaySceneView(game: restored, event: event, elapsed: max(0, time), width: 360,
+                managedTeamID: restored.home.teamID,
+                pitch: ManagerSpectatorPlayback.pitchFrame(of: event, elapsed: offset + time),
+                onPitchPreparationCompleted: { prepared = $0 == event.number })
+                .frame(width: 360, height: 540)
+        }
+        let host = UIHostingController(rootView: frame(-0.6))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; previous?.makeKey() }
+        for _ in 0..<100 where !prepared { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertTrue(prepared)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let size = CGSize(width: 360, height: 540)
+        let tile = UIGraphicsImageRenderer(size: size, format: format)
+        var samples: [UIImage] = []
+        for tick in 0..<60 {
+            let time = tick == 59 ? ManagerSpectatorPlayback.duration(of: event) : Double(tick) / 30
+            host.rootView = frame(time)
+            host.view.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(36))
+            samples.append(tile.image { _ in
+                let bounds = host.view.safeAreaLayoutGuide.layoutFrame
+                let rect = host.view.bounds.offsetBy(dx: 180 - bounds.midX, dy: 270 - bounds.midY)
+                host.view.drawHierarchy(in: rect, afterScreenUpdates: true)
+            })
+        }
+        let sheet = UIGraphicsImageRenderer(size: CGSize(width: 3600, height: 3240), format: format)
+        let png = sheet.pngData { _ in
+            for (i, sample) in samples.enumerated() {
+                sample.draw(at: CGPoint(x: (i % 10) * 360, y: (i / 10) * 540))
+            }
+        }
+        let shot = XCTAttachment(data: png, uniformTypeIdentifier: "public.png")
+        shot.name = "manager-force"; shot.lifetime = .keepAlways; add(shot)
+        XCTAssertEqual(restored, game)
+    }
+}
+
+extension ManagerBattingSidePresentationTests {
+    func testWalkCarriesOnlyTheRecordedForceChainForAllOccupancies() throws {
+        let endings: [[String?]] = [
+            ["b", nil, nil], ["b", "1", nil], ["b", "2", nil], ["b", "1", "2"],
+            ["b", nil, "3"], ["b", "1", "3"], ["b", "2", "3"], ["b", "1", "2"]
+        ]
+        for (mask, after) in endings.enumerated() {
+            let before: [String?] = (0..<3).map { mask & (1 << $0) == 0 ? nil : String($0 + 1) }
+            let goals = mask == 7 ? ["3"] : []
+            let walk = try XCTUnwrap(WalkAdvance(batter: "b", before: before, after: after, scored: goals))
+            XCTAssertEqual(walk.legs.count, mask.nonzeroBitCount + 1)
+            for leg in walk.legs {
+                for left in [false, true] {
+                    let end = DetailedFieldRules.bases[leg.to]
+                    var distance = Double.infinity
+                    for frame in 27...60 {
+                        let foot = WalkAdvance.sample(leg, age: Double(frame) / 30, left: left).0
+                        XCTAssertLessThanOrEqual(foot.distance(to: end), distance + 0.0001)
+                        distance = foot.distance(to: end)
+                        if leg.from == leg.to { XCTAssertEqual(foot, end) }
+                        if leg.to == 4 && frame < 60 { XCTAssertGreaterThan(distance, 0) }
+                    }
+                    XCTAssertEqual(distance, 0, accuracy: 0.001)
+                }
+            }
+        }
+    }
+
+    func testWalkRequiresMatchingLedgerIdentityAndIgnoresLaterCpuTurns() throws {
+        let trace = MatchPlateTrace(half: 1, order: 12, batter: "b", pitcher: "p", result: "볼넷", outsBefore: 0,
+            beforeHome: 1, beforeAway: 1, beforeRunners: ["a", nil, "c"], scoring: [], afterHalf: 1,
+            afterOuts: 0, home: 1, away: 1, homeOrder: 13, awayOrder: 10, afterRunners: ["b", "a", "c"])
+        var other = trace
+        other.result = "삼진"
+        let walk = try XCTUnwrap(WalkAdvance.recorded(in: [other, trace, other], start: 1, half: 1, order: 12))
+        XCTAssertEqual(walk.legs.map(\.to), [1, 2, 3])
+        XCTAssertNil(WalkAdvance.recorded(in: [other, trace], start: 0, half: 1, order: 12))
+        XCTAssertNil(WalkAdvance.recorded(in: [trace], start: 0, half: 1, order: 3))
+        XCTAssertNil(WalkAdvance.recorded(in: [], start: 0, half: 1, order: 12))
+        XCTAssertNil(WalkAdvance(batter: "b", before: trace.beforeRunners, after: ["b", "a", nil], scored: ["c"]))
+        XCTAssertNil(WalkAdvance(batter: "c", before: trace.beforeRunners, after: trace.afterRunners, scored: []))
+    }
+}

@@ -4989,3 +4989,95 @@ extension InplayReplay {
         return result
     }
 }
+
+/// A walk has no batted-ball path. Only animate the identities in this plate appearance.
+@MainActor struct WalkAdvance {
+    struct Leg: Equatable {
+        let id: String
+        let from: Int
+        let to: Int
+    }
+    let legs: [Leg]
+    static let cut = 0.90
+
+    init?(batter: String, before: [String?], after: [String?], scored: [String]) {
+        guard before.count == 3, after.count == 3, after[0] == batter else { return nil }
+        var moves = [Leg(id: batter, from: 0, to: 1)]
+        var forced = true
+        for index in before.indices {
+            guard let id = before[index] else { forced = false; continue }
+            moves.append(Leg(id: id, from: index + 1, to: index + (forced ? 2 : 1)))
+        }
+        guard Set(moves.map(\.id)).count == moves.count,
+              moves.filter({ $0.to == 4 }).map(\.id) == scored,
+              (1...3).map({ base in moves.first { $0.to == base }?.id }) == after else { return nil }
+        legs = moves
+    }
+
+    // A direct command can also resolve later CPU turns before returning to the camera.
+    static func manual(before: CareerMatch, after: CareerMatch) -> Self? {
+        guard after.lastManual?.outcome == "볼넷", let start = before.playerRecords?.plateTrace?.count,
+              let trace = after.playerRecords?.plateTrace else { return nil }
+        return recorded(in: trace, start: start, half: before.half,
+                        order: before.half.isMultiple(of: 2) ? before.awayOrder : before.homeOrder)
+    }
+
+    static func recorded(in trace: [MatchPlateTrace], start: Int, half: Int, order: Int) -> Self? {
+        guard trace.indices.contains(start) else { return nil }
+        let play = trace[start]
+        guard play.half == half, play.order == order, play.result == "볼넷" else { return nil }
+        return Self(batter: play.batter, before: play.beforeRunners, after: play.afterRunners,
+                    scored: play.scoring.map(\.id))
+    }
+
+    static func spectator(_ event: ManagerMatchEvent?, pitch: ManagerSpectatorPlayback.PitchFrame?,
+                          reduced: Bool) -> Self? {
+        guard !reduced, let event, let scene = event.presentation, scene.play == nil,
+              event.outcome == .walk, event.pitches.last == .ball, let pitch,
+              pitch.index == event.pitches.count - 1, let age = pitch.callAge(in: event),
+              age >= cut, age < scene.stopAt else { return nil }
+        return Self(batter: event.batterID.uuidString, before: event.basesBefore.map { $0?.uuidString },
+                    after: event.basesAfter.map { $0?.uuidString }, scored: event.scored.map(\.uuidString))
+    }
+
+    static func sample(_ leg: Leg, age: Double, left: Bool) -> (FieldPoint, FieldSpriteMotion) {
+        let end = DetailedFieldRules.bases[leg.to]
+        if leg.from == leg.to { return (end, FieldSpriteAnimation.lead(at: leg.to)) }
+        let start = leg.from == 0 ? ManagerBatterPresentation.stance(for: left ? .left : .right)
+            : DetailedFieldRules.bases[leg.from]
+        let arrival = leg.to == 4 ? 2.0 : 1.89 - Double(leg.from) * 0.055
+        let t = min(1, max(0, (age - cut) / (arrival - cut)))
+        if t == 1 && leg.to < 4 { return (end, FieldSpriteAnimation.lead(at: leg.to)) }
+        let travel = t + 0.52 * t * (1 - t) * (2 * t - 1)
+        let point = start.towards(end, fraction: travel)
+        let stride = FieldRunnerStride(distance: start.distance(to: point), weight: 0.74)
+        let facing = FieldFacing.direction(dx: end.x - start.x, dy: end.y - start.y)
+        return (point, .init(facing: facing, stage: .run, gait: stride.angle, runnerPose: .stride))
+    }
+
+    func fielders(_ original: [FieldPoint], age: Double) -> [FieldPoint] {
+        var positions = original
+        let t = min(1, max(0, (age - Self.cut) / 0.54))
+        for (base, index) in [(1, 2), (3, 4)] where legs.contains(where: { $0.to == base && $0.from != base }) {
+            let point = original[index]
+            guard point.distance(to: DetailedFieldRules.bases[base]) < 6 else { continue }
+            positions[index].y += 6 * t * t * (3 - 2 * t)
+        }
+        return positions
+    }
+
+    func draw(in context: GraphicsContext, size: CGSize, age: Double, cast: InplayCast,
+              look: PlayerAppearance, defending: Bool, left: Bool) {
+        for leg in legs {
+            let (point, motion) = Self.sample(leg, age: age, left: left)
+            let id = cast.runners[leg.id]
+            let colors = InplayColors(id?.appearance)
+            FieldRasterArt.draw(in: context, at: InplayFieldProjection.point(point, size: size),
+                scale: InplayFieldProjection.actorScale(point, size: size),
+                motion: InplayFieldProjection.motion(motion, at: point, size: size), kind: "runner",
+                kit: defending ? look.opponentUniformColor : look.uniformColor, skin: colors.skin, hair: colors.hair,
+                number: id?.number ?? -1, left: false, selected: false, out: false,
+                style: defending ? look.opponentUniformStyle : look.uniformStyle, cut: colors.cut)
+        }
+    }
+}
