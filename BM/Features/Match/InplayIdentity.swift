@@ -45,6 +45,35 @@ struct InplayIdentity: Equatable {
         return Self(id: id, appearance: look.wearing(teamID: teamID, away: away), number: nil)
     }
 
+    /// The official slot includes substitutions. Old games can have just the NPC roster.
+    static func opponentAtPlate(in match: CareerMatch) -> String? {
+        guard match.ownPitcherActive, !match.completed, !match.offense else { return nil }
+        if let team = match.playerRecords?.homeTeam(batting: match.half), team.lineup.count == 9,
+           !team.pitching.isEmpty {
+            let relief = match.currentPitcherIndex(home: !match.isHome) > 0
+            let id = team.batterID(order: match.benchOrder, relief: relief)
+            if !id.isEmpty { return id }
+        }
+        guard let batter = match.npcBatter else { return nil }
+        let id = batter.position == "P" ? (match.opponentPitcher?.id ?? batter.id) : batter.id
+        return id.isEmpty ? nil : id
+    }
+
+    static func opponentName(_ id: String, in match: CareerMatch) -> String {
+        if let pitcher = match.opponentPitcher, pitcher.id == id { return pitcher.displayName }
+        if let batter = match.npcAttack?.team(home: !match.isHome).batters.first(where: { $0.id == id }) {
+            return batter.displayName
+        }
+        return match.benchName(id, careerName: "상대 타자")
+    }
+
+    static func opposingBatter(_ id: String?, teamID: String?, away: Bool) -> Self {
+        guard let id, !id.isEmpty else {
+            return Self(id: "", appearance: PlayerAppearance().wearing(teamID: teamID, away: away), number: nil)
+        }
+        return career(id, teamID: teamID ?? "", away: away)
+    }
+
     /// The batting camera stays open while the career player leads off first base.
     /// Read the next hitter from this game's lineup, including any pinch hitter.
     static func teammateAtPlate(in match: CareerMatch) -> String? {

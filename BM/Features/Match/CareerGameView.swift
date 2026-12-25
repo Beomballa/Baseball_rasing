@@ -325,7 +325,9 @@ struct CareerGameView: View {
         let rival = displayedOpponentID
         let pitcherID = player.role == .pitcher ? player.id.uuidString : rival
         let batterID = player.role == .pitcher ? rival : (teammate?.id ?? player.id.uuidString)
-        let opponent = rival.map { InplayColors(InplayIdentity.career($0, teamID: look.opponentUniformTeamID ?? "").appearance) }
+        let opponent = player.role == .pitcher
+            ? InplayColors(InplayIdentity.opposingBatter(rival, teamID: look.opponentUniformTeamID, away: !look.uniformAway).appearance)
+            : rival.map { InplayColors(InplayIdentity.career($0, teamID: look.opponentUniformTeamID ?? "").appearance) }
         let cast = snapshot.map {
             InplayCast.career($0, half: $0.half, order: $0.half.isMultiple(of: 2) ? $0.awayOrder : $0.homeOrder,
                               runners: [], own: look, number: player.jerseyNumber, live: true)
@@ -1583,11 +1585,11 @@ struct CareerGameView: View {
     }
     private func liveOpponentID(_ match: CareerMatch) -> String? {
         if player.role == .batter { return match.ownAtBat ? match.opponentPitcher?.id : nil }
-        guard !match.offense, match.ownPitcherActive, let batter = match.npcBatter else { return nil }
-        return batter.position == "P" ? (match.opponentPitcher?.id ?? batter.id) : batter.id
+        return InplayIdentity.opponentAtPlate(in: match)
     }
-    private func liveOpponentName(_ match: CareerMatch) -> String {
-        player.role == .batter || match.npcBatter?.position == "P" ? match.opponentPitcher?.displayName ?? "상대 투수" : match.npcBatter?.displayName ?? "상대 타자"
+    private func liveOpponentName(_ id: String, in match: CareerMatch) -> String {
+        if player.role == .batter { return match.opponentPitcher?.displayName ?? "상대 투수" }
+        return InplayIdentity.opponentName(id, in: match)
     }
     private func arena(_ match: CareerMatch, field: CGSize) -> some View {
         VStack(spacing: 0) {
@@ -1599,7 +1601,7 @@ struct CareerGameView: View {
                         role: player.role, paused: reduced || runningVoiceOver || scenePhase != .active || weatherReadsOpen)
                 }
                 if let opponentID = liveOpponentID(match) {
-                    OpponentStarCallout(id: opponentID, name: liveOpponentName(match), honors: match.preparation?.season?.honors?.filter { $0.playerID == opponentID } ?? [])
+                    OpponentStarCallout(id: opponentID, name: liveOpponentName(opponentID, in: match), honors: match.preparation?.season?.honors?.filter { $0.playerID == opponentID } ?? [])
                         .frame(maxWidth: min(200, field.width * 0.55), alignment: .trailing)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                         .padding(.top, field.height * 0.20).padding(.trailing, 8)
@@ -1685,7 +1687,7 @@ struct CareerGameView: View {
     private func pitchBatter(_ match: CareerMatch) -> InplayIdentity {
         let look = renderAppearance
         if player.role == .pitcher {
-            return .career(liveOpponentID(match) ?? "", teamID: look.opponentUniformTeamID ?? "", away: match.isHome)
+            return .opposingBatter(liveOpponentID(match), teamID: look.opponentUniformTeamID, away: match.isHome)
         } else if let teammateBatterID {
             return .teammate(teammateBatterID, wearing: look)
         } else {

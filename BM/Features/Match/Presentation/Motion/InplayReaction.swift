@@ -320,6 +320,7 @@ struct PlateChange {
     let finish: Finish
     let next: Hitter?
     let scoringPosition: Bool
+    var opponentColor: Int?
 
     static let cut = 0.30
     static let handoff = 1.08
@@ -352,8 +353,10 @@ struct PlateChange {
         }
         let half = before.half, order = before.benchOrder
         let play = trace[start]
-        guard play.half == half, play.order == order, play.result == "삼진" else { return nil }
+        guard play.half == half, play.order == order, play.result == "삼진", !play.batter.isEmpty else { return nil }
         let team = records.homeTeam(batting: half)
+        // Auto-settle can already have moved to a different hitter or half.
+        let outgoing = before.offense ? current : InplayIdentity.career(play.batter, teamID: team.teamID, away: before.isHome)
         let nextID = successor(in: trace, start: start, half: half, order: order) {
             guard !after.completed, after.half == half, after.benchOrder == order + 1,
                   team.lineup.count == 9, !team.pitching.isEmpty else { return nil }
@@ -369,11 +372,13 @@ struct PlateChange {
             } else {
                 athlete = .career(id, teamID: team.teamID, away: half.isMultiple(of: 2))
             }
-            return Hitter(identity: athlete, name: after.benchName(id, careerName: name),
+            let displayName = before.offense ? after.benchName(id, careerName: name) : InplayIdentity.opponentName(id, in: before)
+            return Hitter(identity: athlete, name: displayName,
                           side: OpponentBatterSide.at(order: order + 1) == .left ? .left : .right)
         }
-        return Self(outgoing: current, left: OpponentBatterSide.at(order: order) == .left,
-                    finish: action, next: next, scoringPosition: before.bases.dropFirst().contains(true))
+        return Self(outgoing: outgoing, left: OpponentBatterSide.at(order: order) == .left,
+                    finish: action, next: next, scoringPosition: before.bases.dropFirst().contains(true),
+                    opponentColor: before.offense ? nil : own.opponentUniformColor)
     }
 
     static func regular(_ event: ManagerMatchEvent) -> Bool {
@@ -468,8 +473,11 @@ struct PlateChangeFrame: View {
             if !reduced, age >= PlateChange.cut, ReactionArt.turf.count == 5 {
                 let height = min(area.size.height * 0.78, area.size.width * 0.76)
                 let pose = change.pose(at: age)
-                let sprite = pose.flatMap { HitRunArt.resolve($0.frame, appearance: $0.identity.appearance,
-                                                               number: $0.identity.number ?? -1)?.image }
+                let sprite = pose.flatMap { pose in
+                    let look = pose.identity.appearance
+                    return HitRunArt.resolve(pose.frame, colors: InplayColors(look), number: pose.identity.number ?? -1,
+                                             kit: change.opponentColor ?? look.uniformColor, style: look.uniformStyle)?.image
+                }
                 Canvas { context, size in
                     let w = size.width, h = size.height
                     // Centre the plate in this crop so a change of side never flips the field.

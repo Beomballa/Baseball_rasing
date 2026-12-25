@@ -3534,6 +3534,14 @@ extension ManagerBattingSidePresentationTests {
                 continue
             }
             let change = try XCTUnwrap(PlateChange.manager(saved, event: event))
+            let top = event.half.isMultiple(of: 2)
+            let batting = top ? saved.away : saved.home
+            let fielding = top ? saved.home : saved.away
+            let cast = InplayCast.manager(game: saved, event: event, batting: batting, defending: fielding)
+            XCTAssertEqual(change.outgoing, cast.runners[event.batterID.uuidString])
+            XCTAssertEqual(change.outgoing.number, batting.player(event.batterID)?.number)
+            XCTAssertEqual(change.outgoing.appearance.uniformAway, top)
+            XCTAssertNil(change.opponentColor)
             XCTAssertEqual(change.outgoing.id, event.batterID.uuidString)
             XCTAssertEqual(change.left, !event.half.isMultiple(of: 2))
             XCTAssertNil(change.pose(at: 0.29))
@@ -3546,7 +3554,10 @@ extension ManagerBattingSidePresentationTests {
                 XCTAssertNil(change.pose(at: 1.99))
             } else {
                 let next = try XCTUnwrap(change.next)
-                XCTAssertEqual(next.identity.id, saved.events[event.number + 1].batterID.uuidString)
+                let following = saved.events[event.number + 1]
+                let castNext = InplayCast.manager(game: saved, event: following, batting: batting, defending: fielding)
+                XCTAssertEqual(next.identity, castNext.runners[following.batterID.uuidString])
+                XCTAssertEqual(next.identity.id, following.batterID.uuidString)
                 XCTAssertEqual(next.left, change.left)
                 XCTAssertEqual(change.pose(at: 1.99)?.identity, next.identity)
                 XCTAssertEqual(change.pose(at: 1.99)?.travel, 0)
@@ -3598,5 +3609,153 @@ extension ManagerBattingSidePresentationTests {
             return
         }
         XCTFail("Expected a swinging strikeout before the third out")
+    }
+}
+
+extension ManagerBattingSidePresentationTests {
+    func testOpponentSlotWorksWithEitherRecordSourceAndNeverSeedsAnUnknownFace() throws {
+        for home in [true, false] {
+            var game = InplayIntegrationTests().makeMatch(role: .pitcher, isHome: home)
+            game.half = home ? 0 : 1
+            let team = try XCTUnwrap(game.playerRecords?.homeTeam(batting: game.half))
+            for order in 0..<9 {
+                if home { game.awayOrder = order } else { game.homeOrder = order }
+                let id = team.batterID(order: order, relief: false)
+                XCTAssertEqual(InplayIdentity.opponentAtPlate(in: game), id)
+                var ledgerOnly = game
+                ledgerOnly.npcAttack = nil
+                XCTAssertEqual(InplayIdentity.opponentAtPlate(in: ledgerOnly), id)
+                var rosterOnly = game
+                rosterOnly.playerRecords = nil
+                XCTAssertEqual(InplayIdentity.opponentAtPlate(in: rosterOnly), id)
+                rosterOnly.npcAttack = nil
+                let missing = InplayIdentity.opponentAtPlate(in: rosterOnly)
+                XCTAssertNil(missing)
+                let unknown = InplayIdentity.opposingBatter(missing, teamID: team.teamID, away: home)
+                XCTAssertEqual(unknown.appearance, PlayerAppearance().wearing(teamID: team.teamID, away: home))
+                XCTAssertNil(unknown.number)
+                XCTAssertNil(InplayForm.battingFinish(missing))
+            }
+            game.half += 1
+            XCTAssertNil(InplayIdentity.opponentAtPlate(in: game))
+        }
+    }
+
+    func testPitcherFacesTheRecordedBatterAcrossThreeStrikeoutsAndReopen() throws {
+        var game = InplayIntegrationTests().makeMatch(role: .pitcher, isHome: true)
+        let team = try XCTUnwrap(game.playerRecords?.away)
+        var look = PlayerAppearance.creationDefault.wearing(teamID: game.playerRecords?.home.teamID)
+        look.opponentUniformTeamID = team.teamID
+        let second = game.npcLineup(home: false)[1]
+        game.npcAttack?.away.batters[second].name = "차도윤"
+        for order in 0..<3 {
+            XCTAssertEqual(game.benchOrder, order)
+            var before = game
+            before.strikes = 2
+            let start = try XCTUnwrap(before.playerRecords?.plateTrace?.count)
+            var decided: CareerMatch?
+            for seed in 1...200 {
+                before.random = UInt64(seed)
+                var candidate = before
+                try candidate.advance(.pitch, pitchCode: "four-seam", control: ManualMatchInput(release: 0.68))
+                if candidate.lastManual?.outcome == "삼진", candidate.lastManual?.pitchEventSequence == nil {
+                    decided = candidate
+                    break
+                }
+            }
+            game = try XCTUnwrap(decided)
+            let saved = try JSONDecoder().decode(CareerMatch.self, from: JSONEncoder().encode(game))
+            let trace = try XCTUnwrap(saved.playerRecords?.plateTrace)
+            let id = try XCTUnwrap(InplayIdentity.opponentAtPlate(in: before))
+            XCTAssertEqual(trace[start].batter, id)
+            let hitter = InplayIdentity.opposingBatter(id, teamID: team.teamID, away: true)
+            let change = try XCTUnwrap(PlateChange.career(before: before, after: saved, current: hitter,
+                own: look, number: 18, name: "선발"))
+            XCTAssertEqual(change.finish, .neutral)
+            XCTAssertEqual(change.left, before.opponentBatterSide == .left)
+            XCTAssertEqual(change.outgoing, hitter)
+            XCTAssertEqual(change.pose(at: 0.46)?.identity, hitter)
+            XCTAssertNil(hitter.number)
+            XCTAssertEqual(change.opponentColor, look.opponentUniformColor)
+            XCTAssertEqual(change.outgoing.appearance.uniformStyle?.id, look.opponentUniformStyle?.id)
+            if order < 2 {
+                let next = try XCTUnwrap(change.next)
+                let nextID = try XCTUnwrap(InplayIdentity.opponentAtPlate(in: saved))
+                XCTAssertNotEqual(nextID, id)
+                XCTAssertEqual(next.identity, .career(nextID, teamID: team.teamID, away: true))
+                XCTAssertEqual(next.left, saved.opponentBatterSide == .left)
+                XCTAssertEqual(next.name, InplayIdentity.opponentName(nextID, in: saved))
+                if order == 0 { XCTAssertEqual(next.name, "차도윤") }
+                XCTAssertEqual(change.pose(at: 2.04)?.identity, next.identity)
+                // Mask only the presentation's NPC list. The actual pitch and trace stay intact.
+                var projection = before
+                projection.npcAttack = nil
+                let restoredID = InplayIdentity.opponentAtPlate(in: projection)
+                XCTAssertEqual(restoredID, id)
+                let restored = InplayIdentity.opposingBatter(restoredID, teamID: team.teamID, away: true)
+                XCTAssertEqual(restored, hitter)
+                let old = InplayIdentity.career("", teamID: team.teamID, away: true)
+                let reference = PlateChange(outgoing: old, left: change.left, finish: .neutral, next: next, scoringPosition: false)
+                try captureRival(reference, look: look, liveID: nil, key: "before-\(order)")
+                try captureRival(change, look: look, liveID: restoredID, key: "after-\(order)")
+            } else {
+                XCTAssertGreaterThan(saved.half, before.half)
+                XCTAssertNil(change.next)
+                XCTAssertNil(change.pose(at: 1.99))
+            }
+            XCTAssertEqual(saved, game)
+        }
+    }
+
+    private func captureRival(_ change: PlateChange, look: PlayerAppearance, liveID: String?, key: String) throws {
+        let size = CGSize(width: 360, height: 360)
+        let scene = BallparkScene(size: size)
+        let colors = liveID.map { InplayColors(InplayIdentity.career($0, teamID: look.opponentUniformTeamID ?? "", away: true).appearance) }
+        scene.configure(hand: "right", kit: look.kit, role: .pitcher, appearance: look, jerseyNumber: 18,
+                        batterSide: change.left ? .left : .right, opponent: colors, cast: InplayCast(batterLeft: change.left),
+                        battingForm: .batting(liveID), battingFinish: InplayForm.battingFinish(liveID))
+        scene.enableLivePitch(reduced: false)
+        let view = SKView(frame: CGRect(origin: .zero, size: size))
+        view.presentScene(scene)
+        defer { view.presentScene(nil) }
+        scene.isPaused = true
+        var arrivals = 0, completions = 0
+        let timeline = MatchInputTimeline(startedAt: ProcessInfo.processInfo.systemUptime + 30,
+            windup: 0.4, duration: 0.8 / MatchDelivery.contactPhase)
+        XCTAssertTrue(scene.demonstrate(reduceMotion: false, flightDuration: 0.8, x: 0.58, y: 0.65,
+            outcome: "삼진", matchJudgment: true, onArrival: { arrivals += 1 }, completion: { completions += 1 }))
+        scene.advanceDelivery(at: timeline.releaseAt)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let sheet = UIGraphicsImageRenderer(size: CGSize(width: 3600, height: 3240), format: format)
+        let png = sheet.pngData { context in
+            context.cgContext.interpolationQuality = .none
+            for tick in 0..<90 {
+                autoreleasepool {
+                    let time = tick == 89 ? 2.04 : min(2.03, Double(tick - 24) / 30)
+                    let rect = CGRect(x: (tick % 10) * 360, y: (tick / 10) * 360, width: 360, height: 360)
+                    scene.advanceDelivery(at: timeline.contactAt + time + 0.00001)
+                    guard let frame = view.texture(from: scene, crop: CGRect(origin: .zero, size: size))?.cgImage()
+                    else { XCTFail("Missing pitching camera"); return }
+                    UIImage(cgImage: frame).draw(in: rect)
+                    if time >= PlateChange.cut {
+                        let layer = PlateChangeFrame(change: change, age: time)
+                        let renderer = ImageRenderer(content: layer.frame(width: 360, height: 360))
+                        renderer.scale = 1
+                        guard let image = renderer.uiImage else { XCTFail("Missing plate change"); return }
+                        image.draw(in: rect)
+                    }
+                }
+            }
+        }
+        scene.advanceDelivery(at: timeline.contactAt + 2.09)
+        XCTAssertEqual(arrivals, 1)
+        XCTAssertEqual(completions, 0)
+        scene.advanceDelivery(at: timeline.contactAt + 2.11)
+        XCTAssertEqual(completions, 1)
+        let capture = XCTAttachment(data: png, uniformTypeIdentifier: "public.png")
+        capture.name = "rival-" + key
+        capture.lifetime = .keepAlways
+        add(capture)
     }
 }
