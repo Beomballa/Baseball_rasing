@@ -302,3 +302,230 @@ struct ManagerReactionPlayback: View {
         .task(id: event.number) { reaction = .manager(game, event: event) }
     }
 }
+
+/// The receipt already owns its 2.1 s (career) or 2.0 s (spectator). Only sample it.
+struct PlateChange {
+    struct Hitter {
+        let identity: InplayIdentity
+        let name: String
+        let side: ManagerBattingSide?
+        // Legacy games use the right box but have no recorded side to announce.
+        var left: Bool { side == .left }
+    }
+
+    enum Finish { case looking, swinging, neutral }
+
+    let outgoing: InplayIdentity
+    let left: Bool
+    let finish: Finish
+    let next: Hitter?
+    let scoringPosition: Bool
+
+    static let cut = 0.30
+    static let handoff = 1.08
+    static let frames = 176...271
+
+    /// A single manual input can also settle several subsequent CPU appearances.
+    static func successor(in trace: [MatchPlateTrace], start: Int, half: Int, order: Int,
+                          atBoundary: () -> String?) -> String? {
+        guard trace.indices.contains(start) else { return nil }
+        let play = trace[start]
+        guard play.half == half, play.order == order, play.result == "삼진",
+              play.outsBefore < 2, play.afterHalf == half, play.afterOuts == play.outsBefore + 1 else { return nil }
+        if !trace.indices.contains(start + 1) { return atBoundary() }
+        let row = trace[start + 1]
+        guard row.half == half, row.order == order + 1, row.outsBefore == play.afterOuts else { return nil }
+        return row.batter
+    }
+
+    @MainActor static func career(before: CareerMatch, after: CareerMatch, current: InplayIdentity,
+                                  own: PlayerAppearance, number: Int, name: String) -> Self? {
+        guard let result = after.lastManual, result.outcome == "삼진", result.pitchEventSequence == nil,
+              let start = before.playerRecords?.plateTrace?.count, let records = after.playerRecords,
+              let trace = records.plateTrace, trace.indices.contains(start) else { return nil }
+        let action: Finish
+        switch result.action {
+        case "watch": action = .looking
+        case "swing": action = .swinging
+        case "pitch": action = .neutral
+        default: return nil
+        }
+        let half = before.half, order = before.benchOrder
+        let play = trace[start]
+        guard play.half == half, play.order == order, play.result == "삼진" else { return nil }
+        let team = records.homeTeam(batting: half)
+        let nextID = successor(in: trace, start: start, half: half, order: order) {
+            guard !after.completed, after.half == half, after.benchOrder == order + 1,
+                  team.lineup.count == 9, !team.pitching.isEmpty else { return nil }
+            return team.batterID(order: order + 1, relief: after.currentPitcherIndex(home: !half.isMultiple(of: 2)) > 0)
+        }
+        let next = nextID.flatMap { id -> Hitter? in
+            guard !id.isEmpty, id != play.batter else { return nil }
+            let athlete: InplayIdentity
+            if id == records.careerID.uuidString {
+                athlete = .init(id: id, appearance: own, number: number)
+            } else if before.offense {
+                athlete = .teammate(id, wearing: own)
+            } else {
+                athlete = .career(id, teamID: team.teamID, away: half.isMultiple(of: 2))
+            }
+            return Hitter(identity: athlete, name: after.benchName(id, careerName: name),
+                          side: OpponentBatterSide.at(order: order + 1) == .left ? .left : .right)
+        }
+        return Self(outgoing: current, left: OpponentBatterSide.at(order: order) == .left,
+                    finish: action, next: next, scoringPosition: before.bases.dropFirst().contains(true))
+    }
+
+    static func regular(_ event: ManagerMatchEvent) -> Bool {
+        event.outcome == .strikeout && event.presentation != nil && event.presentation?.play == nil
+            && (event.pitches.last == .calledStrike || event.pitches.last == .swingingStrike)
+    }
+
+    @MainActor static func manager(_ game: ManagerMatchGame, event: ManagerMatchEvent) -> Self? {
+        guard regular(event), game.events.indices.contains(event.number) else { return nil }
+        let away = event.half.isMultiple(of: 2)
+        let team = away ? game.away : game.home
+        guard let batter = team.player(event.batterID) else { return nil }
+        let following = event.number + 1
+        func successor() -> Hitter? {
+            guard event.outsBefore + event.outsAdded < 3 else { return nil }
+            let id: UUID
+            if game.events.indices.contains(following) {
+                let recorded = game.events[following]
+                guard recorded.half == event.half else { return nil }
+                id = recorded.batterID
+            } else {
+                guard !game.complete, game.half == event.half, let current = game.nextBatterID else { return nil }
+                id = current
+            }
+            guard id != event.batterID, let player = team.player(id) else { return nil }
+            return Hitter(identity: .manager(player, away: away), name: player.name,
+                          side: team.battingSides?[id.uuidString])
+        }
+        let finish: Finish
+        if event.pitches.last == .calledStrike {
+            finish = .looking
+        } else {
+            finish = event.tactics?.attack == .bunt ? .neutral : .swinging
+        }
+        return Self(outgoing: .manager(batter, away: away), left: team.battingSides?[event.batterID.uuidString] == .left,
+                    finish: finish,
+                    next: successor(), scoringPosition: event.basesBefore.dropFirst().contains { $0 != nil })
+    }
+
+    struct Pose {
+        let identity: InplayIdentity
+        let frame: HitRunFrame
+        let travel: Double
+        let opacity: Double
+    }
+
+    func pose(at age: Double) -> Pose? {
+        guard age >= Self.cut else { return nil }
+        let arriving = age >= Self.handoff
+        let phase: Double
+        let actor: InplayIdentity
+        let side: Bool
+        let strip: Int
+        if arriving {
+            guard let next else { return nil }
+            actor = next.identity
+            side = next.left
+            let form = InplayForm.batting(actor.id)
+            strip = form == .loaded ? 3 : 2
+            phase = min(1, (age - Self.handoff) / (form == .compact ? 0.78 : 0.88))
+        } else {
+            actor = outgoing
+            side = left
+            strip = finish == .swinging ? 1 : 0
+            let delay = scoringPosition ? 0.065 : 0
+            let t = max(0, (age - Self.cut - delay) / (Self.handoff - Self.cut - delay))
+            phase = finish == .neutral ? 0.22 + t * 0.78 : t
+        }
+        let frame = HitRunFrame(left: side, index: Self.frames.lowerBound + strip * 24 + Int((phase * 23).rounded()))
+        let stride = arriving ? max(0, 1 - phase * 2.63 / 1.49) : max(0, (phase * 2.32 - 0.82) / 1.5)
+        return Pose(identity: actor, frame: frame, travel: stride, opacity: min(1, max(0, (1 - stride) * 4)))
+    }
+}
+
+/// One close-up for both cameras. A decision and a replay sample identical poses.
+struct PlateChangeFrame: View {
+    let change: PlateChange
+    let age: Double
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    private static let catcher: [UIImage] = {
+        guard let url = Bundle.main.url(forResource: "catcher-parts", withExtension: "png", subdirectory: "MatchArt"),
+              let image = UIImage(contentsOfFile: url.path)?.cgImage else { return [] }
+        let edge = image.width / 2
+        return [0, 1].compactMap { i in
+            image.cropping(to: CGRect(x: i * edge, y: i * edge, width: edge, height: edge)).map { UIImage(cgImage: $0) }
+        }
+    }()
+
+    var body: some View {
+        GeometryReader { area in
+            if !reduced, age >= PlateChange.cut, ReactionArt.turf.count == 5 {
+                let height = min(area.size.height * 0.78, area.size.width * 0.76)
+                let pose = change.pose(at: age)
+                let sprite = pose.flatMap { HitRunArt.resolve($0.frame, appearance: $0.identity.appearance,
+                                                               number: $0.identity.number ?? -1)?.image }
+                Canvas { context, size in
+                    let w = size.width, h = size.height
+                    // Centre the plate in this crop so a change of side never flips the field.
+                    let field = CGRect(x: -w * 66 / 382, y: 0, width: w * 450 / 382, height: h)
+                    context.draw(Image(uiImage: ReactionArt.turf[2]).interpolation(.none), in: field)
+                    if let pose, let sprite {
+                        let scale = min(w / 224, h / 126)
+                        let sign: CGFloat = pose.frame.left ? -1 : 1
+                        let x = w * 0.5 - sign * (w * 0.228 + 63 * scale * pose.travel)
+                        let y = h * 0.866
+                        var actor = context
+                        actor.opacity = pose.opacity
+                        actor.fill(Path(ellipseIn: CGRect(x: x - scale * 22, y: y - scale * 3,
+                                                        width: scale * 44, height: scale * 7)), with: .color(.black.opacity(0.31)))
+                        actor.draw(Image(uiImage: sprite).interpolation(.none),
+                                   in: CGRect(x: x - (80 - sign * 10) * scale, y: y - 133 * scale,
+                                              width: 160 * scale, height: 144 * scale))
+                    }
+                    if change.next == nil || age < 0.77, Self.catcher.count == 2 {
+                        var call = context
+                        call.opacity = change.next == nil ? 1 : min(1, (0.77 - age) / 0.10)
+                        let edge = min(w * 0.35, h * 0.53)
+                        let center = w * (change.left ? 0.24 : 0.76)
+                        let signal = BallparkMotion.signal(age - 0.08)
+                        BallparkArt.draw(.plate, signal, in: call,
+                            rect: CGRect(x: center - edge / 2, y: h * 0.20, width: edge, height: edge))
+                        call.draw(Image(uiImage: Self.catcher[0]).interpolation(.none),
+                                  in: CGRect(x: center - edge * 0.34, y: h * 0.20 + edge * 0.64,
+                                             width: edge * 0.68, height: edge * 0.68))
+                        call.draw(Image(uiImage: Self.catcher[1]).interpolation(.none),
+                                  in: CGRect(x: center + edge * signal * 0.07, y: h * 0.20 + edge * (0.91 - signal * 0.10),
+                                             width: edge * 0.23, height: edge * 0.23))
+                    }
+                }
+                .frame(width: area.size.width, height: height)
+                .clipped()
+                .overlay(alignment: .top) {
+                    if let next = change.next, age >= 0.91 {
+                        let jersey = next.identity.number.map { "#\($0) " } ?? ""
+                        HStack(spacing: 9) {
+                            Text("다음 타자").foregroundStyle(Color(hex: 0xffcf69))
+                            Text(jersey + next.name).fontWeight(.bold)
+                            if let side = next.side {
+                                Text(side == .left ? "좌타" : "우타").foregroundStyle(Color(hex: 0x91e4d3))
+                            }
+                        }
+                        .font(.subheadline).foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.66)
+                        .padding(.horizontal, 6)
+                        .frame(width: area.size.width, height: height * 0.166)
+                        .background(Color(hex: 0x102a3f))
+                    }
+                }
+                .position(x: area.size.width / 2, y: area.size.height - height / 2)
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}

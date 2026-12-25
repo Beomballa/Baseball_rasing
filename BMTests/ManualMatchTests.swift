@@ -2633,3 +2633,40 @@ extension ManualMatchTests {
         XCTFail("No manual fourth ball in the controlled sample")
     }
 }
+
+extension ManualMatchTests {
+    func testDirectThirdStrikeKeepsTheSavedTraceAndUsesOnlyTheFollowingBatter() throws {
+        let container = try CareerStore.makeContainer(inMemory: true)
+        let (player, calendar, record) = try fixture(in: container.mainContext)
+        while try record.snapshot().canPrepareRunning {
+            _ = try CareerMatchStore.running(player: player, state: calendar, record: record, revision: record.revision, in: container.mainContext)
+        }
+        let initial = try record.snapshot()
+        for seed in 1...100 {
+            var state = initial
+            state.random = UInt64(seed)
+            state.strikes = 2
+            let before = state
+            try state.advance(.watch, control: ManualMatchInput())
+            guard state.lastManual?.outcome == "삼진", state.lastManual?.pitchEventSequence == nil else { continue }
+            let saved = try JSONDecoder().decode(CareerMatch.self, from: JSONEncoder().encode(state))
+            let current = InplayIdentity(id: player.id.uuidString, appearance: player.appearance, number: player.jerseyNumber)
+            let change = try XCTUnwrap(PlateChange.career(before: before, after: saved, current: current,
+                own: player.appearance, number: player.jerseyNumber, name: player.name))
+            XCTAssertEqual(change.finish, .looking)
+            let index = try XCTUnwrap(before.playerRecords?.plateTrace?.count)
+            let rows = try XCTUnwrap(saved.playerRecords?.plateTrace)
+            XCTAssertEqual(rows[index].batter, current.id)
+            if rows[index].outsBefore == 2 {
+                XCTAssertNil(change.next)
+            } else if rows.indices.contains(index + 1) {
+                XCTAssertEqual(change.next?.identity.id, rows[index + 1].batter)
+            }
+            XCTAssertNil(PlateChange.career(before: saved, after: saved, current: current, own: player.appearance,
+                                              number: player.jerseyNumber, name: player.name))
+            XCTAssertEqual(state, saved)
+            return
+        }
+        XCTFail("No manual third strike in the controlled sample")
+    }
+}

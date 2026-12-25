@@ -346,6 +346,7 @@ struct HitRunFrame: Equatable {
     }
     private static let cache = NSCache<NSString, HitRunArt>()
     private static let sheet = loadSheet("batter-inplay-v09", rows: 28)
+    private static let change = loadSheet("batter-change-v1", rows: 24)
     private static let take = loadSheet("batter-take-v1", rows: 12)
     private static let bunt = loadSheet("batter-bunt-exit", rows: 4)
     private static let compact = loadSheet("batter-form-b", rows: 4)
@@ -396,7 +397,8 @@ struct HitRunFrame: Equatable {
                         style: GameUniformStyle?, form: InplayForm = .basic, finish: InplayForm? = nil) -> HitRunArt? {
         let isBunt = HitRunFrame.buntFrames.contains(frame.index)
         let isTake = PlateTake.frames.contains(frame.index)
-        guard (0...108).contains(frame.index) || isBunt || isTake else { return nil }
+        let isChange = PlateChange.frames.contains(frame.index)
+        guard (0...108).contains(frame.index) || isBunt || isTake || isChange else { return nil }
         // One row per hair/side pair. Both contact cells and the first step stay on v09.
         let prefix: [UInt8]? = switch frame.index < 12 ? form : .basic {
         case .basic: nil
@@ -409,16 +411,22 @@ struct HitRunFrame: Equatable {
         case .loaded: extended
         case nil: nil
         }
-        let partial = isTake ? take : isBunt ? bunt : prefix ?? suffix
-        if (isBunt || isTake) && partial == nil { return nil }
+        let partial = isChange ? change : isTake ? take : isBunt ? bunt : prefix ?? suffix
+        if (isBunt || isTake || isChange) && partial == nil { return nil }
         guard let sheet = partial ?? sheet else { return nil }
         let group = ((colors.cut ?? 0) >= 4 ? 2 : 0) + (frame.left ? 1 : 0)
         let variant = prefix != nil ? form : (suffix != nil ? finish : nil)
         let key = "\(variant?.rawValue ?? "-"):\(group):\(frame.index):\(colors.key):\(number):\(kit):\(style?.id ?? "")" as NSString
         if let value = cache.object(forKey: key) { return value }
         let palette = makePalette(colors: colors, number: number, kit: kit, style: style)
-        let row = isTake ? group * 3 + (frame.index - PlateTake.frames.lowerBound) / 16
-            : partial == nil ? group * 7 + frame.index / 16 : group
+        let row: Int
+        if isChange {
+            row = group * 6 + (frame.index - PlateChange.frames.lowerBound) / 16
+        } else if isTake {
+            row = group * 3 + (frame.index - PlateTake.frames.lowerBound) / 16
+        } else {
+            row = partial == nil ? group * 7 + frame.index / 16 : group
+        }
         let start = row * 144 * 2560 + frame.index % 16 * 160
         // The sheet has one byte per pixel and the palette covers all 256 indices.
         var data = Data(count: 160 * 144 * MemoryLayout<UInt32>.stride)

@@ -191,7 +191,10 @@ import SwiftUI
     private var showsBatter: Bool { preparingPitch || (event == nil && !game.complete) }
 
     @ViewBuilder private var reaction: some View {
-        if let event, let reactionProgress {
+        if !reduceMotion, stillFrameTime == nil, let event, pitch?.phase == .call,
+           elapsed >= PlateChange.cut, let change = PlateChange.manager(game, event: event) {
+            PlateChangeFrame(change: change, age: elapsed)
+        } else if let event, let reactionProgress {
             ManagerReactionPlayback(game: game, event: event, progress: reactionProgress)
         }
     }
@@ -359,7 +362,21 @@ import SwiftUI
                               colors: InplayColors(id.flatMap { cast.runners[$0.uuidString]?.appearance }))
                 }
                 if isPrepared && !(event?.outcome == .walk && progress >= 1) {
-                    drawPreparedBatter(context, size: size)
+                    if !reduceMotion, pitch?.phase == .finished, let event,
+                       let change = PlateChange.manager(game, event: event) {
+                        // Don't put the retired hitter back in the box during the receipt.
+                        if let next = change.next {
+                            let stance = ManagerBatterPresentation.stance(for: next.left ? .left : .right)
+                            let rect = HitRunArt.rect(foot: InplayFieldProjection.point(stance, size: size),
+                                                      scale: InplayFieldProjection.actorScale(stance, size: size))
+                            if let art = HitRunArt.readySwing(left: next.left, appearance: next.identity.appearance,
+                                                             number: next.identity.number ?? -1, form: .batting(next.identity.id)) {
+                                context.draw(Image(uiImage: art.image).interpolation(.low), in: rect)
+                            }
+                        }
+                    } else {
+                        drawPreparedBatter(context, size: size)
+                    }
                 }
             }
             if let pitch, pitch.phase == .flight { drawPitchBall(context, size: size, progress: pitch.localProgress, releasePoint: releasePoint) }

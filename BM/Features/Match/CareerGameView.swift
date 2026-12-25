@@ -121,6 +121,7 @@ struct CareerGameView: View {
 
     @State private var visualSnapshot: CareerMatch?
     @State private var presenting = false
+    @State private var plateChange: (change: PlateChange, start: TimeInterval)?
     @State private var walkPlayback: (advance: WalkAdvance, start: TimeInterval)?
     @State private var foulFollow: InplayFoulTrace.Flight?
     @State private var activePitchEvent: MatchPitchEvent?
@@ -684,6 +685,11 @@ struct CareerGameView: View {
                         } else {
                             let announce: @MainActor () -> Void = {
                                 judgment = result
+                                if result.outcome == "삼진", pitchEvent == nil, !reduced, !runningVoiceOver,
+                                   let change = PlateChange.career(before: previous, after: updated, current: pitchBatter(previous),
+                                                                   own: renderAppearance, number: player.jerseyNumber, name: player.name) {
+                                    plateChange = (change, ProcessInfo.processInfo.systemUptime)
+                                }
                                 if let advance = walk, !reduced, !runningVoiceOver {
                                     var shown = previous
                                     shown.balls = 0
@@ -707,6 +713,7 @@ struct CareerGameView: View {
                     let showResult: @MainActor () -> Void = {
                         guard fieldPlay == nil && homeRun == nil else {return}
                         walkPlayback = nil
+                        plateChange = nil
                         foulFollow = nil
                         judgment = nil;presenting = false; visualSnapshot = nil; arrivedSnapshot = nil; activePitchEvent = nil
                     }
@@ -737,6 +744,7 @@ struct CareerGameView: View {
     private func cancelInput() {
         liveCutEventID = nil; instant = nil
         walkPlayback = nil
+        plateChange = nil
         foulFollow = nil
         pitchCameraTask?.cancel(); pitchCameraTask = nil; activePitchEvent = nil; activeRunningEvent = nil
         fieldPreparation?.cancel();fieldPreparation=nil
@@ -1647,10 +1655,16 @@ struct CareerGameView: View {
                 .overlay {
                     if !reduced, judgment?.outcome == "삼진", replay == nil, homeRunReplay == nil,
                        activePitchEvent?.kind != .uncaughtThird, foulFollow == nil, let before = visualSnapshot {
-                        let order = before.half.isMultiple(of: 2) ? before.awayOrder : before.homeOrder
-                        let left = player.role == .pitcher ? opponentSide == .left : OpponentBatterSide.at(order: order) == .left
-                        CareerReactionPlayback(reaction: .strikeout(pitchBatter(before),
-                            scoringPosition: before.bases.dropFirst().contains(true), left: left))
+                        if let plateChange, !runningVoiceOver {
+                            TimelineView(.animation(minimumInterval: 1.0 / 30)) { _ in
+                                PlateChangeFrame(change: plateChange.change, age: ProcessInfo.processInfo.systemUptime - plateChange.start)
+                            }
+                            .allowsHitTesting(false)
+                        } else {
+                            let left = OpponentBatterSide.at(order: before.benchOrder) == .left
+                            CareerReactionPlayback(reaction: .strikeout(pitchBatter(before),
+                                scoringPosition: before.bases.dropFirst().contains(true), left: left))
+                        }
                     }
                 }
                 .overlay {

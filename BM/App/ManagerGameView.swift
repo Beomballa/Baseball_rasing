@@ -367,6 +367,8 @@ private enum ManagerFieldSubstitutionMode {
     private func showsStationaryRunners(_ shown: ManagerMatchGame) -> Bool {
         guard !shown.complete, !scoreboardExpanded, !saving, shown.bases.contains(where: { $0 != nil }) else { return false }
         if selectedEvent == nil || showsChangedLineup { return true }
+        if !reduceMotion, let event = selectedEvent, PlateChange.regular(event),
+           pitchFrame?.phase == .call, sceneElapsed >= PlateChange.cut { return false }
         if WalkAdvance.spectator(selectedEvent, pitch: pitchFrame, reduced: reduceMotion) != nil { return false }
         if let frame = pitchFrame, [.ready, .flight, .tracking, .call].contains(frame.phase) { return frame.foulElapsed == nil }
         return !playing && sceneFinished && selectedEvent?.half == shown.half
