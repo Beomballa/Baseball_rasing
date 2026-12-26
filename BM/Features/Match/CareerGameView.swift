@@ -123,6 +123,7 @@ struct CareerGameView: View {
     @State private var presenting = false
     @State private var plateChange: (change: PlateChange, start: TimeInterval)?
     @State private var walkPlayback: (advance: WalkAdvance, start: TimeInterval)?
+    @State private var inningTurn: InningTurn?
     @State private var nextAtPlate: PlateChange.Hitter?
     @State private var foulFollow: InplayFoulTrace.Flight?
     @State private var activePitchEvent: MatchPitchEvent?
@@ -642,6 +643,12 @@ struct CareerGameView: View {
                 let walk = pitchEvent == nil ? WalkAdvance.manual(before: previous, after: updated) : nil
                 let fieldPlay=homeRun == nil && walk == nil ? pitchEvent?.play ?? added.first { $0.ownBatter || $0.ownParticipation || (player.role == .pitcher && $0.half == previous.half) } : nil
                 nextAtPlate = nil
+                inningTurn = nil
+                if !reduced, !runningVoiceOver, pitchEvent == nil, fieldPlay?.review == nil,
+                   fieldPlay?.runningEvent == nil, homeRun == nil {
+                    inningTurn = InningTurn.career(before: previous, after: updated, play: fieldPlay,
+                                                   own: renderAppearance, number: player.jerseyNumber)
+                }
                 if !reduced, !runningVoiceOver, pitchEvent == nil,
                    walk != nil || (fieldPlay?.half == previous.half && fieldPlay?.order == previous.benchOrder
                         && fieldPlay?.review == nil && fieldPlay?.runningEvent == nil)
@@ -755,6 +762,7 @@ struct CareerGameView: View {
     private func cancelInput() {
         liveCutEventID = nil; instant = nil
         nextAtPlate = nil
+        inningTurn = nil
         walkPlayback = nil
         plateChange = nil
         foulFollow = nil
@@ -1223,6 +1231,11 @@ struct CareerGameView: View {
                         let age = ProcessInfo.processInfo.systemUptime - flight.startedAt
                         PlatePreview(hitter: hitter, kind: .reset, age: age - InplayFoulTrace.duration)
                     }
+                } else if let inningTurn, let plateChange {
+                    TimelineView(.animation(minimumInterval: 1.0 / 30)) { _ in
+                        let age = ProcessInfo.processInfo.systemUptime - plateChange.start
+                        InningTurnFrame(turn: inningTurn, age: age - PlateChange.handoff)
+                    }
                 } else if let walkPlayback, let nextAtPlate {
                     TimelineView(.animation(minimumInterval: 1.0 / 30)) { _ in
                         let age = ProcessInfo.processInfo.systemUptime - walkPlayback.start
@@ -1572,8 +1585,9 @@ struct CareerGameView: View {
                     visualSnapshot = nil; arrivedSnapshot = nil; fieldResolved = false
                 }
                 .overlay {
-                    if fieldResolved, liveCutEventID == play.eventID, let nextAtPlate, !reduced, !runningVoiceOver {
-                        CareerPlatePreview(hitter: nextAtPlate)
+                    if fieldResolved, liveCutEventID == play.eventID, !reduced, !runningVoiceOver {
+                        if let inningTurn { CareerInningTurn(turn: inningTurn) }
+                        else if let nextAtPlate { CareerPlatePreview(hitter: nextAtPlate) }
                     }
                 }
                 .id(play.eventID + "/\(liveReplayPass)")

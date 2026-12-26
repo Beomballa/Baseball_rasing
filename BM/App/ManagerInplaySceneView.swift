@@ -264,7 +264,11 @@ import SwiftUI
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("managerSpectatorField")
         .overlay {
-            if !reduceMotion, stillFrameTime == nil, let event, let pitch,
+            if !reduceMotion, stillFrameTime == nil, pitch?.phase == .finished,
+               callElapsed >= 0, callElapsed < 0.60, let event,
+               let turn = InningTurn.spectator(game, event: event) {
+                InningTurnFrame(turn: turn, age: callElapsed)
+            } else if !reduceMotion, stillFrameTime == nil, let event, let pitch,
                let preview = PlatePreview.spectator(game, event: event, pitch: pitch, receipt: callElapsed) {
                 preview
             }

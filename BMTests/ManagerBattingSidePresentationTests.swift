@@ -3966,3 +3966,104 @@ extension ManagerBattingSidePresentationTests {
         XCTAssertNil(next([first, trace(10, "안타", 0)]))
     }
 }
+
+extension ManagerBattingSidePresentationTests {
+    func testFlowTurnUsesOnlyTheCompletedHalfAndTheSavedDefense() throws {
+        var live = try game(recorded: true)
+        var first: InningTurn?
+        for _ in 0..<240 where !live.complete {
+            try ManagerMatchEngine.advancePlateAppearance(&live, capturePresentation: true)
+            let event = try XCTUnwrap(live.events.last)
+            let card = InningTurn.spectator(live, event: event)
+            if live.complete || event.outsBefore + event.outsAdded < 3 {
+                XCTAssertNil(card)
+            } else {
+                let entry = try XCTUnwrap(card)
+                XCTAssertEqual(entry.home, live.homeScore)
+                XCTAssertEqual(entry.away, live.awayScore)
+                XCTAssertEqual(entry.defender?.id, (event.fielderID ?? event.pitcherID).uuidString)
+                XCTAssertNotEqual(entry.defender?.id, entry.partner?.id)
+                if first == nil { first = entry }
+            }
+        }
+        XCTAssertTrue(live.complete)
+        let saved = try JSONDecoder().decode(ManagerMatchGame.self, from: JSONEncoder().encode(live))
+        var visits = 0
+        for (index, event) in saved.events.enumerated() {
+            guard index + 1 < saved.events.count, saved.events[index + 1].half == event.half + 1 else {
+                XCTAssertNil(InningTurn.spectator(saved, event: event))
+                continue
+            }
+            let card = try XCTUnwrap(InningTurn.spectator(saved, event: event))
+            XCTAssertEqual(card.runs, saved.events.filter { $0.half == event.half }.flatMap(\.scored).count)
+            XCTAssertEqual(card.away + card.home, saved.events[...index].flatMap(\.scored).count)
+            if visits == 0 {
+                XCTAssertEqual(card.defender?.id, first?.defender?.id)
+                XCTAssertEqual(card.nextTeam, first?.nextTeam)
+            }
+            visits += 1
+        }
+        XCTAssertGreaterThanOrEqual(visits, 16)
+        let turn = try XCTUnwrap(first)
+        try flowSheet("turn") { time in InningTurnFrame(turn: turn, age: time) }
+        XCTAssertEqual(saved, live)
+    }
+
+    func testFlowTurnCareerTraceDoesNotLeakLaterScoresOrAnnounceAFinal() throws {
+        func row(_ half: Int, _ after: Int, _ a: Int, _ b: Int) -> MatchPlateTrace {
+            MatchPlateTrace(half: half, order: 8, batter: "b", pitcher: "p", result: "범타", outsBefore: 2,
+                            beforeHome: 4, beforeAway: a, beforeRunners: [nil, nil, nil], scoring: [], afterHalf: after,
+                            afterOuts: 0, home: 4, away: b, homeOrder: 3, awayOrder: 9, afterRunners: [nil, nil, nil])
+        }
+        let first = row(4, 4, 2, 3), last = row(4, 5, 3, 3), following = row(5, 5, 3, 3)
+        XCTAssertNil(InningTurn.interval([first], start: 0, liveHalf: 4, complete: false))
+        XCTAssertNil(InningTurn.interval([first, last], start: 1, liveHalf: 5, complete: true))
+        XCTAssertNil(InningTurn.interval([last, first], start: 0, liveHalf: 4, complete: false))
+        XCTAssertEqual(InningTurn.interval([first, last], start: 1, liveHalf: 5, complete: false)?.1, 1)
+        XCTAssertEqual(InningTurn.interval([first, last, following], start: 1, liveHalf: 17, complete: true)?.1, 1)
+    }
+}
+
+extension ManagerBattingSidePresentationTests {
+    func testFlowFirstWindupAfterChangingSidesKeepsTheNewKitAndResets() throws {
+        var game = try game(recorded: true)
+        for _ in 0..<50 where game.half == 0 {
+            try ManagerMatchEngine.advancePlateAppearance(&game, capturePresentation: true)
+        }
+        let boundary = try XCTUnwrap(game.events.last)
+        XCTAssertNotNil(InningTurn.spectator(game, event: boundary))
+        XCTAssertEqual(game.defendingTeam.teamID, game.away.teamID)
+        let size = CGSize(width: 360, height: 360)
+        let scene = BallparkScene(size: size)
+        var look = PlayerAppearance.creationDefault.wearing(teamID: game.away.teamID, away: true)
+        look.opponentUniformTeamID = game.home.teamID
+        scene.configure(hand: "right", kit: look.kit, role: .pitcher, appearance: look, jerseyNumber: 18)
+        scene.enableLivePitch(reduced: false)
+        XCTAssertTrue(scene.catcherArt === PlateCatcherArt.resolve(look, ownFielding: true))
+        let view = SKView(frame: CGRect(origin: .zero, size: size))
+        view.presentScene(scene)
+        defer { view.presentScene(nil) }
+        scene.isPaused = true
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let frames = UIGraphicsImageRenderer(size: CGSize(width: 3600, height: 1080), format: format)
+        let image = frames.image { context in
+            context.cgContext.interpolationQuality = .none
+            for tick in 0..<30 {
+                autoreleasepool {
+                    scene.preparePitch(phase: Double(tick) / 29 * ManualMatchRules.releaseCenter, reduced: false)
+                    guard let frame = view.texture(from: scene, crop: CGRect(origin: .zero, size: size))?.cgImage()
+                    else { XCTFail("Missing first windup"); return }
+                    UIImage(cgImage: frame).draw(in: CGRect(x: tick % 10 * 360, y: tick / 10 * 360, width: 360, height: 360))
+                }
+            }
+        }
+        scene.cancelDelivery()
+        XCTAssertEqual(scene.childNode(withName: "animatedPitcher")?.yScale, 1)
+        XCTAssertEqual(scene.childNode(withName: "plateCatcher")?.yScale, 1)
+        let shot = XCTAttachment(image: image)
+        shot.name = "flow-sign"
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+}

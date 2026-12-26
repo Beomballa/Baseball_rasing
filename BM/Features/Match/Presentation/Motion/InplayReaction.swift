@@ -615,7 +615,7 @@ struct PlatePreview: View {
                                          in: CGRect(x: -0.37 * w, y: 0, width: 1.85 * w, height: h))
                             let step = kind == .next ? max(0, 1 - progress * 1.85) : 0
                             let x = w * 0.5 + (hitter.left ? 1 : -1) * h * (0.06 + 0.29 * step)
-                            var actor = context
+                            let actor = context
                             actor.fill(Path(ellipseIn: CGRect(x: x - h * 0.17, y: h * 0.87, width: h * 0.34, height: h * 0.06)),
                                        with: .color(.black.opacity(0.35)))
                             actor.draw(Image(uiImage: art).interpolation(.none),
@@ -651,5 +651,136 @@ struct CareerPlatePreview: View {
             PlatePreview(hitter: hitter, kind: .next, age: tick.date.timeIntervalSince(start))
         }
         .allowsHitTesting(false)
+    }
+}
+
+/// Scores and fielders belong to the instant of the third out, even when a
+/// restored career has already auto-played several more plate appearances.
+struct InningTurn {
+    let half: Int
+    let runs: Int
+    let away: Int
+    let home: Int
+    let nextTeam: String
+    let defender: InplayIdentity?
+    let partner: InplayIdentity?
+
+    static func interval(_ trace: [MatchPlateTrace], start: Int, liveHalf: Int, complete: Bool) -> (MatchPlateTrace, Int)? {
+        guard trace.indices.contains(start) else { return nil }
+        let row = trace[start]
+        guard row.afterHalf == row.half + 1, row.afterOuts == 0 else { return nil }
+        if trace.indices.contains(start + 1) {
+            guard trace[start + 1].half == row.afterHalf else { return nil }
+        } else if complete || liveHalf != row.afterHalf { return nil }
+        guard let first = trace[...start].first(where: { $0.half == row.half }) else { return nil }
+        return (row, row.half.isMultiple(of: 2) ? row.away - first.beforeAway : row.home - first.beforeHome)
+    }
+
+    @MainActor static func career(before: CareerMatch, after: CareerMatch, play: MatchDetailedPlay?,
+                                  own: PlayerAppearance, number: Int) -> Self? {
+        guard let start = before.playerRecords?.plateTrace?.count, let records = after.playerRecords,
+              let trace = records.plateTrace,
+              let (row, runs) = interval(trace, start: start, liveHalf: after.half, complete: after.completed),
+              row.half == before.half, row.order == before.benchOrder,
+              play == nil ? row.result == "삼진" : (play?.half == row.half && play?.order == row.order) else { return nil }
+        let cast = InplayCast.career(after, half: row.half, order: row.order, runners: [], own: own, number: number)
+        let key = play.flatMap { DetailedFieldRules.names.indices.contains($0.fielder) ? DetailedFieldRules.names[$0.fielder] : nil } ?? "P"
+        let club = records.homeTeam(batting: row.afterHalf).teamID
+        return Self(half: row.half, runs: runs, away: row.away, home: row.home,
+                    nextTeam: teamName(club, half: row.half), defender: cast.defense[key],
+                    partner: cast.defense[key == "P" ? "C" : "P"])
+    }
+
+    @MainActor static func spectator(_ game: ManagerMatchGame, event: ManagerMatchEvent) -> Self? {
+        let n = event.number
+        guard event.presentation != nil, event.outsBefore + event.outsAdded == 3,
+              game.events.indices.contains(n), game.events[n] == event else { return nil }
+        if game.events.indices.contains(n + 1) {
+            guard game.events[n + 1].half == event.half + 1 else { return nil }
+        } else if game.complete || game.half != event.half + 1 { return nil }
+        let awayFields = !event.half.isMultiple(of: 2)
+        let team = awayFields ? game.away : game.home
+        var home = 0, away = 0, runs = 0
+        for item in game.events[...n] {
+            if item.half.isMultiple(of: 2) { away += item.scored.count } else { home += item.scored.count }
+            if item.half == event.half { runs += item.scored.count }
+        }
+        let defense = game.effectiveTeam(teamID: team.teamID, atEventCount: n) ?? team
+        let id = event.fielderID ?? event.pitcherID
+        let other = id == event.pitcherID ? defense.lineup.defense["C"] : event.pitcherID
+        return Self(half: event.half, runs: runs, away: away, home: home,
+                    nextTeam: teamName(team.teamID, half: event.half),
+                    defender: defense.player(id).map { .manager($0, away: awayFields) },
+                    partner: other.flatMap { defense.player($0) }.map { .manager($0, away: awayFields) })
+    }
+
+    @MainActor private static func teamName(_ id: String, half: Int) -> String {
+        ClubIdentity.resolve(teamID: id)?.name ?? (half.isMultiple(of: 2) ? "홈팀" : "원정팀")
+    }
+}
+
+struct InningTurnFrame: View {
+    let turn: InningTurn
+    let age: Double
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    var body: some View {
+        GeometryReader { area in
+            if !reduced, age >= 0, age < 0.60 {
+                let width = max(1, min(area.size.width - 12, 390))
+                let height = min(96, area.size.height * 0.29, width * 0.30)
+                HStack(spacing: 0) {
+                    if let defender = turn.defender, ReactionArt.turf.count == 5 {
+                        let tick = min(15, Int(age * 32))
+                        let paired = turn.partner != nil && turn.partner?.id != defender.id
+                        let hero = ReactionArt.cel(defender, row: paired ? 10 : 9, frame: tick)
+                        let mate = paired ? turn.partner.flatMap { ReactionArt.cel($0, row: 14, frame: tick) } : nil
+                        Canvas { context, size in
+                            let unit = min(size.width / 420, size.height / 250)
+                            let step = min(1, max(0, (age - 0.30) / 0.26))
+                            context.draw(Image(uiImage: ReactionArt.turf[4]).interpolation(.none),
+                                         in: CGRect(origin: .zero, size: size))
+                            func fielder(_ image: UIImage, x: Double, y: Double, scale: Double, move: Double) {
+                                var layer = context
+                                let lift = sin(move * .pi)
+                                layer.translateBy(x: size.width * x - move * 30 * unit, y: size.height * y)
+                                layer.scaleBy(x: scale * unit, y: abs(scale) * unit)
+                                layer.fill(Path(ellipseIn: CGRect(x: -24, y: -3, width: 48, height: 6)), with: .color(.black.opacity(0.28)))
+                                layer.translateBy(x: 0, y: -lift * 2)
+                                layer.rotate(by: .degrees(scale > 0 ? -lift * 4 : lift * 4))
+                                layer.draw(Image(uiImage: image).interpolation(.none), in: CGRect(x: -76, y: -92, width: 144, height: 100))
+                            }
+                            if let mate { fielder(mate, x: 0.75, y: 0.75, scale: -1.85, move: max(0, step * 1.25 - 0.25)) }
+                            if let hero { fielder(hero, x: paired ? 0.36 : 0.55, y: 0.89, scale: 2.18, move: step) }
+                        }
+                        .frame(width: width * 0.42, height: height).clipped()
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(turn.half / 2 + 1)회 \(turn.half.isMultiple(of: 2) ? "초" : "말") 종료 · \(turn.runs)득점")
+                            .foregroundStyle(Color(hex: 0xffcf69))
+                        Text("원정 \(turn.away)  :  \(turn.home) 홈").font(.subheadline.bold()).foregroundStyle(.white)
+                        Text("다음  \(turn.nextTeam) 공격").foregroundStyle(Color(hex: 0x93ecd7))
+                    }
+                    .font(.caption.bold()).lineLimit(1).minimumScaleFactor(0.55)
+                    .padding(.horizontal, 8).frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(width: width, height: height)
+                .background(Color(hex: 0x092136))
+                .overlay(Rectangle().strokeBorder(Color(hex: 0xd2b977)))
+                .opacity(min(1, age * 24, (0.60 - age) * 18))
+                .position(x: area.size.width / 2, y: height / 2 + 6)
+            }
+        }
+        .allowsHitTesting(false).accessibilityHidden(true)
+    }
+}
+
+struct CareerInningTurn: View {
+    let turn: InningTurn
+    @State private var start = Date()
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30)) { tick in
+            InningTurnFrame(turn: turn, age: tick.date.timeIntervalSince(start))
+        }
     }
 }
