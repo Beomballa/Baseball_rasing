@@ -24,6 +24,7 @@ import SwiftUI
     private var role = PlayerRole.pitcher
     private var failedCatch = false
     private var bodyHit = false
+    private var missAt: Double?
     private var ready = false
     private var batterSide = OpponentBatterSide.left
     private var lastPitcherFrame = -1
@@ -196,6 +197,7 @@ import SwiftUI
         advanceStrike(at: now)
         advanceBatFinish(at: now)
         advanceTake(at: now)
+        if let missAt { recoverPitch(age: now - missAt) }
         advanceReturn(at: now)
         advanceContactFlight(at: now)
         advanceFoulFlight(at: now)
@@ -258,6 +260,7 @@ import SwiftUI
                 } else if batFinish == nil && batRecovery == nil {
                     batterMotion(min(1.7, max(0, (t - 0.48) / 0.52) * 1.7))
                 }
+                if bodyHit && !flight.reduced && t > 0.78 { braceForPitch((t - 0.78) / 0.22) }
                 if now >= timeline.contactAt {
                     batterFlight = nil
                     pitchStage = .received
@@ -316,6 +319,9 @@ import SwiftUI
                 from: flight.start, to: flight.end, size: size, role: .pitcher, hand: hand, code: flight.code,
                 progress: t)
             ball.setScale(1.1 - (2.4 * t / (1 + 1.4 * t)) * 0.4)
+            if !flight.reduced && (failedCatch || bodyHit), t > 0.73 {
+                braceForPitch(min(1, (t - 0.73) / 0.27))
+            }
             if t >= 1 {
                 pitchFlight = nil
                 ball.position = flight.end
@@ -372,7 +378,7 @@ import SwiftUI
                 pitchStage = .received
                 markArrival()
                 if failedCatch || bodyHit {
-                    showMissedCatch(reduced: finish.reduced)
+                    showMissedCatch(reduced: finish.reduced, now: now)
                 } else if finish.outcome == "파울" {
                     startFoul(origin: origin,
                               bunt: finish.action == "bunt", reduced: finish.reduced, now: now)
@@ -1112,6 +1118,13 @@ import SwiftUI
             setDefense(0)
             if role == .pitcher { BallparkArt.pose(plateUmpire, .plate, 0) }
         }
+        if failedCatch || bodyHit {
+            batter.zRotation = 0
+            catcher.position = point(0.5, 0.41)
+            catcher.zRotation = 0
+            mitt.zRotation = 0
+        }
+        missAt = nil
         failedCatch = false; bodyHit = false
         contactFlight = nil
         foulFlight = nil
@@ -1253,7 +1266,7 @@ import SwiftUI
         pitchStage = .received
         markArrival()
         if failedCatch || bodyHit {
-            showMissedCatch(reduced: reduced)
+            showMissedCatch(reduced: reduced, now: now)
             return
         }
         if outcome == "파울" {
@@ -1283,11 +1296,46 @@ import SwiftUI
         }
     }
     /// 포구 실패의 시각 표현만 수행한다. 기록과 진루 판정은 이미 저장된 사건을 따른다.
-    private func showMissedCatch(reduced: Bool) {
+    private func showMissedCatch(reduced: Bool, now: Double) {
         receivedBall.isHidden = true
         ball.removeAllActions()
-        ball.position = destination; ball.isHidden = false
-        ball.run(.sequence([.moveBy(x: bodyHit ? -8 : 12, y: -size.height * 0.08, duration: reduced ? 0.01 : 0.2), .hide()]))
+        ball.position = destination
+        ball.isHidden = reduced
+        if !reduced { missAt = now }
+    }
+
+    // Rebuild from the planted pose on each sample, including after a long frame.
+    private func braceForPitch(_ phase: Double) {
+        let t = min(1, max(0, phase))
+        let load = t * t * (3 - 2 * t)
+        if bodyHit {
+            let left = swingLook?.left ?? (batterSide == .left)
+            let away = (role == .pitcher ? !left : left) ? 1.0 : -1.0
+            batterPose(0)
+            batter.position.x += away * size.width * (role == .pitcher ? 0.023 : 0.039) * load
+            batter.position.y += size.height * 0.009 * load
+            batter.zRotation = -away * 0.14 * load
+        } else if role == .pitcher {
+            let side = destination.x < size.width / 2 ? -1.0 : 1.0
+            catcher.position = point(0.5 + side * 0.032 * load, 0.41 + 0.019 * load)
+            catcher.zRotation = -side * 0.10 * load
+            let start = hand == "left" ? 0.45 : 0.55
+            mitt.position = point(start + (0.5 + 0.058 * side - start) * load, 0.475 + 0.048 * load)
+            mitt.zRotation = -side * 0.48 * load
+        }
+    }
+
+    private func recoverPitch(age: Double) {
+        let settle = min(1, max(0, (age - 0.09) / 0.34))
+        braceForPitch(1 - settle * (bodyHit ? 0.52 : 0.70))
+        let t = min(1, max(0, age / 0.31))
+        let side = destination.x < size.width / 2 ? -1.0 : 1.0
+        let drift = (bodyHit ? -0.038 : 0.082) * side
+        let bounce = t < 0.55 ? 0 : 0.022 * sin(.pi * (t - 0.55) / 0.45)
+        ball.position = CGPoint(x: destination.x + size.width * drift * t,
+                                y: destination.y - size.height * (0.075 * min(1, t / 0.55) - bounce))
+        ball.isHidden = t >= 1
+        if settle >= 1 { missAt = nil }
     }
     /// 배트 접촉 지점에서 타구 비행을 시작하고 수비 화면으로 넘길 상태를 보관한다.
     private func startContact(

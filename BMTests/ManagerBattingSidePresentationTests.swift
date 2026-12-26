@@ -4179,3 +4179,184 @@ extension ManagerBattingSidePresentationTests {
         XCTAssertEqual(RecordedExchange.manager(live, at: saved.events.count, half: saved.half, pitcher: true)?.id, visit.id)
     }
 }
+
+extension ManagerBattingSidePresentationTests {
+    private func basesLoadedHomer() -> (MatchHomeRun, InplayCast) {
+        let players = [24, 7, 16, 32].map { InplayIdentity(id: String($0), appearance: .creationDefault, number: $0) }
+        let profiles = players.map { FieldRunnerProfile(speed: 75, id: $0.id) }
+        let play = MatchHomeRun(half: 5, order: 3, seed: 42, power: 80, quality: 1, directionOffset: 0,
+            before: Array(profiles.dropFirst()), batter: profiles[0], defenderSpeeds: Array(repeating: 60, count: 9),
+            scoreBefore: .init(home: 4, away: 1))
+        return (play, InplayCast(runners: Dictionary(uniqueKeysWithValues: players.map { ($0.id, $0) })))
+    }
+
+    func testFinaleHomePlateUsesOnlyTheRecordedScorers() throws {
+        let (play, cast) = basesLoadedHomer()
+        let saved = try JSONDecoder().decode(MatchHomeRun.self, from: JSONEncoder().encode(play))
+        let reaction = try XCTUnwrap(InplayReaction.homeRun(saved, cast: cast))
+        XCTAssertEqual(reaction.player.id, "24")
+        try flowSheet("slam") { progress in InplayReactionFrame(reaction: reaction, progress: progress) }
+        XCTAssertEqual(saved, play)
+    }
+
+    func testFinaleMissAndBodyHitKeepOneArrivalWithoutPossession() throws {
+        let state = MatchPitchState(InplayIntegrationTests().makeMatch())
+        let size = CGSize(width: 360, height: 360)
+        for hit in [false, true] {
+            let x = hit ? 0.12 : 0.84
+            let event = MatchPitchEvent(sequence: 1, kind: hit ? .hitByPitch : .loose, before: state, after: state,
+                movementBefore: nil, batter: "24", pitcher: "18", catcher: "2", personal: true, direct: true,
+                observation: hit ? nil : MatchPitchEventRules.observation(x: x, y: 1.1, defense: 60, escape: 1),
+                credit: nil, plateResult: nil)
+            let scene = BallparkScene(size: size)
+            scene.configure(hand: "right", kit: 1, role: .pitcher, appearance: .creationDefault, jerseyNumber: 18,
+                            batterSide: .right)
+            scene.enableLivePitch(reduced: false)
+            let view = SKView(frame: CGRect(origin: .zero, size: size))
+            view.presentScene(scene)
+            defer { view.presentScene(nil) }
+            scene.isPaused = true
+            var arrivals = 0, completions = 0
+            XCTAssertTrue(scene.demonstrate(reduceMotion: false, flightDuration: 0.8, x: x, y: hit ? 0.33 : 1.1,
+                outcome: hit ? "사구" : "볼", matchJudgment: true, pitchEvent: event,
+                onArrival: { arrivals += 1 }, completion: { completions += 1 }))
+            let start = ProcessInfo.processInfo.systemUptime + 5
+            scene.advanceDelivery(at: start)
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let sheet = UIGraphicsImageRenderer(size: CGSize(width: 3600, height: 1080), format: format)
+            let image = sheet.image { context in
+                context.cgContext.interpolationQuality = .none
+                for tick in 0..<30 {
+                    autoreleasepool {
+                        scene.advanceDelivery(at: start + 0.4 + Double(tick) / 30 + 0.00001)
+                        guard let frame = view.texture(from: scene, crop: CGRect(origin: .zero, size: size))?.cgImage()
+                        else { XCTFail("Missing delivery"); return }
+                        UIImage(cgImage: frame).draw(in: CGRect(x: tick % 10 * 360, y: tick / 10 * 360, width: 360, height: 360))
+                    }
+                }
+            }
+            scene.advanceDelivery(at: start + 5)
+            XCTAssertEqual(arrivals, 1)
+            XCTAssertEqual(completions, 1)
+            XCTAssertEqual(scene.childNode(withName: "receivedBaseball")?.isHidden, true)
+            scene.cancelDelivery()
+            let shot = XCTAttachment(image: image)
+            shot.name = hit ? "flow-body" : "flow-block"
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+    }
+}
+
+extension ManagerBattingSidePresentationTests {
+    func testFinaleScoringOrderAndWinningBatteryAreBoundToTheLastRecordedPlay() throws {
+        let (play, cast) = basesLoadedHomer()
+        let greeting = try XCTUnwrap(InplayReaction.homeRun(play, cast: cast))
+        XCTAssertEqual(greeting.accent, .slam)
+        XCTAssertEqual(greeting.supporting.map { $0.id }, ["32", "16"])
+        XCTAssertEqual(greeting.partner?.id, "7")
+        var short = cast
+        short.runners["32"] = nil
+        XCTAssertNil(InplayReaction.homeRun(play, cast: short)?.accent)
+
+        let fixture = InplayIntegrationTests()
+        var match = fixture.makeMatch()
+        fixture.plate("홈런", in: &match)
+        XCTAssertNil(InplayReaction.ending(match, own: .creationDefault, number: 24))
+        for _ in 0..<54 where !match.completed { fixture.plate("삼진", in: &match) }
+        XCTAssertTrue(match.completed)
+        let original = match
+        let final = try XCTUnwrap(InplayReaction.ending(match, own: .creationDefault, number: 24))
+        XCTAssertEqual(final.accent, .battery)
+        XCTAssertEqual(final.player.id, match.playerRecords?.plateTrace?.last?.pitcher)
+        XCTAssertNotEqual(final.player.id, final.partner?.id)
+        XCTAssertEqual(final.supporting.count, 1)
+        try flowSheet("ending") { progress in InplayReactionFrame(reaction: final, progress: progress) }
+        XCTAssertEqual(original, match)
+        var club = try game(recorded: true)
+        for _ in 0..<240 where !club.complete {
+            try ManagerMatchEngine.advancePlateAppearance(&club, capturePresentation: true)
+        }
+        let saved = try JSONDecoder().decode(ManagerMatchGame.self, from: JSONEncoder().encode(club))
+        let last = try XCTUnwrap(saved.events.last)
+        for earlier in saved.events.dropLast() { XCTAssertNil(InplayReaction.ending(saved, event: earlier)) }
+        if saved.homeScore != saved.awayScore && last.scored.isEmpty {
+            let pair = try XCTUnwrap(InplayReaction.ending(saved, event: last))
+            XCTAssertEqual(pair.player.id, last.pitcherID.uuidString)
+            XCTAssertEqual(pair.accent, .battery)
+        }
+        XCTAssertEqual(club, saved)
+        club.homeScore = club.awayScore
+        XCTAssertNil(InplayReaction.ending(club, event: last))
+    }
+
+    func testFinaleWalkOffAndRallyAreDifferentFromAnEqualizer() throws {
+        let batter = InplayIdentity(id: "b", appearance: .creationDefault, number: 24)
+        let runner = InplayIdentity(id: "r", appearance: .creationDefault, number: 9)
+        let cast = InplayCast(runners: ["b": batter, "r": runner])
+        let mate = FieldRunnerProfile(speed: 100, id: "r")
+        var play = DetailedFieldRules.resolve(half: 17, order: 0, landing: FieldPoint(x: -16, y: 37), flight: 1,
+            runners: [nil, nil, mate], batter: FieldRunnerProfile(speed: 100, own: true, id: "b"),
+            outs: 0, stats: nil, defending: false, ownBatter: true)
+        var before = InplayIntegrationTests().makeMatch()
+        before.half = 17
+        before.runnerProfiles = [nil, nil, mate]
+        var after = before
+        after.homeScore = 1
+        after.completed = true
+        after.runnerProfiles = play.afterRunners
+        play.review = MatchFieldReview(before: MatchPitchState(before), after: MatchPitchState(after))
+        let welcome = try XCTUnwrap(InplayReaction.field(play, cast: cast))
+        XCTAssertEqual(welcome.accent, .walkOff)
+        XCTAssertEqual(welcome.partner?.id, runner.id)
+        before.awayScore = 1
+        after.awayScore = 1
+        after.completed = false
+        play.review = MatchFieldReview(before: MatchPitchState(before), after: MatchPitchState(after))
+        XCTAssertNil(InplayReaction.field(play, cast: cast)?.accent)
+        let next = FieldRunnerProfile(speed: 100, id: "s")
+        let second = InplayIdentity(id: "s", appearance: .creationDefault, number: 8)
+        var two = cast
+        two.runners["s"] = second
+        var lead = DetailedFieldRules.resolve(half: 3, order: 0, landing: FieldPoint(x: -17, y: 86), flight: 2,
+            runners: [nil, next, mate], batter: FieldRunnerProfile(speed: 100, own: true, id: "b"),
+            outs: 0, stats: nil, defending: false, ownBatter: true)
+        before.half = 3
+        before.runnerProfiles = [nil, next, mate]
+        after.half = 3
+        after.homeScore = 2
+        after.runnerProfiles = lead.afterRunners
+        lead.review = MatchFieldReview(before: MatchPitchState(before), after: MatchPitchState(after))
+        XCTAssertEqual(lead.runs, 2)
+        XCTAssertEqual(InplayReaction.field(lead, cast: two)?.accent, .rally)
+    }
+
+    func testFinalePitchRecoveryFollowsOnlyTheActualThrowAndKeepsThePaths() throws {
+        let match = InplayIntegrationTests().makeMatch()
+        for kind in [MatchPitchField.Kind.hitByPitch, .loose, .uncaughtThird] {
+            let play = MatchPitchEventRules.field(match: match, id: "pitch:1", kind: kind, observation: nil,
+                batter: FieldRunnerProfile(speed: 65, own: true, id: "24"))
+            let original = play
+            let sprites = FieldReplaySprites(appearance: .creationDefault, jerseyNumber: 24, ownPosition: nil,
+                throwingHand: "right", ownTeamFielding: false)
+            let sample = InplayReplay.field(play).actorSampler(sprites, backupRoutes: [:])
+            XCTAssertEqual(FieldSpriteAnimation.throwsIn(play).count, kind == .uncaughtThird ? 1 : 0)
+            let early = sample(0.15, false, false)[1].motion
+            XCTAssertEqual(early.battery != nil, kind != .hitByPitch)
+            XCTAssertNil(sample(0.15, true, false)[1].motion.battery)
+            let caught = sample(play.pickupAt, false, false)[1].motion
+            if kind == .hitByPitch {
+                XCTAssertNil(FieldSpriteAnimation.ballContact(play, time: 0, leftIndex: nil))
+                XCTAssertFalse(caught.willThrow)
+            } else {
+                XCTAssertEqual(caught.stage, .catchBall)
+                XCTAssertEqual(caught.willThrow, kind == .uncaughtThird)
+                let release = sample(play.releaseAt, false, false)
+                XCTAssertEqual(release[1].motion.stage == .release, kind == .uncaughtThird)
+                XCTAssertEqual(sample(play.ballAt, false, false)[2].motion.baseReceive == .force, kind == .uncaughtThird)
+            }
+            XCTAssertEqual(play, original)
+        }
+    }
+}

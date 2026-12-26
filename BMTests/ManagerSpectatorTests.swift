@@ -312,6 +312,15 @@ import XCTest
         try current.record(event); try current.validate()
         XCTAssertTrue(current.complete); XCTAssertEqual(current.homeScore, 2); XCTAssertEqual(current.awayScore, 1)
         XCTAssertTrue(current.bases.allSatisfy { $0 == nil })
+        let snapshot = current
+        XCTAssertNil(InplayReaction.managerProgress(event, elapsed: stop - 0.001))
+        XCTAssertNotNil(InplayReaction.managerProgress(event, elapsed: stop + 0.12))
+        let greeting = try XCTUnwrap(InplayReaction.manager(current, event: event))
+        XCTAssertEqual(greeting.accent, .walkOff)
+        XCTAssertEqual(greeting.player.id, batter.uuidString)
+        XCTAssertEqual(greeting.partner?.id, winner.uuidString)
+        XCTAssertNil(InplayReaction.ending(current, event: event))
+        XCTAssertEqual(current, snapshot)
         let changed = ManagerMatchScene(play: play, stopAt: play.duration)
         var wrong = event; wrong.presentation = changed
         // The intact scene is verified above; direct scene validation uses the exact before-PA ledger.

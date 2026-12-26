@@ -63,6 +63,7 @@ struct CareerGameView: View {
     @State private var showingResumeRoster = false
     @State private var showingBench = false
     @State private var benchExchange: RecordedExchange?
+    @State private var liveEnding: InplayReaction?
     @State private var lastPitchReceipt: ManualMatchResult?
     @State private var showControlGuide = false
     @AppStorage("bm.battingGestureGuide.v1") private var battingGuideSeen = false
@@ -2121,6 +2122,15 @@ struct CareerGameView: View {
                     ScrollView {
                         VStack(spacing: 10) {
                             broadcast(arrivedSnapshot ?? match, record: record)
+                            if let liveEnding, !fieldCoversArena, !reduced {
+                                CareerReactionPlayback(reaction: liveEnding)
+                                    .frame(height: min(185, geometry.size.width * 0.47))
+                                    .clipped()
+                                    .task {
+                                        try? await Task.sleep(for: .milliseconds(1340))
+                                        if !Task.isCancelled { self.liveEnding = nil }
+                                    }
+                            }
                             if !fieldCoversArena {
                                 if assessmentID != nil { assessmentResults(match) } else { results(match, record: record) }
                             }
@@ -2218,6 +2228,11 @@ struct CareerGameView: View {
         let _ = MatchRenderMetrics.bodyEvaluated("career")
         #endif
         gameConfirmationSurface
+            .onChange(of: displaySnapshot.match?.completed) { prior, current in
+                guard prior == false, current == true, historyRecordKey == nil, !reduced,
+                      let match = displaySnapshot.match else { liveEnding = nil; return }
+                liveEnding = InplayReaction.ending(match, own: renderAppearance, number: player.jerseyNumber)
+            }
             .onChange(of: displaySnapshot.match?.bench?.changes) { prior, changes in
                 guard let prior, let changes, let match = displaySnapshot.match, !reduced, !runningVoiceOver,
                       historyRecordKey == nil, changes.count > prior.count else { benchExchange = nil; return }

@@ -32,21 +32,35 @@ struct InplayReaction: Equatable {
     let player: InplayIdentity
     var partner: InplayIdentity? = nil
     var left = false
+    enum Accent { case rally, walkOff, slam, battery }
+    var accent: Accent?
+    var supporting: [InplayIdentity] = []
 
     static func strikeout(_ player: InplayIdentity, scoringPosition: Bool, left: Bool) -> Self {
         Self(pose: scoringPosition ? .frustration : .strikeout, player: player, left: left)
     }
 
     private static func hit(_ player: InplayIdentity, scoringPosition: Bool, rbi: Int,
-                            deficit: Int?, teammate: InplayIdentity?) -> Self {
-        if let deficit, deficit > 0, rbi >= deficit, let teammate, teammate.id != player.id {
-            return Self(pose: .salute, player: player, partner: teammate)
+                            deficit: Int?, runs: Int, scored: [InplayIdentity], lastHome: Bool) -> Self {
+        if let deficit, deficit >= 0, rbi > 0, let mate = scored.last, player.id != mate.id {
+            if lastHome && runs > deficit {
+                return Self(pose: .highFive, player: player, partner: mate, accent: .walkOff,
+                            supporting: Array(scored.dropLast().prefix(2)))
+            }
+            // Preserve the tie salute. Only crossing from behind gets the dugout response.
+            if deficit > 0 && runs >= deficit {
+                return Self(pose: .salute, player: player, partner: mate, accent: runs > deficit ? .rally : nil)
+            }
         }
         return Self(pose: scoringPosition && rbi > 0 ? .fist : .nod, player: player)
     }
 
-    private static func homer(_ player: InplayIdentity, decisive: Bool, teammate: InplayIdentity?) -> Self {
-        if decisive, let teammate, teammate.id != player.id {
+    private static func homer(_ player: InplayIdentity, decisive: Bool, loaded: Bool, scored: [InplayIdentity]) -> Self {
+        if loaded, scored.count == 3, Set((scored + [player]).map(\.id)).count == 4 {
+            return Self(pose: .highFive, player: player, partner: scored.last, accent: .slam,
+                        supporting: Array(scored.dropLast()))
+        }
+        if decisive, let teammate = scored.last, teammate.id != player.id {
             return Self(pose: .highFive, player: player, partner: teammate)
         }
         return Self(pose: .homer, player: player)
@@ -54,8 +68,8 @@ struct InplayReaction: Equatable {
 
     static func homeRun(_ event: MatchHomeRun, cast: InplayCast) -> Self? {
         guard let id = event.batter.id, let player = cast.runners[id] else { return nil }
-        let teammate = event.before.compactMap { $0?.id.flatMap { cast.runners[$0] } }.first
-        return homer(player, decisive: event.isGoAhead || event.isWalkOff, teammate: teammate)
+        let scored = event.before.reversed().compactMap { $0?.id.flatMap { cast.runners[$0] } }
+        return homer(player, decisive: event.isGoAhead || event.isWalkOff, loaded: event.runs == 4, scored: scored)
     }
 
     static func field(_ play: MatchDetailedPlay, cast: InplayCast) -> Self? {
@@ -67,11 +81,17 @@ struct InplayReaction: Equatable {
         guard play.hitBases > 0, let runner = play.runners.first(where: { $0.from == 0 }),
               !runner.out, (1...3).contains(runner.destination),
               let id = runner.profile.id, let batter = cast.runners[id] else { return nil }
+        let away = play.half.isMultiple(of: 2)
+        let row = cast.plate.flatMap { $0.half == play.half && $0.order == play.order && $0.batter == id ? $0 : nil }
         let before = play.review?.before
-        let deficit = before.map { play.half.isMultiple(of: 2) ? $0.home - $0.away : $0.away - $0.home }
-        let teammate = play.runners.first { !$0.out && $0.from > 0 && $0.destination == 4 }
-        return hit(batter, scoringPosition: play.runners.contains { $0.from >= 2 },
-                   rbi: play.rbi, deficit: deficit, teammate: teammate?.profile.id.flatMap { cast.runners[$0] })
+        let deficit = row.map { away ? $0.beforeHome - $0.beforeAway : $0.beforeAway - $0.beforeHome }
+            ?? before.map { away ? $0.home - $0.away : $0.away - $0.home }
+        let scorers = row?.scoring.map(\.id) ?? play.runners.filter { !$0.out && $0.from > 0 && $0.destination == 4 }
+            .sorted { $0.arrival < $1.arrival }.prefix(play.runs).compactMap { $0.profile.id }
+        let final = (row != nil && cast.lastPlate) || play.review?.after?.completed == true
+        return hit(batter, scoringPosition: play.runners.contains { $0.from >= 2 }, rbi: play.rbi,
+                   deficit: deficit, runs: scorers.count, scored: scorers.compactMap { cast.runners[$0] },
+                   lastHome: final && !away && play.half >= 17)
     }
 
     private static func defense(_ play: MatchDetailedPlay, cast: InplayCast, final: Bool) -> Self? {
@@ -116,13 +136,53 @@ struct InplayReaction: Equatable {
         let deficit = game.events.prefix(event.number).reduce(0) {
             $0 + ($1.half.isMultiple(of: 2) == away ? -1 : 1) * $1.scored.count
         }
-        let teammate = event.scored.last { $0 != event.batterID }.flatMap { cast.runners[$0.uuidString] }
+        let scored = event.scored.filter { $0 != event.batterID }.compactMap { cast.runners[$0.uuidString] }
         if event.outcome == .homeRun {
             let goAhead = deficit > 0 && event.scored.count > deficit
-            return homer(batter, decisive: goAhead || (final && !away), teammate: teammate)
+            let loaded = event.scored.count == 4 && event.scored.contains(event.batterID)
+                && event.basesBefore.compactMap { $0 }.count == 3
+            return homer(batter, decisive: goAhead || (final && !away), loaded: loaded, scored: scored)
         }
-        guard event.basesAfter.contains(event.batterID) else { return nil }
-        return hit(batter, scoringPosition: scoringPosition, rbi: event.rbi, deficit: deficit, teammate: teammate)
+        // A walk-off clears every base at the winning touch, even for a credited hit.
+        let walkOff = final && !away && event.half >= 17 && deficit >= 0 && event.scored.count > deficit
+            && game.homeScore > game.awayScore
+        guard event.basesAfter.contains(event.batterID) || walkOff else { return nil }
+        return hit(batter, scoringPosition: scoringPosition, rbi: event.rbi, deficit: deficit,
+                   runs: event.scored.count, scored: scored, lastHome: walkOff)
+    }
+
+    // Only a settled game can pick its winning battery. A walk-off keeps the hitting shot.
+    @MainActor static func ending(_ game: ManagerMatchGame, event: ManagerMatchEvent) -> Self? {
+        guard game.complete, game.homeScore != game.awayScore, event == game.events.last,
+              event.presentation != nil else { return nil }
+        let home = game.homeScore > game.awayScore
+        guard !(home && event.half >= 17 && !event.half.isMultiple(of: 2) && !event.scored.isEmpty) else { return nil }
+        func battery(_ home: Bool) -> [String: InplayIdentity] {
+            guard let last = game.events.last(where: { $0.half.isMultiple(of: 2) == home }) else { return [:] }
+            let team = home ? game.home : game.away
+            guard let lineup = game.effectiveTeam(teamID: team.teamID, atEventCount: last.number) else { return [:] }
+            return InplayCast.manager(game: game, event: last, batting: home ? game.away : game.home,
+                                      defending: lineup).defense
+        }
+        return ending(winner: battery(home), other: battery(!home))
+    }
+
+    @MainActor static func ending(_ match: CareerMatch, own: PlayerAppearance, number: Int) -> Self? {
+        guard match.completed, match.homeScore != match.awayScore, let trace = match.playerRecords?.plateTrace,
+              let last = trace.last, last.home == match.homeScore, last.away == match.awayScore else { return nil }
+        let home = match.homeScore > match.awayScore
+        guard !(home && last.half >= 17 && last.battingHome && !last.scoring.isEmpty) else { return nil }
+        func battery(_ home: Bool) -> [String: InplayIdentity] {
+            guard let row = trace.last(where: { $0.battingHome != home }) else { return [:] }
+            return InplayCast.career(match, half: row.half, order: row.order, runners: [], own: own, number: number).defense
+        }
+        return ending(winner: battery(home), other: battery(!home))
+    }
+
+    private static func ending(winner: [String: InplayIdentity], other: [String: InplayIdentity]) -> Self? {
+        guard let pitcher = winner["P"], let catcher = winner["C"], pitcher.id != catcher.id else { return nil }
+        return Self(pose: .highFive, player: pitcher, partner: catcher, accent: .battery,
+                    supporting: [other["P"]].compactMap { $0 })
     }
 
     // Use the existing call or the 0.6 s receipt. No extra playback clock or next-pitch delay.
@@ -211,14 +271,20 @@ struct InplayReactionFrame: View {
 
     var body: some View {
         GeometryReader { area in
-            let n = reaction.pose.backdrop
+            let n = reaction.accent == .battery ? 4 : reaction.pose.backdrop
             // Cover the full bat as well as the batter. Field receipts stay above the cut.
             let height = area.size.height * (n == 2 ? 0.78 : 0.495)
             let cel = min(15, max(0, Int(progress * 16)))
+            let row = reaction.pose == .homer ? InplayReaction.Pose.fist.rawValue : reaction.pose.rawValue
             if !reduced, progress > 0, progress < 1, ReactionArt.turf.count == 5,
-               let hero = ReactionArt.cel(reaction.player, row: reaction.pose.rawValue, frame: cel, left: reaction.left) {
+               let hero = ReactionArt.cel(reaction.player, row: row, frame: cel, left: reaction.left) {
                 let mate = reaction.partner.flatMap { actor in
                     reaction.pose.teammateRow.flatMap { ReactionArt.cel(actor, row: $0, frame: cel) }
+                }
+                let others = reaction.supporting.enumerated().compactMap { index, person in
+                    let losing = reaction.accent == .battery
+                    return ReactionArt.cel(person, row: losing ? InplayReaction.Pose.reset.rawValue : 11,
+                                           frame: max(0, cel - 2 * index))
                 }
                 Canvas { context, size in
                     // Keep both ends of the bat and the teammate inside the narrow crop.
@@ -253,11 +319,30 @@ struct InplayReactionFrame: View {
                         layer.fill(Path(ellipseIn: CGRect(x: -21, y: -3, width: 42, height: 6)), with: .color(.black.opacity(0.28)))
                         layer.draw(Image(uiImage: image).interpolation(.none), in: CGRect(x: -76, y: -92, width: 144, height: 100))
                     }
-                    if let mate {
-                        actor(mate, x + [87.0, 80, 0, 94, 96][n] * 1.78, y + [6.0, 0, 0, -32, -32][n],
-                              -[0.9, 1, 1, 0.84, 0.84][n])
+                    let step = sin(Double.pi * progress)
+                    let greet = reaction.accent == .slam || reaction.accent == .walkOff
+                    let arrive = min(1, progress / 0.37)
+                    for (i, image) in others.enumerated() {
+                        let loss = reaction.accent == .battery
+                        let side = i == 0 ? -1.0 : 1.0
+                        let drift = loss ? progress * 18 : (1 - arrive) * 21
+                        actor(image, 225 + side * (158 + drift), 157 - (loss ? 0 : step * 13), -side * 0.54)
                     }
-                    actor(hero, x, y, 1)
+                    if greet || reaction.accent == .battery, let mate {
+                        let stride = (1 - arrive) * 20
+                        let lift = sin(Double.pi * min(1, max(0, (progress - 0.24) / 0.53)))
+                        actor(mate, 283 + stride, 210 - 9 * lift, -0.83)
+                        actor(hero, 165 - stride, 210 - 9 * lift, 0.83)
+                    } else {
+                        if let mate {
+                            let rally = reaction.accent == .rally
+                            actor(mate, x + [87.0, 80, 0, 94, 96][n] * 1.78,
+                                  y + [6.0, 0, 0, -32, -32][n] - (rally ? 17 * step : 0),
+                                  -[0.9, 1, 1, 0.84, 0.84][n])
+                        }
+                        actor(hero, x + (reaction.accent == .rally ? 14 * step : 0),
+                              y - (reaction.pose == .homer ? 8 * step : 0), 1)
+                    }
                 }
                 .frame(width: area.size.width, height: height)
                 .clipped()
@@ -288,6 +373,7 @@ struct ManagerReactionPlayback: View {
     let game: ManagerMatchGame
     let event: ManagerMatchEvent
     let progress: Double
+    var lastReceipt = false
     @State private var reaction: InplayReaction?
 
     var body: some View {
@@ -299,7 +385,10 @@ struct ManagerReactionPlayback: View {
             }
         }
         .allowsHitTesting(false)
-        .task(id: event.number) { reaction = .manager(game, event: event) }
+        .task(id: event.number) {
+            let battery = lastReceipt ? InplayReaction.ending(game, event: event) : nil
+            reaction = battery ?? (lastReceipt && event.outcome == .strikeout ? nil : .manager(game, event: event))
+        }
     }
 }
 

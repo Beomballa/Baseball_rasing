@@ -1447,6 +1447,10 @@ enum FieldSpriteAnimation {
         let receiver:Int
     }
     static func throwsIn(_ play:MatchDetailedPlay) -> [ThrowEvent] {
+        if let pitch = play.pitchEvent {
+            guard pitch.kind == .uncaughtThird, play.targetRunner == 0, play.ballAt > play.releaseAt,
+                  play.releaseAt > play.pickupAt, play.ball.last?.point == DetailedFieldRules.bases[1] else { return [] }
+        }
         if let running = play.runningEvent {
             if let turn = running.turnAt {
                 let next = play.ball.first { $0.at > turn && $0.point == DetailedFieldRules.bases[2] }?.at ?? turn
@@ -1713,6 +1717,18 @@ enum FieldSpriteAnimation {
     static func motion(_ play:MatchDetailedPlay,index:Int,time:Double, throwsInPlay: [ThrowEvent]? = nil) -> FieldSpriteMotion {
         if let error=FieldMisplayAnimation.motion(play,index:index,time:time) {return error}
         let events = throwsInPlay ?? throwsIn(play)
+        if let pitch = play.pitchEvent {
+            if pitch.kind == .hitByPitch || (index == play.receiver && events.isEmpty) {
+                return travel(play.fielders[index], time: time)
+            }
+            if index == play.fielder && events.isEmpty && time >= play.pickupAt - 0.2 {
+                let start = FieldNode.sample(play.fielders[index], at: 0)
+                let facing = FieldFacing.direction(dx: play.landing.x - start.x, dy: play.landing.y - start.y)
+                let t = time - play.pickupAt
+                if t < 0.11 { return FieldSpriteMotion(facing: facing, stage: .catchBall, progress: (t + 0.2) / 0.31) }
+                return FieldSpriteMotion(facing: .north, stage: .gather, progress: min(1, (t - 0.11) / 0.27))
+            }
+        }
         // A defender outside the ball exchange only follows the recorded route.
         if index != play.fielder && index != play.receiver && index != play.relay?.fielder
             && index != play.secondThrow?.receiver && !events.contains(where: { $0.fielder == index || $0.receiver == index }) {
@@ -1741,7 +1757,7 @@ enum FieldSpriteAnimation {
         guard ![FieldSpriteStage.windup,.release,.followThrough].contains(result.stage) else {return result}
         if result.throwTransfer == .pivot { return result }
         var receive:(at:Double,control:Double,force:Bool,runner:Int?)?
-        if index == play.receiver && play.targetRunner != nil && play.releaseAt>play.pickupAt {
+        if index == play.receiver && play.targetRunner != nil && play.releaseAt>play.pickupAt && !events.isEmpty {
             receive=(play.ballAt,play.controlAt,play.force,play.targetRunner)
         }
         if let second=play.secondThrow,index == second.receiver {receive=(second.ballAt,second.controlAt,true,0)}
@@ -1891,7 +1907,7 @@ enum FieldSpriteAnimation {
         ballContact(play,time:time,leftIndex:leftIndex)?.offset ?? .zero
     }
     static func ballContact(_ play:MatchDetailedPlay,time:Double,leftIndex:Int?) -> (index:Int,offset:CGPoint)? {
-        if FieldMisplayAnimation.ballIsLoose(play,time:time) {return nil}
+        if play.pitchEvent?.kind == .hitByPitch || FieldMisplayAnimation.ballIsLoose(play,time:time) {return nil}
         let events=throwsIn(play)
         let catches=[(play.fielder,play.pickupAt)]+events.map {($0.receiver,$0.receivedAt)}
         let ball=FieldNode.sample(play.ball,at:time)
@@ -2624,7 +2640,10 @@ private struct InplayGraphicOverlay<Content:View>:View {
             let nodes = backup?.nodes ?? play.fielders[index]
             let point = FieldNode.sample(nodes, at: time)
             var motion = backup?.motion(at: time, reduced: reduced) ?? FieldSpriteAnimation.motion(play,index:index,time:time,throwsInPlay:throwsInPlay)
-            if index < 2, !reduced, !finished, time >= 0, time < 0.64 {
+            if index == 1, let pitch = play.pitchEvent, pitch.kind != .hitByPitch, !reduced, !finished,
+               time >= 0, time < min(0.56, play.pickupAt - 0.2) {
+                motion.battery = BatteryTransition.pose(index, time: time, target: play.landing, brace: time < 0.16, step: time >= 0.28)
+            } else if index < 2, !reduced, !finished, time >= 0, time < 0.64 {
                 motion.battery = BatteryTransition.reaction(play, index: index, time: time, motion: motion,
                                                             covering: backup != nil)
             }

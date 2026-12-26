@@ -126,6 +126,8 @@ struct InplayCast {
     var batterLeft: Bool?
     var battingFinish: InplayForm?
     var startsAtBarrel = false
+    var plate: MatchPlateTrace?
+    var lastPlate = false
     var defense: [String: InplayIdentity] = [:]
     var runners: [String: InplayIdentity] = [:]
 
@@ -176,6 +178,8 @@ struct InplayCast {
                            away: defending ? !defenseHome : defenseHome)
         }
         let trace = live ? nil : ledger.plateTrace?.last { $0.half == half && $0.order == order }
+        result.plate = trace
+        result.lastPlate = match.completed && trace != nil && trace?.id == ledger.plateTrace?.last?.id
         for row in team.batting.prefix(9) where row.position != "P" {
             let replacement = team.slotChanges?.last {
                 $0.position == row.position && ($0.half < half || ($0.half == half && $0.order <= order))

@@ -190,8 +190,15 @@ import SwiftUI
 
     private var showsBatter: Bool { preparingPitch || (event == nil && !game.complete) }
 
+    private var lastReceipt: Bool {
+        !reduceMotion && stillFrameTime == nil && callElapsed > 0 && callElapsed < 0.58 &&
+        game.complete && event?.number == game.events.count - 1
+    }
+
     @ViewBuilder private var reaction: some View {
-        if !reduceMotion, stillFrameTime == nil, let event, pitch?.phase == .call,
+        if lastReceipt, let event {
+            ManagerReactionPlayback(game: game, event: event, progress: callElapsed / 0.58, lastReceipt: true)
+        } else if !reduceMotion, stillFrameTime == nil, let event, pitch?.phase == .call,
            elapsed >= PlateChange.cut, let change = PlateChange.manager(game, event: event) {
             PlateChangeFrame(change: change, age: elapsed,
                              catcher: PlateCatcherArt.resolve(appearance, ownFielding: ownFielding))
@@ -254,7 +261,7 @@ import SwiftUI
                 if let event, event.presentation != nil, event.outcome == .homeRun {
                     homeRunField(event).overlay { reaction }
                 } else {
-                    preparedField.overlay { stadiumOverlay }
+                    preparedField.overlay { if lastReceipt { reaction } }.overlay { stadiumOverlay }
                     if showsPitchReceipt { pitchReceipt.padding(8) }
                 }
             }
