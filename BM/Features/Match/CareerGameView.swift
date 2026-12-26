@@ -123,6 +123,7 @@ struct CareerGameView: View {
     @State private var presenting = false
     @State private var plateChange: (change: PlateChange, start: TimeInterval)?
     @State private var walkPlayback: (advance: WalkAdvance, start: TimeInterval)?
+    @State private var nextAtPlate: PlateChange.Hitter?
     @State private var foulFollow: InplayFoulTrace.Flight?
     @State private var activePitchEvent: MatchPitchEvent?
     @State private var catchComparison: MatchPitchEvent?
@@ -640,6 +641,14 @@ struct CareerGameView: View {
                 }
                 let walk = pitchEvent == nil ? WalkAdvance.manual(before: previous, after: updated) : nil
                 let fieldPlay=homeRun == nil && walk == nil ? pitchEvent?.play ?? added.first { $0.ownBatter || $0.ownParticipation || (player.role == .pitcher && $0.half == previous.half) } : nil
+                nextAtPlate = nil
+                if !reduced, !runningVoiceOver, pitchEvent == nil,
+                   walk != nil || (fieldPlay?.half == previous.half && fieldPlay?.order == previous.benchOrder
+                        && fieldPlay?.review == nil && fieldPlay?.runningEvent == nil)
+                        || (homeRun != nil && homeRun?.review == nil) {
+                    nextAtPlate = PlateChange.careerSuccessor(before: previous, after: updated, own: renderAppearance,
+                                                            number: player.jerseyNumber, name: player.name)
+                }
                 activePitchEvent = pitchEvent
                 fieldPreparation?.cancel();fieldPreparation=nil
                 let inplay=homeRun.map {InplayReplay.homeRun($0)} ?? fieldPlay.map {InplayReplay.field($0)}
@@ -745,6 +754,7 @@ struct CareerGameView: View {
     }
     private func cancelInput() {
         liveCutEventID = nil; instant = nil
+        nextAtPlate = nil
         walkPlayback = nil
         plateChange = nil
         foulFollow = nil
@@ -1195,9 +1205,34 @@ struct CareerGameView: View {
                             .frame(maxWidth: .infinity, alignment: side.mapOnRight ? .leading : .trailing)
                     }
                 }.padding(.horizontal, 8).padding(.top, topPadding)
+                    .overlay(alignment: .bottom) { afterCall(width: width) }
             } else if let judgment {
                 liveJudgment(judgment).frame(maxWidth: width * 0.85).padding(.top, topPadding)
+                    .overlay(alignment: .bottom) { afterCall(width: width) }
             }
+        }
+    }
+    // Follow the measured call height in either box, including wrapped strike counts.
+    @ViewBuilder private func afterCall(width: CGFloat) -> some View {
+        if judgment != nil, !reduced, !runningVoiceOver, let before = visualSnapshot {
+            Group {
+                if let flight = foulFollow, !flight.bunt, !flight.reduced {
+                    let field = foulField(flight, match: before)
+                    let hitter = PlateChange.Hitter(identity: field.batter, name: "", side: field.left ? .left : .right)
+                    TimelineView(.animation(minimumInterval: 1.0 / 30)) { _ in
+                        let age = ProcessInfo.processInfo.systemUptime - flight.startedAt
+                        PlatePreview(hitter: hitter, kind: .reset, age: age - InplayFoulTrace.duration)
+                    }
+                } else if let walkPlayback, let nextAtPlate {
+                    TimelineView(.animation(minimumInterval: 1.0 / 30)) { _ in
+                        let age = ProcessInfo.processInfo.systemUptime - walkPlayback.start
+                        PlatePreview(hitter: nextAtPlate, kind: .next, age: age - 1.50)
+                    }
+                }
+            }
+            .frame(width: width, height: 300)
+            .alignmentGuide(.bottom) { _ in 0 }
+            .allowsHitTesting(false).accessibilityHidden(true)
         }
     }
     private func liveJudgment(_ result: ManualMatchResult) -> some View {
@@ -1536,6 +1571,11 @@ struct CareerGameView: View {
                     replay = nil; fieldHandoff = nil; presenting = false
                     visualSnapshot = nil; arrivedSnapshot = nil; fieldResolved = false
                 }
+                .overlay {
+                    if fieldResolved, liveCutEventID == play.eventID, let nextAtPlate, !reduced, !runningVoiceOver {
+                        CareerPlatePreview(hitter: nextAtPlate)
+                    }
+                }
                 .id(play.eventID + "/\(liveReplayPass)")
         }
     }
@@ -1579,6 +1619,11 @@ struct CareerGameView: View {
                     if presentSlow(event.eventID, half: event.half, order: event.order, play: .homeRun(event)) { return }
                     homeRunReplay = nil; fieldHandoff = nil; presenting = false
                     visualSnapshot = nil; arrivedSnapshot = nil; fieldResolved = false
+                }
+                .overlay {
+                    if fieldResolved, liveCutEventID == event.eventID, let nextAtPlate, !reduced, !runningVoiceOver {
+                        CareerPlatePreview(hitter: nextAtPlate)
+                    }
                 }
                 .id(event.eventID + "/\(liveReplayPass)")
         }
@@ -1708,7 +1753,7 @@ struct CareerGameView: View {
             defending: !match.offense, left: player.role == .pitcher ? opponentSide == .left : cast.batterLeft == true)
     }
 
-    private func foulField(_ flight: InplayFoulTrace.Flight, match: CareerMatch) -> some View {
+    private func foulField(_ flight: InplayFoulTrace.Flight, match: CareerMatch) -> CareerFoulField {
         let look = renderAppearance
         let cast = InplayCast.career(match, half: match.half, order: match.half.isMultiple(of: 2) ? match.awayOrder : match.homeOrder,
                                      runners: [], own: look, number: player.jerseyNumber, live: true)

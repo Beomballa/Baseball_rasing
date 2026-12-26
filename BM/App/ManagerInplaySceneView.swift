@@ -263,6 +263,12 @@ import SwiftUI
         .background(ManagerInfoPalette.panel)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("managerSpectatorField")
+        .overlay {
+            if !reduceMotion, stillFrameTime == nil, let event, let pitch,
+               let preview = PlatePreview.spectator(game, event: event, pitch: pitch, receipt: callElapsed) {
+                preview
+            }
+        }
         .overlay(alignment: .topLeading) { batterVerification }
         .overlay(alignment: .topLeading) { fieldVerification }
         .overlay(alignment: .topLeading) { foulVerification }

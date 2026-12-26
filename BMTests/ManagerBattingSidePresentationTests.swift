@@ -3870,3 +3870,99 @@ extension ManagerBattingSidePresentationTests {
         }
     }
 }
+
+extension ManagerBattingSidePresentationTests {
+    private func flowSheet<Body: View>(_ key: String, frames: Int = 30, @ViewBuilder draw: (Double) -> Body) throws {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let size = CGSize(width: 360, height: 360)
+        let sheet = UIGraphicsImageRenderer(size: CGSize(width: 3600, height: (frames / 10) * 360), format: format)
+        var rendered = 0
+        let image = sheet.image { target in
+            let context = target.cgContext
+            context.clear(CGRect(x: 0, y: 0, width: 3600, height: (frames / 10) * 360))
+            for tick in 0..<frames {
+                autoreleasepool {
+                    let content = draw(Double(tick) / 30).frame(width: size.width, height: size.height)
+                    let renderer = ImageRenderer(content: content)
+                    renderer.render(rasterizationScale: 1) { drawnSize, paint in
+                        XCTAssertEqual(drawnSize, size)
+                        context.saveGState()
+                        context.translateBy(x: CGFloat(tick % 10) * 360, y: CGFloat(tick / 10 + 1) * 360)
+                        context.scaleBy(x: 1, y: -1)
+                        context.clip(to: CGRect(origin: .zero, size: size))
+                        paint(context)
+                        context.restoreGState()
+                        rendered += 1
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(rendered, frames)
+        let shot = XCTAttachment(image: image)
+        shot.name = "flow-" + key
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+
+    func testFlowNextBatterAndFoulUseOnlyRecordedIdentities() throws {
+        var game = try game(recorded: true)
+        for _ in 0..<240 where !game.complete {
+            try ManagerMatchEngine.advancePlateAppearance(&game, capturePresentation: true)
+        }
+        let saved = try JSONDecoder().decode(ManagerMatchGame.self, from: JSONEncoder().encode(game))
+        XCTAssertTrue(saved.complete)
+        var finishes = Set<String>()
+        var foul: PlatePreview?
+        var opening: PlatePreview?
+        for event in saved.events {
+            let end = ManagerSpectatorPlayback.totalDuration(of: event)
+            let finished = try XCTUnwrap(ManagerSpectatorPlayback.pitchFrame(of: event, elapsed: end))
+            let preview = PlatePreview.spectator(saved, event: event, pitch: finished, receipt: 0.27)
+            let next = event.number + 1
+            if event.outcome == .strikeout || event.outsBefore + event.outsAdded >= 3 ||
+                !saved.events.indices.contains(next) || saved.events[next].half != event.half {
+                XCTAssertNil(preview)
+            } else {
+                let result = try XCTUnwrap(preview)
+                XCTAssertEqual(result.hitter.identity.id, saved.events[next].batterID.uuidString)
+                finishes.insert(event.outcome.label)
+                if opening == nil { opening = result }
+            }
+            XCTAssertNil(PlatePreview.spectator(saved, event: event, pitch: finished, receipt: 0.61))
+            if foul == nil, event.tactics?.attack != .bunt, let index = event.pitches.dropLast().firstIndex(of: .foul) {
+                let pitch = ManagerSpectatorPlayback.PitchFrame(index: index, phase: .call, balls: 0, strikes: 2,
+                    caption: "파울", localProgress: 0.5, foulElapsed: InplayFoulTrace.duration + 0.35)
+                foul = PlatePreview.spectator(saved, event: event, pitch: pitch, receipt: -1)
+                XCTAssertEqual(foul?.hitter.identity.id, event.batterID.uuidString)
+                let tracking = ManagerSpectatorPlayback.PitchFrame(index: index, phase: .tracking, balls: 0, strikes: 2,
+                    caption: "파울", localProgress: 0.5, foulElapsed: 0.35)
+                XCTAssertNil(PlatePreview.spectator(saved, event: event, pitch: tracking, receipt: -1))
+            }
+        }
+        XCTAssertTrue(finishes.count >= 3)
+        let entrant = try XCTUnwrap(opening).hitter
+        let resetting = try XCTUnwrap(foul).hitter
+        XCTAssertNotEqual(PlatePreview(hitter: entrant, kind: .next, age: 0).pose,
+                          PlatePreview(hitter: entrant, kind: .next, age: 0.5).pose)
+        try flowSheet("next") { time in PlatePreview(hitter: entrant, kind: .next, age: time) }
+        try flowSheet("reset") { time in PlatePreview(hitter: resetting, kind: .reset, age: time) }
+        XCTAssertEqual(saved, game)
+    }
+
+    func testFlowCareerWalkThenHitHonorsTheImmediateSuccessor() throws {
+        func trace(_ order: Int, _ result: String, _ afterHalf: Int) -> MatchPlateTrace {
+            MatchPlateTrace(half: 0, order: order, batter: "b-\(order)", pitcher: "p", result: result, outsBefore: 1,
+                            beforeHome: 0, beforeAway: 0, beforeRunners: [nil, nil, nil], scoring: [], afterHalf: afterHalf,
+                            afterOuts: 1, home: 0, away: 0, homeOrder: 0, awayOrder: order + 1, afterRunners: [nil, nil, nil])
+        }
+        let first = trace(8, "볼넷", 0), second = trace(9, "안타", 0)
+        func next(_ rows: [MatchPlateTrace]) -> String? {
+            PlateChange.successor(in: rows, start: 0, half: 0, order: 8) { "live" }
+        }
+        XCTAssertEqual(next([first, second]), "b-9")
+        XCTAssertEqual(next([first]), "live")
+        XCTAssertNil(next([trace(8, "범타", 1)]))
+        XCTAssertNil(next([first, trace(10, "안타", 0)]))
+    }
+}
