@@ -501,7 +501,7 @@ enum MatchArt {
                     if back { sumX += Double(x); sumY += Double(y); clothCount += 1 }
                 }
                 if let style=request.style {
-                    if pro && catcher { color = style.gear ?? style.sleeves }
+                    if catcher { color = style.gear ?? style.sleeves }
                     else if ny < 0.30 { color = ny > 0.26 ? style.brim : style.cap }
                     else if ny < 0.56 {
                         color = style.shirt(x: nx, y: (ny - 0.32) / 0.24, back: request.garmentBack, mirrored: request.garmentMirrored)
@@ -4861,6 +4861,46 @@ extension InplayReplay {
 }
 #endif
 
+/// The wide and close cameras share the same tinted cells. Never recolor the leather as team fabric.
+@MainActor final class PlateCatcherArt {
+    private static let cache = NSCache<NSString, PlateCatcherArt>()
+    let body: UIImage
+    let received: UIImage
+    let openMitt: UIImage
+    let closedMitt: UIImage
+    let sleeve: UIColor
+    lazy var textures = [body, received, openMitt, closedMitt].map { image in
+        let texture = SKTexture(image: image)
+        texture.filteringMode = .nearest
+        return texture
+    }
+
+    static func resolve(_ appearance: PlayerAppearance, ownFielding: Bool) -> PlateCatcherArt? {
+        let color = ownFielding ? appearance.uniformColor : appearance.opponentUniformColor
+        let style = ownFielding ? appearance.uniformStyle : appearance.opponentUniformStyle
+        let key = "\(style?.id ?? "legacy")/\(color)" as NSString
+        if let art = cache.object(forKey: key) { return art }
+        guard let art = PlateCatcherArt(color: color, style: style) else { return nil }
+        cache.countLimit = 4
+        cache.setObject(art, forKey: key)
+        return art
+    }
+
+    private init?(color: Int, style: GameUniformStyle?) {
+        func cell(_ frame: Int) -> UIImage? {
+            OpponentMotionArt.image("catcher-parts", frame: frame, columns: 2, rows: 2, kit: color, style: style)
+        }
+        guard let set = cell(0), let caught = cell(1), let open = cell(2), let closed = cell(3) else { return nil }
+        body = set
+        received = caught
+        openMitt = open
+        closedMitt = closed
+        let rgb = style?.sleeves ?? color
+        sleeve = UIColor(red: CGFloat((rgb >> 16) & 255) / 255, green: CGFloat((rgb >> 8) & 255) / 255,
+                         blue: CGFloat(rgb & 255) / 255, alpha: 1)
+    }
+}
+
 @MainActor enum OpponentMotionArt {
     private static let cache = NSCache<NSString,NSArray>()
     // Front-camera garment regions; glove, face and catcher armour remain separate layers.
@@ -4889,6 +4929,8 @@ extension InplayReplay {
     }
     static func image(_ name:String, frame:Int, columns:Int, rows:Int, kit:Int, style:GameUniformStyle?, mirrored: Bool = false, colors: InplayColors? = nil) -> UIImage? {
         guard let source=MatchArt.cell(name,column:frame%columns,row:frame/columns,columns:columns,rows:rows)?.cgImage else {return nil}
+        // Only the top row contains the uniform. Keep the open and closed leather mitts intact.
+        if name == "catcher-parts", frame >= columns { return UIImage(cgImage: source) }
         let w=source.width,h=source.height,format=CGBitmapInfo.byteOrder32Big.rawValue|CGImageAlphaInfo.premultipliedLast.rawValue
         var data=[UInt8](repeating:0,count:w*h*4),fabric=[Bool](repeating:false,count:w*h)
         let decoded=data.withUnsafeMutableBytes { buffer -> Bool in

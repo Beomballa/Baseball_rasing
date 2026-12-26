@@ -193,7 +193,8 @@ import SwiftUI
     @ViewBuilder private var reaction: some View {
         if !reduceMotion, stillFrameTime == nil, let event, pitch?.phase == .call,
            elapsed >= PlateChange.cut, let change = PlateChange.manager(game, event: event) {
-            PlateChangeFrame(change: change, age: elapsed)
+            PlateChangeFrame(change: change, age: elapsed,
+                             catcher: PlateCatcherArt.resolve(appearance, ownFielding: ownFielding))
         } else if let event, let reactionProgress {
             ManagerReactionPlayback(game: game, event: event, progress: reactionProgress)
         }
@@ -332,9 +333,11 @@ import SwiftUI
                 if index == 1, let pitch, follow == nil {
                     let strike = batterResult == .calledStrike || batterResult == .swingingStrike
                     let age = pitch.phase == .call && strike ? (pitch.index == (event?.pitches.count ?? 0) - 1
-                        ? elapsed : 0.7 * pitch.localProgress) - 0.08 : -1
+                        ? elapsed : 0.7 * pitch.localProgress) : -1
                     let umpire = ManagerBatterPresentation.umpireRect(behind: foot, side: battingSide, fieldWidth: size.width)
-                    BallparkArt.draw(.plate, reduceMotion ? 0 : BallparkMotion.signal(age), in: context, rect: umpire)
+                    let motion = strikeoutMotion
+                    let signal = motion?.signal ?? BallparkMotion.signal(age - PlateTake.callDelay)
+                    BallparkArt.draw(.plate, reduceMotion ? 0 : signal, in: context, rect: motion?.umpireRect(umpire) ?? umpire)
                     layer.translateBy(x: size.width * windup.mitt.x * 0.27, y: -size.width * windup.mitt.y * 0.25)
                     if let age = receiveAge {
                         let recoil = PlateTake.recoil(age)
@@ -449,8 +452,16 @@ import SwiftUI
         PlateReturn.replay(event, pitch: pitch, reduced: reduceMotion)
     }
 
+    private var strikeoutMotion: StrikeoutMotion? {
+        guard !reduceMotion, stillFrameTime == nil, let event, let pitch, pitch.phase == .call,
+              pitch.index == event.pitches.count - 1, PlateChange.regular(event) else { return nil }
+        return StrikeoutMotion(age: elapsed)
+    }
+
     private var receiveAge: Double? {
-        guard !reduceMotion, watching, let event else { return nil }
+        guard !reduceMotion, let event else { return nil }
+        if strikeoutMotion != nil { return elapsed }
+        guard watching else { return nil }
         return pitch?.callAge(in: event)
     }
 

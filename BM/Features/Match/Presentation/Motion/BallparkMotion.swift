@@ -63,6 +63,45 @@ struct BallparkMotion {
     }
 }
 
+/// Both cameras sample the same receipt, including a seek straight into the close-up.
+struct StrikeoutMotion {
+    let shock: Double
+    let gather: Double
+    let lift: Double
+    let signal: Double
+    let drive: Double
+
+    static let end = 0.70
+
+    init(age: Double) {
+        func ease(_ start: Double, _ end: Double) -> Double {
+            let t = min(1, max(0, (age - start) / (end - start)))
+            return t * t * (3 - 2 * t)
+        }
+        // Absorb the pitch, show the catch briefly, then tuck the closed mitt.
+        shock = PlateTake.recoil(age).shock
+        gather = ease(0.21, 0.59)
+        lift = ease(0.13, 0.32) * (1 - ease(0.36, 0.62))
+        // Plant, drive the fist up and return to the same stance exactly once.
+        let up = ease(PlateTake.callDelay, 0.24)
+        signal = up * (1 - ease(0.52, Self.end))
+        drive = 0.038 * ease(0.15, 0.29) * (1 - ease(0.38, 0.60))
+            - 0.022 * ease(0.04, 0.11) * (1 - ease(0.11, 0.20))
+    }
+
+    func umpireRect(_ rect: CGRect) -> CGRect {
+        // Anchor the soles instead of scaling the whole sprite around its centre.
+        CGRect(x: rect.minX, y: rect.minY - rect.height * drive, width: rect.width, height: rect.height * (1 + drive))
+    }
+
+    func mittCenter(in body: CGRect) -> CGPoint {
+        CGPoint(x: body.midX + body.width * (0.15 - 0.115 * gather),
+                y: body.minY + body.height * (0.62 + 0.065 * shock - 0.13 * lift + 0.045 * gather))
+    }
+
+    var mittTilt: Double { 0.16 * shock - 0.19 * lift + 0.10 * gather * (1 - gather) }
+}
+
 @MainActor enum BallparkArt {
     enum Row: Int, CaseIterable {
         case plate, field, flags, bench

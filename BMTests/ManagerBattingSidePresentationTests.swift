@@ -3404,7 +3404,7 @@ extension ManagerBattingSidePresentationTests {
                                 layer = renderer.uiImage
                             } else {
                                 guard elapsed >= PlateChange.cut else { return }
-                                let overlay = PlateChangeFrame(change: change, age: elapsed)
+                                let overlay = PlateChangeFrame(change: change, age: elapsed, catcher: scene.catcherArt)
                                 let renderer = ImageRenderer(content: overlay.frame(width: size.width, height: size.height))
                                 renderer.scale = 1
                                 layer = renderer.uiImage
@@ -3739,7 +3739,7 @@ extension ManagerBattingSidePresentationTests {
                     else { XCTFail("Missing pitching camera"); return }
                     UIImage(cgImage: frame).draw(in: rect)
                     if time >= PlateChange.cut {
-                        let layer = PlateChangeFrame(change: change, age: time)
+                        let layer = PlateChangeFrame(change: change, age: time, catcher: scene.catcherArt)
                         let renderer = ImageRenderer(content: layer.frame(width: 360, height: 360))
                         renderer.scale = 1
                         guard let image = renderer.uiImage else { XCTFail("Missing plate change"); return }
@@ -3757,5 +3757,116 @@ extension ManagerBattingSidePresentationTests {
         capture.name = "rival-" + key
         capture.lifetime = .keepAlways
         add(capture)
+    }
+}
+
+extension ManagerBattingSidePresentationTests {
+    func testCatcherUsesDefendingUniformOnBothCamerasAndKeepsLeather() throws {
+        for team in ["hs-ref-001", "pro-stars"] {
+            let scene = BallparkScene(size: CGSize(width: 360, height: 360))
+            var own = PlayerAppearance.creationDefault.wearing(teamID: team)
+            own.opponentUniformTeamID = "pro-foxes"
+            for pitching in [true, false] {
+                let art = try XCTUnwrap(PlateCatcherArt.resolve(own, ownFielding: pitching))
+                let style = try XCTUnwrap(pitching ? own.uniformStyle : own.opponentUniformStyle)
+                let color = pitching ? own.uniformColor : own.opponentUniformColor
+                let expected = try XCTUnwrap(OpponentMotionArt.image("catcher-parts", frame: 1,
+                    columns: 2, rows: 2, kit: color, style: style))
+                XCTAssertEqual(try XCTUnwrap(art.received.pngData()), try XCTUnwrap(expected.pngData()))
+                scene.configure(hand: "right", kit: own.kit, role: pitching ? .pitcher : .batter, appearance: own)
+                XCTAssertTrue(scene.catcherArt === art)
+                var other = PlayerAppearance.creationDefault.wearing(teamID: "pro-foxes", away: true)
+                other.opponentUniformTeamID = team
+                XCTAssertTrue(art === PlateCatcherArt.resolve(other, ownFielding: !pitching))
+            }
+            let home = try XCTUnwrap(PlateCatcherArt.resolve(own, ownFielding: true))
+            let away = try XCTUnwrap(PlateCatcherArt.resolve(own, ownFielding: false))
+            XCTAssertNotEqual(home.body.pngData(), away.body.pngData())
+            XCTAssertEqual(home.openMitt.pngData(), away.openMitt.pngData())
+            XCTAssertEqual(home.closedMitt.pngData(), away.closedMitt.pngData())
+            for (column, mitt) in [home.openMitt, home.closedMitt].enumerated() {
+                let raw = try XCTUnwrap(MatchArt.cell("catcher-parts", column: column, row: 1, columns: 2, rows: 2))
+                XCTAssertEqual(try XCTUnwrap(mitt.pngData()), try XCTUnwrap(raw.pngData()))
+            }
+        }
+        let legacy = PlayerAppearance(kit: 1)
+        let home = try XCTUnwrap(PlateCatcherArt.resolve(legacy, ownFielding: true))
+        let visitors = try XCTUnwrap(PlateCatcherArt.resolve(legacy, ownFielding: false))
+        XCTAssertNotEqual(home.received.pngData(), visitors.received.pngData())
+    }
+
+    func testStrikeoutShowsOneFistAfterTheCatchAndSettlesAcrossTheCut() {
+        let rect = CGRect(x: 50, y: 100, width: 112, height: 112)
+        let frames = (0...90).map { StrikeoutMotion(age: Double($0) / 100) }
+        XCTAssertEqual(frames[8].signal, 0)
+        XCTAssertEqual(frames[10].shock, 1)
+        XCTAssertTrue(frames[24...52].allSatisfy { $0.signal == 1 })
+        XCTAssertEqual(frames[70].signal, 0)
+        XCTAssertEqual(frames[70].drive, 0)
+        XCTAssertEqual(frames[70].mittTilt, 0, accuracy: 0.0001)
+        XCTAssertLessThan(frames[30].mittCenter(in: rect).y, frames[10].mittCenter(in: rect).y)
+        XCTAssertLessThan(frames[65].mittCenter(in: rect).x, frames[30].mittCenter(in: rect).x)
+        for (index, sample) in frames.enumerated() {
+            XCTAssertEqual(sample.umpireRect(rect).maxY, rect.maxY, accuracy: 0.0001)
+            let hand = sample.mittCenter(in: rect)
+            XCTAssertTrue(rect.contains(hand))
+            guard index > 0 else { continue }
+            let prior = frames[index - 1]
+            if index <= 24 { XCTAssertGreaterThanOrEqual(sample.signal, prior.signal) }
+            if index >= 52 { XCTAssertLessThanOrEqual(sample.signal, prior.signal) }
+            let prev = prior.mittCenter(in: rect)
+            XCTAssertLessThan(hypot(prev.x - hand.x, prev.y - hand.y), 3)
+        }
+        // A spectator seek must not start the fist over.
+        for index in [62, 13, 30, 29, 31, 76] {
+            let sample = StrikeoutMotion(age: Double(index) / 100)
+            XCTAssertEqual(sample.mittCenter(in: rect), frames[index].mittCenter(in: rect))
+            XCTAssertEqual(sample.signal, frames[index].signal)
+        }
+    }
+
+    func testThirdStrikeMittAtTheActualTargetAndCancellationClearsEverything() throws {
+        for hand in ["right", "left"] {
+            let scene = BallparkScene(size: CGSize(width: 360, height: 360))
+            scene.configure(hand: hand, kit: 1, role: .pitcher)
+            scene.enableLivePitch(reduced: false)
+            let mitt = try XCTUnwrap(scene.childNode(withName: "plateMitt"))
+            let catcher = try XCTUnwrap(scene.childNode(withName: "plateCatcher"))
+            let umpire = try XCTUnwrap(scene.childNode(withName: "plateUmpire"))
+            let ready = mitt.position, planted = catcher.position, stance = umpire.position
+            let target = scene.arrivalPoint(x: 0.61, y: 0.55)
+            var receipts = 0, completions = 0
+            XCTAssertTrue(scene.demonstrate(reduceMotion: false, flightDuration: 0.5, x: 0.61, y: 0.55,
+                outcome: "삼진", preparedRelease: true, matchJudgment: true,
+                onArrival: { receipts += 1 }, completion: { completions += 1 }))
+            let arrival = ProcessInfo.processInfo.systemUptime + 0.51
+            scene.advanceDelivery(at: arrival)
+            XCTAssertEqual(mitt.position.x, target.x, accuracy: 0.0001)
+            XCTAssertEqual(mitt.position.y, target.y, accuracy: 0.0001)
+            XCTAssertEqual(receipts, 1)
+            scene.advanceDelivery(at: arrival + 0.1)
+            XCTAssertLessThan(mitt.position.y, target.y)
+            XCTAssertLessThan(catcher.position.y, planted.y)
+            scene.advanceDelivery(at: arrival + PlateChange.cut)
+            XCTAssertGreaterThan(umpire.yScale, 1)
+            XCTAssertNotEqual(mitt.zRotation, 0)
+            XCTAssertNil(scene.childNode(withName: "catcherReturnBall"))
+            scene.cancelDelivery()
+            scene.advanceDelivery(at: arrival + 3)
+            XCTAssertEqual(umpire.position, stance)
+            XCTAssertEqual(umpire.yScale, 1)
+            XCTAssertEqual(catcher.position, planted)
+            XCTAssertEqual(mitt.zRotation, 0)
+            XCTAssertEqual(mitt.position, ready)
+            XCTAssertEqual(receipts, 1)
+            XCTAssertEqual(completions, 0)
+            XCTAssertTrue(scene.demonstrate(reduceMotion: true, flightDuration: 0.5, outcome: "삼진",
+                                            preparedRelease: true, matchJudgment: true))
+            scene.advanceDelivery(at: arrival + 4)
+            scene.advanceDelivery(at: arrival + 4.3)
+            XCTAssertEqual(umpire.yScale, 1)
+            XCTAssertEqual(mitt.zRotation, 0)
+            scene.cancelDelivery()
+        }
     }
 }

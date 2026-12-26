@@ -318,7 +318,7 @@ struct BatteryTransition: Equatable, Sendable {
         let style = request.style
         // Match the helmet, straps and guards on the existing catcher run and receive frames.
         let catcher = request.frame.file == batteryFile && request.frame.action.hasPrefix("catcher")
-        let gear = catcher && style?.pro != nil ? style?.gear ?? style?.sleeves : nil
+        let gear = catcher ? style?.gear ?? style?.sleeves : nil
         let palette = [0, style?.body ?? request.kit, style?.pants ?? 0xf4f0df, gear ?? style?.cap ?? request.kit,
                        gear ?? style?.sleeves ?? request.kit, style?.trim ?? 0xf6be53, request.skin, request.hair]
         for i in stride(from: 0, to: pixels.count, by: 4) where pixels[i] == 0 && pixels[i + 3] == 255 {

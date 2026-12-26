@@ -17,6 +17,7 @@ import SwiftUI
     private var batterFrames: [SKTexture] = []
     private var sideTurn: [SKTexture] = []
     private var animateSideTurn = false
+    private(set) var catcherArt: PlateCatcherArt?
     private var catcherFrames: [SKTexture] = []
     private var mittFrames: [SKTexture] = []
     private var hand = "right"
@@ -110,7 +111,7 @@ import SwiftUI
     private let plateUmpire = SKSpriteNode()
     private let signHand = SKSpriteNode(color: UIColor(red: 0.94, green: 0.69, blue: 0.46, alpha: 1),
                                         size: CGSize(width: 3, height: 5))
-    private var strikeAt: Double?
+    private var strike: (arrival: Double, third: Bool)?
     private var lastSet = 0.0
     private var pitchReduced = false
     private var livePitch = false
@@ -184,15 +185,12 @@ import SwiftUI
     /// 앞 단계가 만든 상태를 같은 프레임의 뒤 단계에서 사용하므로 호출 순서를 유지한다.
     func advanceDelivery(at now: Double) {
         if let timeline = preparationTimeline { preparePitch(phase: timeline.phase(at: now), reduced: pitchReduced) }
-        if let strikeAt {
-            BallparkArt.pose(plateUmpire, .plate, BallparkMotion.signal(now - strikeAt))
-            if now - strikeAt >= 0.62 { self.strikeAt = nil }
-        }
         advanceWindup(at: now)
         advanceBatRecovery(at: now)
         advanceBatterFlight(at: now)
         advancePendingBatDecision(at: now)
         advancePitcherFlight(at: now)
+        advanceStrike(at: now)
         advanceBatFinish(at: now)
         advanceTake(at: now)
         advanceReturn(at: now)
@@ -299,8 +297,10 @@ import SwiftUI
             let swing = flight.fieldPlay != nil || flight.homeRun != nil
                 || ["헛스윙", "파울", "안타", "홈런", "범타"].contains(flight.outcome ?? "")
             animateSideTurn = swing && !bunt && !flight.reduced
-            if !flight.reduced, !swing, !bunt, !failedCatch, !bodyHit, Self.isTake(flight.outcome) {
-                drawTake(PlateTake.tracking(t, form: battingForm))
+            let third = livePitch && normalReceipt && flight.outcome == "삼진"
+            if !flight.reduced, !swing, !bunt, !failedCatch, !bodyHit, Self.isTake(flight.outcome) || third {
+                if !third { drawTake(PlateTake.tracking(t, form: battingForm)) }
+                else { batterMotion(min(1.7, max(0, (t - 0.55) / 0.45) * 1.7)) }
                 let p = min(1, t / 0.96)
                 let reach = p * p * (3 - 2 * p)
                 reachMitt(to: CGPoint(x: mittOrigin.x + (flight.end.x - mittOrigin.x) * reach,
@@ -560,10 +560,8 @@ import SwiftUI
             PlateTake.sideSheet, columns: 6, rows: 4, ownKit: style.uniformColor,
             teamColor: style.opponentUniformColor, style: style.opponentUniformStyle,
             mirrored: batterSide == .right, colors: opponent) : []
-        catcherFrames = OpponentMotionArt.textures(
-            "catcher-parts", columns: 2, rows: 2, ownKit: style.uniformColor, opponent: false,
-            teamColor: role == .pitcher ? style.uniformColor : style.opponentUniformColor,
-            style: role == .pitcher ? style.uniformStyle : style.opponentUniformStyle)
+        catcherArt = PlateCatcherArt.resolve(style, ownFielding: role == .pitcher)
+        catcherFrames = catcherArt?.textures ?? []
         mittFrames = Array(catcherFrames.suffix(2))
         guard (nativePitcher != nil || pitcherFrames.count == (role == .pitcher ? 6 : 8)), batterFrames.count == (hasSwing ? 2 : 6), catcherFrames.count == 4
         else {
@@ -591,6 +589,8 @@ import SwiftUI
         addChild(batter)
         batterPose(0)
         if role == .pitcher {
+            catcher.name = "plateCatcher"
+            mitt.name = "plateMitt"
             catcher.texture = catcherFrames[0]
             catcher.size = CGSize(width: size.width * 0.22, height: size.height * 0.22)
             catcher.position = point(0.50, 0.41)
@@ -969,6 +969,39 @@ import SwiftUI
         batter.position.y += distance * (role == .pitcher ? -0.3 : 0.14)
     }
 
+    private func resetStrikeoutPose() {
+        plateUmpire.position = point(0.5, 0.365)
+        plateUmpire.yScale = 1
+        catcher.position = point(0.5, 0.41)
+        mitt.zRotation = 0
+    }
+
+    private func advanceStrike(at now: Double) {
+        guard let strike else { return }
+        let age = now - strike.arrival
+        if strike.third {
+            let motion = StrikeoutMotion(age: age)
+            BallparkArt.pose(plateUmpire, .plate, motion.signal)
+            plateUmpire.yScale = 1 + motion.drive
+            plateUmpire.position.y = point(0.50, 0.365).y + size.width * 0.1665 * motion.drive
+            catcher.position = point(0.50, 0.41 + 0.008 * motion.shock)
+            catcher.texture = catcherFrames[motion.gather < 0.72 ? 1 : 0]
+            let center = point(0.512, 0.438)
+            let target = CGPoint(x: destination.x + (center.x - destination.x) * motion.gather,
+                                 y: destination.y + (center.y - destination.y) * motion.gather
+                                     + size.height * (0.018 * motion.lift - 0.014 * motion.shock))
+            reachMitt(to: target, shock: motion.shock)
+            mitt.zRotation = -motion.mittTilt
+            if age >= PlateTake.callDelay { receivedBall.texture = PixelBaseball.location }
+        } else {
+            BallparkArt.pose(plateUmpire, .plate, BallparkMotion.signal(age - PlateTake.callDelay))
+        }
+        if age >= StrikeoutMotion.end {
+            if strike.third { resetStrikeoutPose() }
+            self.strike = nil
+        }
+    }
+
     private func advanceTake(at now: Double) {
         guard let reaction = takeReaction else { return }
         let age = now - reaction.arrival
@@ -1001,7 +1034,7 @@ import SwiftUI
                 node.lineCap = .round
                 node.lineJoin = .round
                 node.zPosition = node === elbow ? 2.1 : 2.2
-                node.strokeColor = node === elbow ? .black : SKColor(red: 0.18, green: 0.25, blue: 0.39, alpha: 1)
+                node.strokeColor = node === elbow ? .black : (catcherArt?.sleeve ?? .darkGray)
                 node.lineWidth = size.width * (node === elbow ? 0.023 : 0.016)
                 addChild(node)
             }
@@ -1064,7 +1097,8 @@ import SwiftUI
     /// 화면 이탈·재설정 때 진행 상태와 예약된 알림 함수을 함께 버려 취소된 연출이 완료되지 않게 한다.
     func cancelDelivery() {
         GameSound.shared.stop()
-        strikeAt = nil
+        if strike?.third == true { resetStrikeoutPose() }
+        strike = nil
         takeReaction = nil
         normalReceipt = false
         clearReturn()
@@ -1184,7 +1218,8 @@ import SwiftUI
             if self.role == .pitcher && !["안타", "홈런", "범타"].contains(outcome ?? "") {
                 if reduceMotion {
                     self.mitt.position = self.destination
-                } else if Self.isTake(outcome), !self.failedCatch, !self.bodyHit {
+                } else if Self.isTake(outcome) || (self.livePitch && self.normalReceipt && outcome == "삼진"),
+                          !self.failedCatch, !self.bodyHit {
                     self.mittOrigin = self.mitt.position
                 } else {
                     self.mitt.run(.move(to: self.destination, duration: duration * 0.8))
@@ -1232,12 +1267,14 @@ import SwiftUI
             ball.isHidden = true
             mitt.position = destination
             if livePitch, !reduced, let outcome, let call = UmpireCall(outcome: outcome),
-               call == .strike || call == .strikeout { strikeAt = now + 0.08 }
+               call == .strike || call == .strikeout {
+                strike = (now, normalReceipt && call == .strikeout)
+            }
             catcher.texture = catcherFrames[1]
             mitt.texture = mittFrames[1]
             if !reduced, Self.isTake(outcome) {
                 takeReaction = (now, outcome == "볼넷")
-            } else if !reduced {
+            } else if !reduced, strike?.third != true {
                 mitt.run(.sequence([.moveBy(x: 0, y: -2, duration: 0.06), .moveBy(x: 0, y: 2, duration: 0.1)]))
             }
         }

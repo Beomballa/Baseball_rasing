@@ -459,14 +459,7 @@ struct PlateChangeFrame: View {
     let age: Double
     @Environment(\.accessibilityReduceMotion) private var reduced
 
-    private static let catcher: [UIImage] = {
-        guard let url = Bundle.main.url(forResource: "catcher-parts", withExtension: "png", subdirectory: "MatchArt"),
-              let image = UIImage(contentsOfFile: url.path)?.cgImage else { return [] }
-        let edge = image.width / 2
-        return [0, 1].compactMap { i in
-            image.cropping(to: CGRect(x: i * edge, y: i * edge, width: edge, height: edge)).map { UIImage(cgImage: $0) }
-        }
-    }()
+    let catcher: PlateCatcherArt?
 
     var body: some View {
         GeometryReader { area in
@@ -496,20 +489,24 @@ struct PlateChangeFrame: View {
                                    in: CGRect(x: x - (80 - sign * 10) * scale, y: y - 133 * scale,
                                               width: 160 * scale, height: 144 * scale))
                     }
-                    if change.next == nil || age < 0.77, Self.catcher.count == 2 {
+                    if change.next == nil || age < 0.77, let catcher {
                         var call = context
                         call.opacity = change.next == nil ? 1 : min(1, (0.77 - age) / 0.10)
                         let edge = min(w * 0.35, h * 0.53)
                         let center = w * (change.left ? 0.24 : 0.76)
-                        let signal = BallparkMotion.signal(age - 0.08)
-                        BallparkArt.draw(.plate, signal, in: call,
-                            rect: CGRect(x: center - edge / 2, y: h * 0.20, width: edge, height: edge))
-                        call.draw(Image(uiImage: Self.catcher[0]).interpolation(.none),
-                                  in: CGRect(x: center - edge * 0.34, y: h * 0.20 + edge * 0.64,
-                                             width: edge * 0.68, height: edge * 0.68))
-                        call.draw(Image(uiImage: Self.catcher[1]).interpolation(.none),
-                                  in: CGRect(x: center + edge * signal * 0.07, y: h * 0.20 + edge * (0.91 - signal * 0.10),
-                                             width: edge * 0.23, height: edge * 0.23))
+                        let motion = StrikeoutMotion(age: age)
+                        let umpire = CGRect(x: center - edge / 2, y: h * 0.20, width: edge, height: edge)
+                        BallparkArt.draw(.plate, motion.signal, in: call, rect: motion.umpireRect(umpire))
+                        let body = CGRect(x: center - edge * 0.34, y: h * 0.20 + edge * 0.64,
+                                          width: edge * 0.68, height: edge * 0.68)
+                        let pose = motion.gather < 0.72 ? catcher.received : catcher.body
+                        call.draw(Image(uiImage: pose).interpolation(.none), in: body)
+                        let glove = motion.mittCenter(in: body)
+                        let radius = edge * 0.13
+                        call.translateBy(x: glove.x, y: glove.y)
+                        call.rotate(by: .radians(motion.mittTilt))
+                        call.draw(Image(uiImage: catcher.closedMitt).interpolation(.none),
+                                  in: CGRect(x: -radius, y: -radius, width: 2 * radius, height: 2 * radius))
                     }
                 }
                 .frame(width: area.size.width, height: height)

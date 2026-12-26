@@ -1659,7 +1659,8 @@ struct CareerGameView: View {
                        activePitchEvent?.kind != .uncaughtThird, foulFollow == nil, let before = visualSnapshot {
                         if let plateChange, !runningVoiceOver {
                             TimelineView(.animation(minimumInterval: 1.0 / 30)) { _ in
-                                PlateChangeFrame(change: plateChange.change, age: ProcessInfo.processInfo.systemUptime - plateChange.start)
+                                PlateChangeFrame(change: plateChange.change, age: ProcessInfo.processInfo.systemUptime - plateChange.start,
+                                                 catcher: scene.catcherArt)
                             }
                             .allowsHitTesting(false)
                         } else {
