@@ -94,6 +94,7 @@ import SwiftUI
     @State private var preparedFieldArt: FieldRasterArt.Prepared?
     @State private var batterFrames: [UIImage] = []
     @State private var readySwing: HitRunArt?
+    @State private var preparedNext: OnDeckHitter?
     @State private var preparedKey = ""
     #if DEBUG
     @State private var fieldPreparation: FieldReplayPreparationReport?
@@ -317,6 +318,39 @@ import SwiftUI
         .accessibilityIdentifier("managerSpectatorPitchReceipt")
     }
 
+    private var park: BallparkAtmosphere {
+        BallparkAtmosphere(fixture: game.fixture.id.uuidString, half: half, close: closeScore)
+    }
+
+    private func lightField(_ context: GraphicsContext, size: CGSize) {
+        let light = park
+        context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color(hex: light.color).opacity(light.opacity)))
+    }
+
+    private func drawStands(_ context: GraphicsContext, size: CGSize, batting: ManagerMatchTeam) {
+        guard !reduceMotion, !dimFlashingLights, stillFrameTime == nil, let pitch,
+              pitch.phase == .ready || pitch.phase == .flight else { return }
+        let progress = pitch.phase == .ready ? pitch.localProgress * 0.4 : 0.4 + pitch.localProgress * 0.6
+        let wave = park.cheer(BallparkAtmosphere.sample(progress))
+        for (x, team) in [(0.0, game.away.teamID), (0.74, game.home.teamID)] {
+            StandArt.frame(.flags, wave, team: team)?.draw(context, in: CGRect(x: size.width * x,
+                y: size.height * 0.128, width: size.width * 0.26, height: size.width * 0.042))
+        }
+        let away = half.isMultiple(of: 2)
+        StandArt.frame(.bench, wave, team: batting.teamID)?.draw(context, in: CGRect(
+            x: away ? size.width * 0.8 : 0, y: size.height * 0.77, width: size.width * 0.2, height: size.width * 0.057))
+        let practice = pitch.phase == .ready ? pitch.localProgress : 1
+        if let art = preparedNext?.swing(practice) {
+            let side = size.width * 0.125
+            // Anchor the feet in foul territory, clear of both dugout roofs.
+            let foot = CGPoint(x: size.width * (away ? 0.283 : 0.717), y: size.height * 0.736)
+            let tile = CGRect(x: foot.x - side / 2, y: foot.y - side * 133 / 160,
+                              width: side, height: side * 144 / 160)
+            StandArt.circle.draw(context, in: StandArt.circleRect(in: tile))
+            context.draw(Image(uiImage: art.image).interpolation(.none), in: tile)
+        }
+    }
+
     private var preparedField: some View {
         Canvas { context, size in
             let batting = self.batting, defending = self.defending, cast = self.cast
@@ -326,15 +360,10 @@ import SwiftUI
                 context.concatenate(InplayFoulTrace.transform(follow, field: size, viewport: size))
             }
             let board = InplayStadiumArt.draw(in: context, size: size, stadium: stadium)
+            lightField(context, size: size)
             InplayStadiumArt.drawScore("PLAY BALL", in: context, size: size, board: board, homeRun: false)
             let windup = BallparkMotion(!reduceMotion && pitch?.phase == .ready ? pitch?.localProgress ?? 0 : 0)
-            if !reduceMotion, closeScore, let pitch, pitch.phase == .ready || pitch.phase == .flight {
-                let phase = pitch.phase == .ready ? pitch.localProgress * 0.4 : 0.4 + pitch.localProgress * 0.6
-                for x in [0.0, 0.74] {
-                    BallparkArt.draw(.flags, phase, in: context, rect: CGRect(x: size.width * x,
-                        y: size.height * 0.128, width: size.width * 0.26, height: size.width * 0.042))
-                }
-            }
+            if isPrepared { drawStands(context, size: size, batting: batting) }
             let award = WalkAdvance.spectator(event, pitch: pitch, reduced: reduceMotion)
             let positions = award?.fielders(fielderPositions, age: elapsed) ?? fielderPositions
             var releasePoint: CGPoint?
@@ -734,6 +763,7 @@ import SwiftUI
         }
         guard !Task.isCancelled else { return }
         readySwing = stance
+        preparedNext = OnDeckHitter.manager(team: batting, batter: batterID, away: half.isMultiple(of: 2))
         preparedPitcher = pitcherArt
         preparedFieldArt = art; batterFrames = images; preparedKey = key
         if let event { onPitchPreparationCompleted(event.number) }
@@ -785,6 +815,7 @@ import SwiftUI
         return Canvas { context, size in
                 context.concatenate(transform)
                 let board = InplayStadiumArt.draw(in: context, size: size, stadium: stadium)
+                lightField(context, size: size)
                 let actors = sprites.actors(visual, time: time, reduced: reduceMotion)
                 for actor in actors.sorted(by: { $0.point.y > $1.point.y }) {
                     if sprites.drawHitRun(actor, in: context, size: size) { continue }

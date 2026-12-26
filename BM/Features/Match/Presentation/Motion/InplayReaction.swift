@@ -305,10 +305,11 @@ struct InplayReactionFrame: View {
                     }
                     if n == 4 || reaction.pose == .highFive || reaction.pose == .salute {
                         let w = min(size.width * 0.32, 136 * unit)
-                        BallparkArt.draw(.flags, progress, in: context,
-                            rect: CGRect(x: size.width - w, y: 0, width: w, height: w * 36 / 224))
-                        BallparkArt.draw(.bench, progress, in: context,
-                            rect: CGRect(x: 0, y: 0, width: w, height: w * 64 / 224))
+                        let team = reaction.player.appearance.uniformTeamID ?? ""
+                        StandArt.frame(.flags, progress, team: team)?.draw(context,
+                            in: CGRect(x: size.width - w, y: 0, width: w, height: w * 36 / 224))
+                        StandArt.frame(.bench, progress, team: team)?.draw(context,
+                            in: CGRect(x: 0, y: 0, width: w, height: w * 64 / 224))
                     }
                     let x = [204.0, 190, 200, 193, 193][n]
                     let y = [210.5, 205.5, 214.5, 211.5, 206.5][n]

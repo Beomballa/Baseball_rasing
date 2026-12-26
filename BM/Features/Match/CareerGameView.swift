@@ -350,6 +350,7 @@ struct CareerGameView: View {
     private func updatePitchRunners() {
         // 연출이 끝나기 전에는 다음 반이닝의 주자를 미리 보여주지 않는다.
         guard !presenting, let match = displaySnapshot.match else { return }
+        scene.setOnDeck(.career(match, own: renderAppearance, number: player.jerseyNumber))
         let placement = match.extraInnings?.placements.first { $0.half == match.half }
         let automatic = !match.completed && placement != nil && placement?.token == match.playerRecords?.earned?.runners[1]?.token
         for base in 1...3 {
@@ -2454,9 +2455,13 @@ struct CareerGameView: View {
             if historyRecordKey == nil { configureScene() }
         }
         .onChange(of: stadiumBoardContent) { _, value in scene.setStadiumBoard(value) }
+        .onChange(of: displaySnapshot.match?.benchWindow) { _, _ in updatePitchRunners() }
         .onChange(of: displayedBatterTurn) { old, new in
             // 같은 타석의 파울 자세는 유지하고, 새 타자가 표시될 때만 준비 자세로 돌아간다.
-            if old != nil, new != nil, !presenting { scene.cancelDelivery() }
+            if old != nil, new != nil, !presenting {
+                scene.cancelDelivery()
+                updatePitchRunners()
+            }
         }
         .onChange(of: presenting) { previous, current in
             if current { benchExchange = nil }

@@ -4382,6 +4382,14 @@ enum InplayFairCamera {
         if let texture=InplayStadiumArt.backgroundTexture(for:stadium,layout:layout) {
             addBackdrop(texture,frame:CGRect(origin:.zero,size:size),depth:-1000,name:"inplay-field-base")
         }
+        if !sprites.cast.fixtureKey.isEmpty {
+            let light = BallparkAtmosphere(fixture: sprites.cast.fixtureKey, half: 0, close: false)
+            let tint = SKSpriteNode(color: UIColor(Color(hex: light.color)), size: size)
+            tint.position = CGPoint(x: size.width / 2, y: size.height / 2)
+            tint.zPosition = -990
+            tint.alpha = light.opacity
+            content.addChild(tint)
+        }
         venueScoreboard=InplayStadiumArt.scoreboard(stadium,in:size)
         let isHomeRun:Bool
         switch replay {case .field:isHomeRun=false;case .homeRun:isHomeRun=true}
@@ -4631,11 +4639,17 @@ enum InplayFairCamera {
         displayedTime=time
         if case .field(let play) = replay {
             let moving = closeScore && !effectsReduced && !reduced && !finished && time > 0 && play.pickupAt > 0
-            for crowd in crowds {
+            for (index, crowd) in crowds.enumerated() {
                 crowd.isHidden = !moving
                 if moving {
                     crowd.alpha = min(1, time * 5, max(0, play.duration - time) * 5)
-                    BallparkArt.pose(crowd, .flags, time / play.pickupAt)
+                    let phase = min(1, time / play.pickupAt)
+                    let wave = play.half >= 12 ? 1 - abs(1 - 2 * phase) : phase
+                    if let team = index == 0 ? sprites.cast.visitingClub : stadium.key {
+                        crowd.texture = StandArt.frame(.flags, wave, team: team)?.texture
+                    } else {
+                        BallparkArt.pose(crowd, .flags, wave)
+                    }
                 }
             }
         }

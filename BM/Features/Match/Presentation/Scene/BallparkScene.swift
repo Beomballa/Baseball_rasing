@@ -117,6 +117,13 @@ import SwiftUI
     private var pitchReduced = false
     private var livePitch = false
     private var cheeringSections: [SKSpriteNode] = []
+    private var seatHeight: CGFloat = 0
+    private var stadiumFixture = ""
+    private var deckHitter: OnDeckHitter?
+    private let lights = SKSpriteNode()
+    private let deck = SKSpriteNode()
+    private let bench = SKSpriteNode()
+    private var crowdPhase = -1.0
     private var readyFielders: [(node: SKSpriteNode, frames: [SKTexture])] = []
 
     private func setFielders(windup: Double, flight: Double = 0) {
@@ -151,11 +158,7 @@ import SwiftUI
     private func setDefense(_ progress: Double) {
         guard livePitch else { return }
         let windup = BallparkMotion(pitchReduced ? 0 : progress)
-        let close = stadiumBoardContent.map { !$0.completed && abs($0.homeScore - $0.awayScore) <= 1 } ?? false
-        for section in cheeringSections {
-            section.isHidden = !close || pitchReduced
-            if !section.isHidden { BallparkArt.pose(section, .flags, windup.progress) }
-        }
+        updateStands(windup.progress)
         // Pitcher motion and the ball share the planted foot. End the small nod before release.
         let glance = windup.check(first: leads.contains { $0.base == 1 }, third: leads.contains { $0.base == 3 })
         pitcher.zRotation = (role == .pitcher ? -1 : 1) * 0.045 * glance
@@ -516,6 +519,8 @@ import SwiftUI
         self.hand = hand
         self.role = role
         self.batterSide = batterSide
+        stadiumFixture = cast.fixtureKey
+        deckHitter = cast.onDeck
         lastPitcherFrame = -1
         fullBodyPitcher?.removeFromParent()
         fullBodyPitcher = nil
@@ -697,6 +702,46 @@ import SwiftUI
         next.zPosition = 1
         addChild(next)
         dress = next
+        lights.removeFromParent()
+        deck.removeFromParent()
+        bench.removeFromParent()
+        crowdPhase = -1
+        if livePitch, !stadiumFixture.isEmpty {
+            let light = BallparkAtmosphere(fixture: stadiumFixture, half: 0, close: false)
+            lights.name = "parkLight"
+            lights.color = UIColor(Color(hex: light.color))
+            lights.colorBlendFactor = 1
+            lights.alpha = light.opacity
+            lights.position = point(0.5, 0.5)
+            lights.size = size
+            lights.zPosition = 0.5
+            addChild(lights)
+            let edge = size.width * (role == .pitcher ? 0.16 : 0.14)
+            // Keep the practice circle clear of the pitch map and above the batting menu.
+            let deckOnLeft = role == .pitcher ? batterSide.mapOnRight : swingLook?.left == true
+            deck.name = "onDeck"
+            deck.size = CGSize(width: edge, height: edge * 0.9)
+            deck.position = point(deckOnLeft ? 0.092 : 0.908, role == .pitcher ? 0.386 : 0.40)
+            deck.zPosition = 1.3
+            deck.removeAllChildren()
+            let circle = SKSpriteNode(texture: StandArt.circle.texture)
+            circle.name = "onDeckCircle"
+            let tile = CGRect(origin: .zero, size: deck.size)
+            let mark = StandArt.circleRect(in: tile)
+            circle.size = mark.size
+            circle.position = CGPoint(x: 0, y: tile.midY - mark.midY)
+            circle.zPosition = -0.05
+            deck.addChild(circle)
+            deck.isHidden = true
+            addChild(deck)
+            bench.name = "dugout"
+            bench.size = CGSize(width: size.width * 0.22, height: size.width * 0.22 * 64 / 224)
+            let benchOnLeft = role == .pitcher ? deckOnLeft : !deckOnLeft
+            bench.position = point(benchOnLeft ? 0.117 : 0.883, role == .pitcher ? 0.266 : 0.184)
+            bench.zPosition = 1.2
+            bench.isHidden = true
+            addChild(bench)
+        }
         if let face=MatchStadiumBackdropArt.boardFace(stadium:value,role:role) {
             let mirrored = role == .pitcher && hand == "left"
             if livePitch {
@@ -707,6 +752,7 @@ import SwiftUI
                         let fans = SKSpriteNode()
                         fans.position = CGPoint(x: x, y: rect.midY)
                         fans.size = CGSize(width: width, height: width * 36 / 224)
+                        seatHeight = rect.midY
                         fans.zPosition = 1.1
                         fans.isHidden = true
                         addChild(fans)
@@ -721,8 +767,47 @@ import SwiftUI
     /// 투구 연출과 별도로 같은 장면의 확정 전·후 표시 값만 전달한다.
     func setStadiumBoard(_ value:StadiumBoardContent?) {
         stadiumBoardContent=value;liveScoreboard?.setContent(value)
-        if value?.completed != false { cheeringSections.forEach { $0.isHidden = true } }
+        crowdPhase = -1
+        updateStands(0)
     }
+
+    func setOnDeck(_ hitter: OnDeckHitter?) {
+        guard hitter != deckHitter else { return }
+        deckHitter = hitter
+        crowdPhase = -1
+        updateStands(0)
+    }
+
+    private func updateStands(_ progress: Double) {
+        guard let board = stadiumBoardContent, !board.completed, livePitch, !pitchReduced else {
+            cheeringSections.forEach { $0.isHidden = true }
+            deck.isHidden = true
+            bench.isHidden = true
+            crowdPhase = -1
+            return
+        }
+        let sample = BallparkAtmosphere.sample(progress)
+        guard sample != crowdPhase else { return }
+        crowdPhase = sample
+        let close = abs(board.homeScore - board.awayScore) <= 1
+        let park = BallparkAtmosphere(fixture: stadiumFixture, half: board.half, close: close)
+        let pulse = park.cheer(sample)
+        for (i, fans) in cheeringSections.enumerated() {
+            let team = i == 0 ? board.awayID : board.homeID
+            fans.texture = StandArt.frame(.flags, pulse, team: team)?.texture
+            fans.isHidden = fans.texture == nil
+            fans.alpha = close ? 1 : 0.72
+            fans.position.y = seatHeight
+                + size.height * (close && park.late ? 0.012 : 0.005) * sin(sample * .pi)
+        }
+        guard !stadiumFixture.isEmpty else { return }
+        let hitting = board.half.isMultiple(of: 2) ? board.awayID : board.homeID
+        bench.texture = StandArt.frame(.bench, pulse, team: hitting)?.texture
+        bench.isHidden = bench.texture == nil
+        deck.texture = deckHitter?.swing(sample)?.texture
+        deck.isHidden = deck.texture == nil
+    }
+
     func setAutomaticRunner(_ profile: FieldRunnerProfile?, battingOwn: Bool, appearance: PlayerAppearance, number: Int) {
         setLead(profile, base: 2, battingOwn: battingOwn, appearance: appearance, number: number)
     }
@@ -754,7 +839,9 @@ import SwiftUI
         node.position = role == .batter ? point(0.571, 0.233) : point(0.5, 0.26)
         if livePitch && base == 2 { node.position = point(0.578, 0.303) }
         if base != 2 {
-            node.position = point((base == 1) == (role == .batter) ? 0.84 : 0.16, role == .batter ? 0.35 : 0.57)
+            // In centre-field view the back foot sweeps across the edge of the batting box.
+            node.position = role == .batter ? point(base == 1 ? 0.84 : 0.16, 0.35)
+                : point(base == 1 ? 0.08 : 0.92, 0.64)
         }
         leads.append((node, base, node.position.x))
         node.zPosition = 2.2; addChild(node)

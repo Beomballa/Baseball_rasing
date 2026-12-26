@@ -128,12 +128,17 @@ struct InplayCast {
     var startsAtBarrel = false
     var plate: MatchPlateTrace?
     var lastPlate = false
+    var fixtureKey = ""
+    var visitingClub: String?
+    var onDeck: OnDeckHitter?
     var defense: [String: InplayIdentity] = [:]
     var runners: [String: InplayIdentity] = [:]
 
     @MainActor static func manager(game: ManagerMatchGame, event: ManagerMatchEvent?,
                                    batting: ManagerMatchTeam, defending: ManagerMatchTeam) -> Self {
         var result = Self()
+        result.fixtureKey = game.fixture.id.uuidString
+        result.visitingClub = game.away.teamID
         result.batterLeft = ManagerBatterPresentation.side(in: game, event: event) == .left
         result.battingFinish = InplayForm.battingFinish(event?.batterID.uuidString)
         result.startsAtBarrel = event?.pitches.last == .inPlay && event?.tactics?.attack != .bunt
@@ -167,6 +172,9 @@ struct InplayCast {
                                   own: PlayerAppearance, number: Int, live: Bool = false) -> Self {
         var result = Self(batterLeft: OpponentBatterSide.at(order: order) == .left)
         guard let ledger = match.playerRecords else { return result }
+        result.fixtureKey = ledger.fixtureID
+        result.visitingClub = ledger.away.teamID
+        if live { result.onDeck = OnDeckHitter.career(match, own: own, number: number) }
         let defenseHome = half.isMultiple(of: 2)
         let team = defenseHome ? ledger.home : ledger.away
         let offense = defenseHome ? ledger.away : ledger.home

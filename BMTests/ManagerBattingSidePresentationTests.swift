@@ -4360,3 +4360,196 @@ extension ManagerBattingSidePresentationTests {
         }
     }
 }
+
+extension ManagerBattingSidePresentationTests {
+    func testStandsFirstAndEighthWithSameCameraAndWarmPreparationSamples() throws {
+        let size = CGSize(width: 360, height: 360)
+        for evening in [false, true] {
+            let name = evening ? "night" : "day"
+            let scene = BallparkScene(size: size)
+            let look = PlayerAppearance.creationDefault.wearing(teamID: "pro-stars")
+            let fixture = evening ? "lights-0" : "lights-1"
+            var game = InplayIntegrationTests().makeMatch(role: .pitcher, homeID: "pro-stars",
+                awayID: evening ? "pro-foxes" : "pro-harbors", fixtureID: fixture)
+            game.half = evening ? 14 : 0
+            let cast = InplayCast.career(game, half: game.half, order: 0, runners: [], own: look, number: 18, live: true)
+            scene.configure(hand: "right", kit: look.kit, role: .pitcher, appearance: look, jerseyNumber: 18, cast: cast)
+            scene.enableLivePitch(reduced: false)
+            scene.setStadium(StadiumIdentity(homeTeamID: "pro-stars"))
+            let board = StadiumBoardContent(homeID: "pro-stars", awayID: evening ? "pro-foxes" : "pro-harbors",
+                homeName: "서울", awayName: evening ? "대전" : "인천",
+                homeScore: evening ? 4 : 0, awayScore: evening ? 3 : 0, half: evening ? 14 : 0,
+                balls: 0, strikes: 0, outs: evening ? 2 : 0)
+            scene.setStadiumBoard(board)
+            if evening {
+                for base in [1, 3] {
+                    scene.setLead(FieldRunnerProfile(speed: 70, own: false), base: base,
+                                  battingOwn: false, appearance: look, number: 24)
+                }
+            }
+            let view = SKView(frame: CGRect(origin: .zero, size: size))
+            view.presentScene(scene)
+            defer { view.presentScene(nil) }
+            scene.isPaused = true
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let sheet = UIGraphicsImageRenderer(size: CGSize(width: 3600, height: 1080), format: format)
+            let image = sheet.image { context in
+                context.cgContext.interpolationQuality = .none
+                for tick in 0..<30 {
+                    autoreleasepool {
+                        scene.preparePitch(phase: Double(tick) / 29 * ManualMatchRules.releaseCenter, reduced: false)
+                        guard let frame = view.texture(from: scene, crop: CGRect(origin: .zero, size: scene.size))?.cgImage()
+                        else { XCTFail("Missing venue"); return }
+                        UIImage(cgImage: frame).draw(in: CGRect(x: tick % 10 * 360 + 10, y: tick / 10 * 360, width: 340, height: 360))
+                    }
+                }
+            }
+            let shot = XCTAttachment(image: image)
+            shot.name = "flow-" + name
+            shot.lifetime = .keepAlways
+            add(shot)
+            var samples = [Double]()
+            for _ in 0..<9 {
+                scene.cancelDelivery()
+                let start = ProcessInfo.processInfo.systemUptime
+                for tick in 0..<60 {
+                    scene.preparePitch(phase: Double(tick) / 59 * ManualMatchRules.releaseCenter, reduced: false)
+                }
+                samples.append(1000 * (ProcessInfo.processInfo.systemUptime - start))
+            }
+            let data = XCTAttachment(data: try JSONEncoder().encode(samples), uniformTypeIdentifier: "public.json")
+            data.name = "windup-cpu-ms-" + name
+            data.lifetime = .keepAlways
+            add(data)
+            scene.cancelDelivery()
+            XCTAssertEqual(scene.stadiumBoardContent, board)
+        }
+    }
+}
+
+extension ManagerBattingSidePresentationTests {
+    func testStandsPracticeUsesTheSameSwingCellsRegardlessOfRefreshRate() throws {
+        let role = InplayIdentity.career("on-deck", teamID: "pro-foxes", away: true)
+        for left in [true, false] {
+            let hitter = OnDeckHitter(identity: role, left: left)
+            func sequence(_ count: Int) -> [HitRunFrame] {
+                var poses = [HitRunFrame]()
+                for tick in 0..<count {
+                    let pose = hitter.practiceFrame(Double(tick) / Double(count - 1) * 2.99 / 3)
+                    if poses.last != pose { poses.append(pose) }
+                }
+                return poses
+            }
+            let thirty = sequence(30)
+            XCTAssertGreaterThan(thirty.count, 12)
+            XCTAssertEqual(thirty, sequence(60))
+            XCTAssertEqual(thirty, sequence(120))
+            XCTAssertTrue(thirty.allSatisfy { $0.left == left })
+        }
+    }
+
+    func testStandsLightIsStableAndCheeringFollowsTheDisplayedInning() throws {
+        let early = BallparkAtmosphere(fixture: "lights-0", half: 11, close: true)
+        let late = BallparkAtmosphere(fixture: "lights-0", half: 12, close: true)
+        let quiet = BallparkAtmosphere(fixture: "lights-1", half: 14, close: false)
+        XCTAssertTrue(early.night)
+        XCTAssertFalse(quiet.night)
+        XCTAssertEqual(early.color, late.color)
+        XCTAssertEqual(early.opacity, late.opacity)
+        XCTAssertEqual(early.cheer(0.5), 0.5)
+        XCTAssertEqual(late.cheer(0.5), 1)
+        XCTAssertEqual(late.cheer(1), 0)
+        XCTAssertLessThan(quiet.cheer(1), 0.3)
+        for row in [BallparkArt.Row.flags, .bench] {
+            let stars = try XCTUnwrap(StandArt.frame(row, 0.5, team: "pro-stars"))
+            let foxes = try XCTUnwrap(StandArt.frame(row, 0.5, team: "pro-foxes"))
+            XCTAssertEqual(stars.image.size, foxes.image.size)
+            XCTAssertNotEqual(stars.image.pngData(), foxes.image.pngData())
+        }
+    }
+
+    func testStandsUseTheNextLineupSlotIncludingWrapWithoutRewritingHistory() throws {
+        let g = try game(recorded: true)
+        let restored = try JSONDecoder().decode(ManagerMatchGame.self, from: JSONEncoder().encode(g))
+        for team in [restored.away, restored.home] {
+            let order = team.lineup.battingOrder
+            for slot in order.indices {
+                let away = team.teamID == g.away.teamID
+                let next = try XCTUnwrap(OnDeckHitter.manager(team: team, batter: order[slot], away: away))
+                XCTAssertEqual(next.identity.id, order[(slot + 1) % 9].uuidString)
+                XCTAssertEqual(next.left, !away)
+                XCTAssertEqual(next.identity.appearance.uniformTeamID, team.teamID)
+                XCTAssertNotNil(next.swing(0.5))
+            }
+            XCTAssertNil(OnDeckHitter.manager(team: team, batter: UUID(), away: true))
+        }
+        XCTAssertEqual(restored, g)
+        var match = InplayIntegrationTests().makeMatch(role: .pitcher, isHome: true)
+        match.awayOrder = 8
+        let next = try XCTUnwrap(OnDeckHitter.career(match, own: .creationDefault, number: 18))
+        XCTAssertEqual(next.identity.id, match.playerRecords?.away.lineup.first)
+        let replay = InplayCast.career(match, half: 0, order: 8, runners: [], own: .creationDefault, number: 18)
+        XCTAssertNil(replay.onDeck)
+        XCTAssertEqual(replay.visitingClub, match.playerRecords?.away.teamID)
+        let manager = InplayCast.manager(game: g, event: nil, batting: g.away, defending: g.home)
+        XCTAssertEqual(manager.visitingClub, g.away.teamID)
+    }
+
+    func testStandsResetOnFinishReducedMotionAndReuse() throws {
+        let look = PlayerAppearance.creationDefault.wearing(teamID: "pro-stars")
+        let game = InplayIntegrationTests().makeMatch(role: .pitcher, homeID: "pro-stars", awayID: "pro-foxes")
+        let cast = InplayCast.career(game, half: 0, order: 0, runners: [], own: look, number: 18, live: true)
+        let scene = BallparkScene(size: CGSize(width: 320, height: 340))
+        var board = StadiumBoardContent(homeID: "pro-stars", awayID: "pro-foxes", homeName: "서울", awayName: "대전",
+            homeScore: 1, awayScore: 0, half: 0, balls: 0, strikes: 0, outs: 0)
+        for (role, side) in [(PlayerRole.pitcher, OpponentBatterSide.right), (.pitcher, .left), (.batter, .left)] {
+            scene.configure(hand: "right", kit: look.kit, role: role, appearance: look, batterSide: side, cast: cast)
+            scene.enableLivePitch(reduced: false)
+            scene.setStadium(StadiumIdentity(homeTeamID: "pro-stars"))
+            board.completed = false
+            scene.setStadiumBoard(board)
+            let deck = try XCTUnwrap(scene.childNode(withName: "onDeck"))
+            let bench = try XCTUnwrap(scene.childNode(withName: "dugout"))
+            XCTAssertFalse(deck.isHidden)
+            XCTAssertFalse(bench.isHidden)
+            XCTAssertEqual(scene.children.filter { $0.name == "parkLight" }.count, 1)
+            XCTAssertFalse(bench.frame.intersects(deck.frame))
+            if role == .pitcher {
+                let map = CGRect(x: side.mapOnRight ? scene.size.width - 148 : 0, y: 0,
+                                 width: 148, height: scene.size.height)
+                XCTAssertFalse(deck.frame.intersects(map))
+                XCTAssertFalse(bench.frame.intersects(map))
+            } else {
+                let controls = CGRect(x: scene.size.width - 116, y: 0, width: 116, height: 170)
+                XCTAssertFalse(deck.frame.intersects(controls))
+            }
+            XCTAssertEqual(deck.children.filter { $0.name == "onDeckCircle" }.count, 1)
+            let mark = try XCTUnwrap(deck.childNode(withName: "onDeckCircle"))
+            XCTAssertEqual(mark.position.x, 0)
+            XCTAssertLessThan(mark.position.y, 0)
+            if role == .pitcher {
+                for base in [1, 3] {
+                    scene.setLead(FieldRunnerProfile(speed: 70, own: false), base: base,
+                                  battingOwn: false, appearance: look, number: 24)
+                    let runner = try XCTUnwrap(scene.childNode(withName: "leadRunner-\(base)"))
+                    for phase in [0.0, 0.3, 0.65, 1] {
+                        scene.preparePitch(phase: phase * ManualMatchRules.releaseCenter, reduced: false)
+                        XCTAssertLessThan(runner.frame.maxY, scene.size.height * 0.47)
+                        XCTAssertTrue(CGRect(origin: .zero, size: scene.size).contains(runner.frame))
+                        XCTAssertFalse(runner.frame.intersects(deck.frame))
+                    }
+                }
+            }
+            board.completed = true
+            scene.setStadiumBoard(board)
+            XCTAssertTrue(deck.isHidden)
+            XCTAssertTrue(bench.isHidden)
+            board.completed = false
+            scene.enableLivePitch(reduced: true)
+            scene.setStadiumBoard(board)
+            XCTAssertTrue(deck.isHidden)
+            XCTAssertTrue(bench.isHidden)
+        }
+    }
+}

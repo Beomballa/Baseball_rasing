@@ -192,3 +192,145 @@ struct CareerOutSignal: View {
         }.allowsHitTesting(false)
     }
 }
+
+/// Presentation only. Neither schedule stores a first-pitch time.
+struct BallparkAtmosphere: Equatable {
+    let night: Bool
+    let late: Bool
+    let close: Bool
+
+    init(fixture: String, half: Int, close: Bool) {
+        night = !fixture.isEmpty && MatchNPCFielders.hash(fixture) & 1 == 1
+        late = half >= 12
+        self.close = close
+    }
+
+    // Resolve the pose from the same key used to skip unchanged frames.
+    // Otherwise a low refresh rate can pick another swing image for the same beat.
+    static func sample(_ phase: Double) -> Double {
+        (min(1, max(0, phase)) * 26).rounded() / 26
+    }
+
+    func cheer(_ phase: Double) -> Double {
+        let t = min(1, max(0, phase))
+        if !close { return t * 0.28 }
+        if late { return t <= 0.5 ? 2 * t : 2 * (1 - t) }
+        return t
+    }
+
+    var color: Int { night ? 0x082049 : 0xffca70 }
+    var opacity: Double { night ? 0.21 : 0.052 }
+}
+
+struct OnDeckHitter: Equatable {
+    let identity: InplayIdentity
+    let left: Bool
+
+    @MainActor static func career(_ match: CareerMatch, own: PlayerAppearance, number: Int) -> Self? {
+        guard !match.completed, !match.benchWindow, match.ownBenchExit == nil, let log = match.playerRecords else { return nil }
+        let home = !match.half.isMultiple(of: 2)
+        let team = log.homeTeam(batting: match.half)
+        guard team.lineup.count == 9, !team.pitching.isEmpty else { return nil }
+        let order = match.benchOrder + 1
+        let id = team.batterID(order: order, relief: match.currentPitcherIndex(home: home) > 0)
+        guard !id.isEmpty else { return nil }
+        let player: InplayIdentity
+        if id == log.careerID.uuidString {
+            player = InplayIdentity(id: id, appearance: own, number: number)
+        } else if match.offense {
+            player = .teammate(id, wearing: own)
+        } else {
+            player = .career(id, teamID: team.teamID, away: !home)
+        }
+        return Self(identity: player, left: OpponentBatterSide.at(order: order) == .left)
+    }
+
+    @MainActor static func manager(team: ManagerMatchTeam, batter: UUID, away: Bool) -> Self? {
+        let lineup = team.lineup.battingOrder
+        guard lineup.count == 9, let slot = lineup.firstIndex(of: batter) else { return nil }
+        let id = lineup[(slot + 1) % lineup.count]
+        guard id != batter, let player = team.player(id) else { return nil }
+        return Self(identity: .manager(player, away: away), left: team.battingSide(for: id) == .left)
+    }
+
+    func practiceFrame(_ phase: Double) -> HitRunFrame {
+        let t = min(1, max(0, (BallparkAtmosphere.sample(phase) - 0.08) / 0.79))
+        return .swing(left: left, phase: 3 * t * t * (3 - 2 * t))
+    }
+
+    @MainActor func swing(_ phase: Double) -> HitRunArt? {
+        HitRunArt.resolve(practiceFrame(phase), appearance: identity.appearance, number: identity.number ?? -1,
+                                 form: .batting(identity.id), finish: .battingFinish(identity.id))
+    }
+}
+
+/// Reuse the existing pixel sheet. Only violet cloth pixels take the club palette.
+@MainActor final class StandArt {
+    private static let cache = NSCache<NSString, StandArt>()
+    let image: UIImage
+    lazy var texture: SKTexture = {
+        let result = SKTexture(image: image)
+        result.filteringMode = .nearest
+        return result
+    }()
+
+    private init(_ image: UIImage) { self.image = image }
+
+    static let circle: StandArt = {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let bitmap = UIGraphicsImageRenderer(size: CGSize(width: 40, height: 10), format: format)
+        return StandArt(bitmap.image { canvas in
+            for (y, inset) in [11, 6, 3, 1, 0, 0, 1, 3, 6, 11].enumerated() {
+                let line = CGRect(x: inset, y: y, width: 40 - 2 * inset, height: 1)
+                UIColor(white: 1, alpha: 0.76).setFill()
+                canvas.fill(line)
+                if y > 0, y < 9 {
+                    let inner = [0, 12, 7, 4, 2, 2, 4, 7, 12, 0][y]
+                    canvas.cgContext.clear(CGRect(x: inner, y: y, width: 40 - 2 * inner, height: 1))
+                }
+            }
+        })
+    }()
+
+    static func circleRect(in frame: CGRect) -> CGRect {
+        // HitRunArt places the feet at row 133 of the 144-pixel tile.
+        let width = frame.width * 0.72
+        return CGRect(x: frame.midX - width / 2, y: frame.minY + frame.height * 133 / 144 - width / 8,
+                      width: width, height: width / 4)
+    }
+
+    static func frame(_ row: BallparkArt.Row, _ progress: Double, team: String) -> StandArt? {
+        let key = "\(team)/\(row.rawValue)/\(BallparkArt.index(progress))" as NSString
+        if let hit = cache.object(forKey: key) { return hit }
+        guard let source = BallparkArt.image(row, progress) else { return nil }
+        let color = GameUniformPalette.color(teamID: team) ?? StadiumIdentity(homeTeamID: team).theme.trim
+        let art = StandArt(recolor(source, color: color))
+        cache.countLimit = 64
+        cache.setObject(art, forKey: key)
+        return art
+    }
+
+    private static func recolor(_ source: UIImage, color: Int) -> UIImage {
+        guard let cg = source.cgImage,
+              let c = CGContext(data: nil, width: cg.width, height: cg.height, bitsPerComponent: 8,
+                                bytesPerRow: cg.width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let bytes = c.data?.assumingMemoryBound(to: UInt8.self) else { return source }
+        c.draw(cg, in: CGRect(x: 0, y: 0, width: cg.width, height: cg.height))
+        let red = (color >> 16) & 255, green = (color >> 8) & 255, blue = color & 255
+        for i in stride(from: 0, to: cg.width * cg.height * 4, by: 4) {
+            let r = Int(bytes[i]), g = Int(bytes[i + 1]), b = Int(bytes[i + 2])
+            guard bytes[i + 3] == 255, b > g + 23, r > g + 7, b > r, b > 55 else { continue }
+            let light = max(0, b - 125)
+            bytes[i] = UInt8(clamping: red * min(125, b) / 125 + light)
+            bytes[i + 1] = UInt8(clamping: green * min(125, b) / 125 + light)
+            bytes[i + 2] = UInt8(clamping: blue * min(125, b) / 125 + light)
+        }
+        return c.makeImage().map { UIImage(cgImage: $0) } ?? source
+    }
+
+    func draw(_ context: GraphicsContext, in rect: CGRect) {
+        context.draw(Image(uiImage: image).interpolation(.none), in: rect)
+    }
+}
