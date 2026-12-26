@@ -24,9 +24,10 @@ struct ManagementPortrait: View {
 }
 
 enum ManagementPortraitDetail: String {
-    case face, eyes, gaze, hair, ears
+    case head, face, eyes, gaze, hair, ears
     var crop: CGRect {
         switch self {
+        case .head: CGRect(x: 34, y: 0, width: 188, height: 192)
         case .face: CGRect(x: 75, y: 86, width: 113, height: 89)
         case .eyes, .gaze: CGRect(x: 106, y: 85, width: 75, height: 39)
         case .hair: CGRect(x: 59, y: 10, width: 151, height: 100)

@@ -5,6 +5,80 @@ import UIKit
 @testable import BM
 
 @MainActor final class InplayWideStadiumArtTests: XCTestCase {
+    func testProjectedFenceMeetsTheWarningTrackInEveryVenue() throws {
+        let catalog = try XCTUnwrap(InplayWideStadiumArt.catalog)
+        let tall = try XCTUnwrap(InplayPortraitStadiumArt.catalog)
+        XCTAssertEqual(Set(catalog.venues.keys), Set(tall.venues.keys))
+        XCTAssertEqual(catalog.venues.count, 90)
+        for id in catalog.venues.keys.sorted() + ["unregistered-home"] {
+            let stadium = StadiumIdentity(homeTeamID: id)
+            for layout in [InplayFieldLayout.portrait, .wide] {
+                if id == "unregistered-home" && layout == .portrait { continue }
+                try autoreleasepool {
+                    let art = try XCTUnwrap(InplayStadiumArt.backgroundImage(for: stadium, layout: layout))
+                    let pixels = try PortraitBasePixels(art)
+                    XCTAssertEqual(pixels.width, layout == .portrait ? 1024 : 1536)
+                    for step in -90...90 {
+                        let degrees = Double(step)/2
+                        let angle = degrees * .pi/180
+                        let distance = FieldReviewRules.fenceDistance(direction: degrees)
+                        let world = FieldPoint(x: distance*sin(angle), y: distance*cos(angle))
+                        let foot = InplayFieldProjection.point(world, size: art.size)
+                        let x = Int(foot.x.rounded()), y = Int(foot.y.rounded())
+                        guard (0..<pixels.width).contains(x), (6..<pixels.height).contains(y) else {
+                            return XCTFail("담장 밖 좌표 \(id) \(layout) \(degrees)° \(foot)")
+                        }
+                        // 원화의 주황색 트랙을 검사한다. 투영에서 쓰는 높이 표는 참조하지 않는다.
+                        let track = (y-6...y).filter { row in
+                            let i = (row*pixels.width+x)*4
+                            let r = Int(pixels.values[i]), g = Int(pixels.values[i+1]), b = Int(pixels.values[i+2])
+                            return r > 130 && r > g+42 && g > b+12
+                        }
+                        XCTAssertGreaterThanOrEqual(track.count, 3, "\(id) \(layout) \(degrees)° \(foot)")
+                    }
+                }
+            }
+        }
+    }
+
+    func testDeepOutfieldKeepsDepthAndSuwonRelayMeetsTheGloveOnTheField() throws {
+        let play = DetailedFieldRules.resolveFly(half: 0, order: 0, landing: .init(x: 0, y: 100), flight: 7,
+            runners: [nil, nil, FieldRunnerProfile(speed: 50)], batter: FieldRunnerProfile(speed: 60),
+            outs: 0, stats: nil, defending: true, ownBatter: false, relayEnabled: true)
+        try play.validate()
+        let original = try JSONEncoder().encode(play)
+        XCTAssertEqual(play.fielder, 7)
+        XCTAssertEqual(play.pickupAt, 7)
+        XCTAssertNotNil(play.relay)
+        for layout in [InplayFieldLayout.portrait, .wide] {
+            let size = layout.sceneSize
+            for degrees in stride(from: -45, through: 45, by: 3) {
+                let angle = Double(degrees) * .pi/180
+                let fence = FieldReviewRules.fenceDistance(direction: Double(degrees))
+                func project(_ distance: Double) -> CGPoint {
+                    InplayFieldProjection.point(.init(x: distance*sin(angle), y: distance*cos(angle)), size: size)
+                }
+                var last = project(2*DetailedFieldRules.diagonal/cos(angle))
+                for distance in stride(from: 2*DetailedFieldRules.diagonal/cos(angle)+0.25, through: fence+10, by: 0.25) {
+                    let next = project(distance)
+                    XCTAssertLessThan(next.y, last.y)
+                    XCTAssertLessThan(hypot(next.x-last.x, next.y-last.y), 2)
+                    last = next
+                }
+                XCTAssertLessThan(project(fence+5).y, project(fence).y)
+            }
+            let foot = InplayFieldProjection.point(FieldNode.sample(play.fielders[7], at: play.pickupAt), size: size)
+            let ground = InplayFieldProjection.point(FieldNode.sample(play.ball, at: play.pickupAt), size: size)
+            XCTAssertEqual(ground, foot)
+            XCTAssertGreaterThan(foot.y/size.height, layout == .portrait ? 0.35 : 0.257)
+            let contact = FieldBallPresentation.handOffset(play, time: play.pickupAt, size: size, leftIndex: nil)
+            let ball = FieldBallPresentation.point(play, time: play.pickupAt, size: size, leftIndex: nil)
+            XCTAssertEqual(ball.x, foot.x+contact.x, accuracy: 0.001)
+            XCTAssertEqual(ball.y, foot.y+contact.y, accuracy: 0.001)
+        }
+        XCTAssertEqual(try JSONDecoder().decode(MatchDetailedPlay.self, from: original), play)
+    }
+
     func testApprovedCatalogCoversSchoolsClubsAliasesAndNormalizedBoards() throws {
         let catalog=try XCTUnwrap(InplayWideStadiumArt.catalog)
         let expected=Set(SchoolCatalog.bundled.map(\.id)+ClubIdentity.all.map(\.id))

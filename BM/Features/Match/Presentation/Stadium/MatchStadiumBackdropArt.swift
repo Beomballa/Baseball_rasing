@@ -210,9 +210,9 @@ import SwiftUI
     #if DEBUG
     static func resetCacheForValidation() {cache.removeAllObjects()}
     #endif
-    static func art(stadium: StadiumIdentity, role: PlayerRole) -> Artwork? {
+    static func art(stadium: StadiumIdentity, role: PlayerRole, separateUmpire: Bool = false) -> Artwork? {
         guard let venue = stadium.backdrop else { return nil }
-        let key = "\(role.rawValue):\(stadium.key):\(venue.imageName)" as NSString
+        let key = "\(role.rawValue):\(stadium.key):\(venue.imageName):\(separateUmpire)" as NSString
         if let art = cache.object(forKey: key) { return art }
         guard let original = MatchArt.image(role == .batter ? "batter-field-v52" : "pitcher-field-v52"),
               let upper = InplayStadiumArt.upperArt(venue, stadium: stadium)?.image else { return nil }
@@ -248,7 +248,7 @@ import SwiftUI
                 StadiumExpandedTurf.overlay(for: UIImage(cgImage: composite), camera: camera,
                                             appearance: appearance, venue: venue)?.draw(in: bounds)
             }
-            if role == .pitcher, let umpire {
+            if role == .pitcher, !separateUmpire, let umpire {
                 let box = CGRect(x: 490, y: 295, width: 240, height: 350)
                 let scale = min(box.width / umpire.size.width, box.height / umpire.size.height)
                 let target = CGSize(width: umpire.size.width * scale, height: umpire.size.height * scale)

@@ -62,6 +62,36 @@ import SpriteKit
         return play
     }
 
+    func testFinalFieldReplaysUsePlateTimePitchersAndRunnerFacesForBothCareers() throws {
+        for role in PlayerRole.allCases {
+            var match = makeMatch(role: role)
+            try match.advance(.automatic)
+            XCTAssertTrue(match.completed)
+            let saved = try JSONDecoder().decode(CareerMatch.self, from: JSONEncoder().encode(match))
+            try validate(saved)
+            let trace = try XCTUnwrap(match.playerRecords?.plateTrace)
+            let plays = try XCTUnwrap(saved.fieldPlays)
+            XCTAssertFalse(plays.isEmpty)
+            for play in plays.reversed() {
+                let plate = try XCTUnwrap(trace.last { $0.half == play.half && $0.order == play.order })
+                let cast = InplayCast.replay(.field(play), in: saved, own: .creationDefault, number: 24)
+                let pitcher = try XCTUnwrap(cast.defense["P"])
+                XCTAssertEqual(pitcher.id, plate.pitcher)
+                XCTAssertEqual(InplayForm.pitching(pitcher.id), .pitching(plate.pitcher))
+                for runner in play.runners {
+                    guard let id = runner.profile.id else { continue }
+                    let runnerLook = try XCTUnwrap(cast.runners[id])
+                    XCTAssertEqual(runnerLook.id, id)
+                    if runner.from == 0 {
+                        XCTAssertEqual(id, plate.batter)
+                        XCTAssertEqual(InplayForm.batting(runnerLook.id), .batting(plate.batter))
+                    }
+                }
+            }
+            XCTAssertEqual(saved, match)
+        }
+    }
+
     func testTraceDoesNotChangeExistingPitchResultsOrLegacyJSON() throws {
         for role in PlayerRole.allCases {
             for seed in 1...8 {

@@ -556,10 +556,15 @@ struct MatchBroadcastBoard: View, @MainActor Equatable {
         baseDiamondGraphic.accessibilityElement(children: .ignore)
             .accessibilityLabel(match.bases.contains(true) ? "주자 \(match.bases.enumerated().filter { $0.element }.map { String($0.offset + 1) }.joined(separator: ","))루" : "주자 없음")
     }
-    private var baseDiamondGraphic: some View {
+    private var baseDiamondGraphic: some View { MatchBaseDiamondGraphic(bases: match.bases) }
+}
+
+struct MatchBaseDiamondGraphic: View {
+    let bases: [Bool]
+    var body: some View {
         ZStack {
             ForEach(0..<3, id: \.self) { index in
-                Rectangle().fill(match.bases[index] ? GameTheme.gold : Color(hex: 0x294354))
+                Rectangle().fill(bases[index] ? GameTheme.gold : Color(hex: 0x294354))
                     .frame(width: 8, height: 8).rotationEffect(.degrees(45))
                     .position(x: index == 0 ? 28 : index == 1 ? 18 : 8, y: index == 1 ? 7 : 17)
             }

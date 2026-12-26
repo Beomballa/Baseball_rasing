@@ -23,6 +23,44 @@ struct ManagerMatchRules: Codable, Equatable {
     }
 }
 
+/// Scoped to one validation of one immutable world. Transfers still use the roster at first pitch.
+struct ManagerMatchRosterValidator {
+    private let world: ManagerWorld
+    private let playersByID: [UUID: ManagerWorldPlayer]
+
+    init(_ world: ManagerWorld) {
+        self.world = world
+        playersByID = Dictionary(world.players.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    func validate(_ match: ManagerPlayedMatch) throws {
+        guard match.startedRevision >= 1 else { throw ManagerWorldError.invalidFile }
+        let revision = match.startedRevision - 1
+        let changed = world.hasRegistrationChanges(through: revision)
+        for team in [match.game.home, match.game.away] {
+            guard team.registrationVersion == (changed ? 1 : nil) else { throw ManagerWorldError.invalidFile }
+            if match.completedRevision == nil {
+                guard team.players == world.roster(team.teamID) else { throw ManagerWorldError.invalidFile }
+                continue
+            }
+            let players = team.players
+            guard playersByID.count == world.players.count,
+                  Set(players.map(\.number)).count == players.count else { throw ManagerWorldError.invalidFile }
+            let identity: [UUID: ManagerWorldPlayer]
+            if changed {
+                let roster = world.roster(team.teamID, through: revision)
+                guard Set(players.map(\.id)) == Set(roster.map(\.id)) else { throw ManagerWorldError.invalidFile }
+                identity = Dictionary(uniqueKeysWithValues: roster.map { ($0.id, $0) })
+            } else {
+                identity = playersByID
+            }
+            guard players.allSatisfy({ saved in
+                identity[saved.id].map { saved.hasSameIdentity(as: $0) } == true
+            }) else { throw ManagerWorldError.invalidFile }
+        }
+    }
+}
+
 struct ManagerMatchTeam: Codable, Equatable {
     let teamID: String
     let players: [ManagerWorldPlayer]
@@ -65,25 +103,6 @@ struct ManagerMatchTeam: Codable, Equatable {
               Set(lineup.rotation).isSubset(of: pitchers), lineup.rotation.contains(starterID) else {
             throw ManagerMatchError.invalidRecord
         }
-    }
-
-    /// Completed games retain their original team and ability snapshot; active games still lock the current roster.
-    func validateRoster(in world: ManagerWorld, historical: Bool, startedRevision: Int = .max) throws {
-        let changed = world.hasRegistrationChanges(through: startedRevision - 1)
-        guard registrationVersion == (changed ? 1 : nil) else { throw ManagerWorldError.invalidFile }
-        let roster = world.roster(teamID, through: startedRevision - 1)
-        guard historical else {
-            guard players == world.roster(teamID) else { throw ManagerWorldError.invalidFile }
-            return
-        }
-        guard Set(world.players.map(\.id)).count == world.players.count,
-              Set(players.map(\.number)).count == players.count else { throw ManagerWorldError.invalidFile }
-        let identity = changed ? roster : world.players
-        if changed && Set(players.map(\.id)) != Set(roster.map(\.id)) { throw ManagerWorldError.invalidFile }
-        let current = Dictionary(uniqueKeysWithValues: identity.map { ($0.id, $0) })
-        guard players.allSatisfy({ saved in
-            current[saved.id].map { saved.hasSameIdentity(as: $0) } == true
-        }) else { throw ManagerWorldError.invalidFile }
     }
 
     @MainActor func validateBattingSideSnapshot(in world: ManagerWorld, startedRevision: Int) throws {

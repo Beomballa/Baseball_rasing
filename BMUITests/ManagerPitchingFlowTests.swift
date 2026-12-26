@@ -241,6 +241,7 @@ final class ManagerPitchingFlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["managerPitchingConfirm"].isEnabled)
         shot(app, "pitching-inplay-alert-save-failure-preserved")
         tap(app.buttons["managerPitchingConfirm"], in: app, content: false)
+        shot(app, "pitching-confirmed-visit")
         waitForEditorDismissal(app)
         let saved = state(app)
         XCTAssertEqual(saved["lastCommandID"], failedID)

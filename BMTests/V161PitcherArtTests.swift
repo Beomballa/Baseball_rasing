@@ -237,7 +237,7 @@ import UIKit
             let appearance = PlayerAppearance(kit: 1).wearing(teamID: "kbo-3", away: true)
             let prepared = try XCTUnwrap(FullBodyPitcherArt.prepareRefined(appearance: appearance, number: 54, hand: hand))
             let game = BallparkScene(size: CGSize(width: 320, height: 339))
-            game.configure(hand: hand, kit: 1, appearance: appearance, jerseyNumber: 54)
+            game.configure(hand: hand, kit: 1, appearance: appearance, jerseyNumber: 54, delivery: .practice)
             let gameActor = try XCTUnwrap(game.childNode(withName: "animatedPitcher") as? SKSpriteNode)
             let gameRig = try XCTUnwrap(gameActor.childNode(withName: "fullBodyPitcher") as? FullBodyPitcherNode)
             let gameBody = try XCTUnwrap(gameRig.childNode(withName: "pitcherWholeBody") as? SKSpriteNode)

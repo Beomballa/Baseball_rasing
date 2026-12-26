@@ -558,8 +558,8 @@ import SpriteKit
         let start = try XCTUnwrap(InplayFoulTrace.sample(at: 0, from: contact, towardRight: true))
         let moving = try XCTUnwrap(InplayFoulTrace.sample(at: 0.28, from: contact, towardRight: true))
         let otherSide = try XCTUnwrap(InplayFoulTrace.sample(at: 0.28, from: contact, towardRight: false))
-        let end = try XCTUnwrap(InplayFoulTrace.sample(at: 0.64, from: contact, towardRight: true))
-        let bunt = try XCTUnwrap(InplayFoulTrace.sample(at: 0.64, from: contact, towardRight: true, bunt: true))
+        let end = try XCTUnwrap(InplayFoulTrace.sample(at: 1.24, from: contact, towardRight: true))
+        let bunt = try XCTUnwrap(InplayFoulTrace.sample(at: 1.24, from: contact, towardRight: true, bunt: true))
         let still = try XCTUnwrap(InplayFoulTrace.sample(at: 0.25, from: contact, towardRight: true, reduced: true))
         XCTAssertEqual(start.ball, contact)
         XCTAssertTrue(start.trail.isEmpty)
@@ -569,8 +569,41 @@ import SpriteKit
         XCTAssertLessThan(try XCTUnwrap(moving.trail.last).x, moving.ball.x)
         XCTAssertLessThan(bunt.ball.x, end.ball.x)
         XCTAssertEqual(still.ball, end.ball); XCTAssertTrue(still.trail.isEmpty)
-        XCTAssertNil(InplayFoulTrace.sample(at: 0.71, from: contact, towardRight: true))
+        XCTAssertNil(InplayFoulTrace.sample(at: 1.91, from: contact, towardRight: true))
         XCTAssertNil(InplayFoulTrace.sample(at: .nan, from: contact, towardRight: true))
+    }
+
+    func testFoulCameraKeepsBallInViewUntilTouchdownAndReturnsToTheField() throws {
+        for layout in [InplayFieldLayout.portrait, .wide] {
+            let size = layout.sceneSize
+            for right in [false, true] {
+                for variant in 0...3 {
+                    let bunt = variant == 3
+                    let contact = CGPoint(x: 0.5, y: 0.72)
+                    for tick in 0...56 {
+                        let time = Double(tick) / 30
+                        let sample = try XCTUnwrap(InplayFoulTrace.sample(at: time, from: contact,
+                            towardRight: right, bunt: bunt, variant: variant, layout: layout))
+                        XCTAssertEqual(sample.landed, tick >= 36)
+                        if sample.landed {
+                            XCTAssertEqual(sample.ball, sample.ground)
+                            XCTAssertEqual(sample.ball.x > 0.5, right)
+                        }
+                        for viewport in [size, CGSize(width: 390, height: 325)] {
+                            let transform = InplayFoulTrace.transform(sample, field: size, viewport: viewport)
+                            let projected = CGPoint(x: size.width * sample.ball.x, y: size.height * sample.ball.y).applying(transform)
+                            XCTAssertTrue(CGRect(origin: .zero, size: viewport).insetBy(dx: 6, dy: 6).contains(projected))
+                            if tick == 36 {
+                                let fit = max(viewport.width / size.width, viewport.height / size.height)
+                                XCTAssertEqual(transform.a / fit, bunt ? 1.32 : 1.72, accuracy: 0.0001)
+                                XCTAssertLessThan(transform.ty, 0)
+                            }
+                            if tick == 56 && size == viewport { XCTAssertLessThan(transform.a, 1.03) }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     func testPlayerFoulMovesTheOriginalBallBeforeReceiptAndNeverTracesAWhiff() throws {
@@ -580,8 +613,12 @@ import SpriteKit
                 scene.configure(hand: "right", kit: 1, role: role)
                 let ball = try XCTUnwrap(scene.childNode(withName: "baseball"))
                 let trail = try XCTUnwrap(scene.childNode(withName: "foulBallTrail"))
-                var arrivals = 0, completions = 0
-                let arrive: @MainActor () -> Void = { arrivals += 1 }
+                var arrivals = 0, completions = 0, landings = 0
+                let arrive: @MainActor () -> Void = {
+                    arrivals += 1
+                    let flight = scene.followFoul { landings += 1 }
+                    XCTAssertEqual(flight != nil, outcome == "파울")
+                }
                 let finish: @MainActor () -> Void = { completions += 1 }
                 if role == .pitcher {
                     XCTAssertTrue(scene.demonstrate(reduceMotion: false, flightDuration: 0.2,
@@ -604,10 +641,15 @@ import SpriteKit
                 } else {
                     XCTAssertTrue(trail.isHidden)
                 }
-                scene.advanceDelivery(at: now + 0.75)
+                scene.advanceDelivery(at: now + 1.19)
+                XCTAssertEqual(landings, 0)
+                scene.advanceDelivery(at: now + 1.21)
+                XCTAssertEqual(landings, outcome == "파울" ? 1 : 0)
+                scene.advanceDelivery(at: now + 1.45)
                 XCTAssertTrue(trail.isHidden); XCTAssertEqual(completions, 0)
                 scene.advanceDelivery(at: now + 2.3)
                 scene.advanceDelivery(at: now + 3)
+                XCTAssertEqual(landings, outcome == "파울" ? 1 : 0)
                 XCTAssertEqual(completions, 1)
                 scene.cancelDelivery()
             }

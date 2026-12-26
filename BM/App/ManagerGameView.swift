@@ -2,6 +2,24 @@ import SwiftUI
 import QuartzCore
 import UIKit
 
+enum ManagerPinchHitterRecommendation {
+    static func candidates(in game: ManagerMatchGame?, teamID: String, atCurrentPosition: Bool) -> [ManagerWorldPlayer] {
+        guard atCurrentPosition, let game, game.canChangeBatter(teamID: teamID) else { return [] }
+        return promotingBest(in: game.availablePinchHitters(teamID: teamID))
+    }
+
+    // 추천 한 명만 맨 앞으로 옮겨 나머지 후보는 기존 명단 순서로 비교할 수 있게 한다.
+    static func promotingBest(in candidates: [ManagerWorldPlayer]) -> [ManagerWorldPlayer] {
+        guard let best = candidates.min(by: {
+            if $0.abilities.contact != $1.abilities.contact { return $0.abilities.contact > $1.abilities.contact }
+            if $0.fatigue != $1.fatigue { return $0.fatigue < $1.fatigue }
+            if $0.abilities.power != $1.abilities.power { return $0.abilities.power > $1.abilities.power }
+            return $0.id.uuidString < $1.id.uuidString
+        }), candidates.first?.id != best.id else { return candidates }
+        return [best] + candidates.filter { $0.id != best.id }
+    }
+}
+
 private enum ManagerFieldSubstitutionMode {
     case runner, defense
     var title: String { self == .runner ? "대주자" : "수비 교체" }
@@ -24,6 +42,7 @@ private enum ManagerFieldSubstitutionMode {
     @State private var terminalStill = false
     @State private var pending: ManagerAdvanceMatchCommand?
     @State private var pendingHalf: ManagerAdvanceMatchCommand?
+    @State private var benchExchange: RecordedExchange?
     @State private var pendingChange: ManagerChangePitcherCommand?
     @State private var pendingBatter: ManagerChangeBatterCommand?
     @State private var selectedBatterID: UUID?
@@ -49,8 +68,14 @@ private enum ManagerFieldSubstitutionMode {
     @State private var failure: String?
     @State private var saving = false
     @State private var informationOpen = false
+    @State private var gallery: [BroadcastClip]?
+    @AppStorage("bm.instantReplay.v1") private var automaticSlow = true
+    @State private var liveCutEvent: Int?
+    @State private var instant: BroadcastClip?
     @State private var displayedEvent: Int?
     @State private var elapsed = 0.0
+    @State private var runnerMarkersHidden = false
+    @State private var selectedRunner: InplayBaseRunner?
     @State private var playing = false
     @State private var replaying = false
     @State private var speed = 1
@@ -61,11 +86,13 @@ private enum ManagerFieldSubstitutionMode {
     @State private var scoreboardOverride: Bool?
     @State private var emittedCueIDs = Set<String>()
     @State private var preparedPitchEvent: Int?
-    @State private var terminalVoiceUntil = Date.distantPast
+    @State private var preparedFieldEvent: Int?
+    @State private var terminalVoiceUntil = 0.0
     @State private var cachedProjection: ManagerSpectatorPlayback.PreparedProjection?
     @State private var projectionRevision = -1
     @State private var projectionWorldID: UUID?
     #if DEBUG
+    @State private var playbackTapCount = 0
     @State private var cueLog: [[String: String]] = []
     @State private var informationMusicTrack = ""
     @State private var audioOutputProfile = ""
@@ -135,6 +162,7 @@ private enum ManagerFieldSubstitutionMode {
 
     var body: some View {
         GeometryReader { viewport in
+            let stadiumCovered = pitchingOpen || tacticsOpen || instant != nil
             VStack(spacing: 0) {
                 header(width: viewport.size.width)
                 if let game, let shownGame {
@@ -164,30 +192,45 @@ private enum ManagerFieldSubstitutionMode {
                     ScrollView { errorPanel(failure ?? "이 경기의 저장된 진행을 확인할 수 없습니다.").padding(12) }
                 }
             }.frame(width: viewport.size.width, height: viewport.size.height)
-                .disabled(pitchingOpen || tacticsOpen).accessibilityHidden(pitchingOpen || tacticsOpen)
+                .disabled(stadiumCovered)
+                .allowsHitTesting(!stadiumCovered)
+                .accessibilityHidden(stadiumCovered)
                 .overlay {
-                    if pitchingOpen { pitchingAlert(in: viewport.size) }
-                    if tacticsOpen, let game { tacticsAlert(game, in: viewport.size) }
+                    if instant == nil {
+                        if pitchingOpen { pitchingAlert(in: viewport.size) }
+                        if tacticsOpen, let game { tacticsAlert(game, in: viewport.size) }
+                    }
                 }
         }
         .foregroundStyle(ink).tint(gold).preferredColorScheme(.dark)
         .background(ManagerInfoPalette.canvas.ignoresSafeArea())
         .gameMusic(nil, priority: 100)
         .onChange(of: pitchingOpen) { _, open in
+            if open { benchExchange = nil }
             if !open {
                 pitchingTitleFocused = false
                 if pendingChange == nil { selectedPitcherID = nil }
             }
         }
         .onChange(of: tacticsOpen) { _, open in if !open { tacticsTitleFocused = false } }
+        .overlay {
+            if let instant, let game {
+                BroadcastViewer(source: .manager(game, world.controlledClubID), clip: instant, slow: true) {
+                    self.instant = nil
+                }
+            }
+        }
         .fullScreenCover(isPresented: $informationOpen) { informationView }
         .onAppear { initializePlayback(); GameSound.shared.prepare() }
         .onPreferenceChange(ManagerSpectatorFooterHeight.self) { sceneFooterHeight = $0 }
         .onDisappear(perform: pause)
+        .onChange(of: playing) { _, active in if active { benchExchange = nil } }
+        .onChange(of: scoreboardExpanded) { _, expanded in if expanded { benchExchange = nil } }
+        .onChange(of: replaying) { _, active in if active { benchExchange = nil } }
         .onChange(of: displayedEvent) { _, _ in scoreboardOverride = nil; resetCues(); prepareProjection() }
         .onChange(of: world.revision) { _, _ in prepareProjection() }
         .onChange(of: scenePhase) { _, phase in if phase != .active { pause() } }
-        .task(id: clockID) { await runClock() }
+        .task(id: clockID) { [clockID] in await runClock(id: clockID) }
         .task {
             #if DEBUG
             guard Bundle.main.bundleIdentifier == "dev.bm.career.performanceqa",
@@ -240,17 +283,32 @@ private enum ManagerFieldSubstitutionMode {
         return "\(frame.number)구 · " + frame.caption
     }
 
+    @ViewBuilder private func occupiedBases(_ shown: ManagerMatchGame) -> some View {
+        if !shown.complete {
+            let bases = shown.bases.map { $0 != nil }
+            let occupied = bases.indices.filter { bases[$0] }.map { "\($0 + 1)루" }
+            MatchBaseDiamondGraphic(bases: bases)
+                .accessibilityElement(children: .ignore).accessibilityLabel("주자 위치")
+                .accessibilityValue(occupied.isEmpty ? "주자 없음" : occupied.joined(separator: ", "))
+                .accessibilityIdentifier("managerSpectatorBases")
+        }
+    }
+
     private func countBar(_ shown: ManagerMatchGame) -> some View {
         Group {
             if typeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
                         Text(shown.complete ? "경기 종료" : halfLabel(shown.half)).foregroundStyle(gold)
+                        occupiedBases(shown)
                         Spacer(minLength: 0)
                         Text(countContext).font(.caption2).foregroundStyle(ManagerInfoPalette.muted)
                             .accessibilityIdentifier("managerSpectatorCountContext")
                     }
-                    countLights(shown).frame(maxWidth: .infinity, alignment: .trailing)
+                    ViewThatFits(in: .horizontal) {
+                        countLights(shown, dotSize: countDotSize)
+                        countLights(shown, dotSize: min(countDotSize, 20))
+                    }.frame(maxWidth: .infinity, alignment: .trailing)
                 }
             } else {
                 HStack(spacing: 10) {
@@ -259,8 +317,9 @@ private enum ManagerFieldSubstitutionMode {
                         Text(countContext).font(.caption2).foregroundStyle(ManagerInfoPalette.muted)
                             .accessibilityIdentifier("managerSpectatorCountContext")
                     }
+                    occupiedBases(shown)
                     Spacer(minLength: 0)
-                    countLights(shown)
+                    countLights(shown, dotSize: countDotSize)
                 }
             }
         }.font(.system(.subheadline, design: .monospaced).bold())
@@ -269,22 +328,23 @@ private enum ManagerFieldSubstitutionMode {
             .accessibilityElement(children: .contain).accessibilityIdentifier("managerSpectatorCompactScore")
     }
 
-    private func countLights(_ shown: ManagerMatchGame) -> some View {
+    private func countLights(_ shown: ManagerMatchGame, dotSize: CGFloat) -> some View {
         HStack(spacing: 12) {
-            countLight("B", value: displayedPitchCount?.balls, lamps: 3, color: Color(hex: 0x8acda4), id: "managerSpectatorBalls")
-            countLight("S", value: displayedPitchCount?.strikes, lamps: 2, color: gold, id: "managerSpectatorStrikes")
-            countLight("O", value: shown.complete ? nil : shown.outs, lamps: max(2, shown.outs), color: Color(hex: 0xf0a099), id: "managerGameOuts")
+            countLight("B", value: displayedPitchCount?.balls, lamps: 3, dotSize: dotSize, color: Color(hex: 0x8acda4), id: "managerSpectatorBalls")
+            countLight("S", value: displayedPitchCount?.strikes, lamps: 2, dotSize: dotSize, color: gold, id: "managerSpectatorStrikes")
+            countLight("O", value: shown.complete ? nil : shown.outs, lamps: max(2, shown.outs), dotSize: dotSize, color: Color(hex: 0xf0a099), id: "managerGameOuts")
         }
     }
 
-    private func countLight(_ title: String, value: Int?, lamps: Int, color: Color, id: String) -> some View {
+    private func countLight(_ title: String, value: Int?, lamps: Int, dotSize: CGFloat, color: Color, id: String) -> some View {
         HStack(spacing: 4) {
             Text(title).font(.system(.caption2, design: .monospaced).bold())
+                .fixedSize(horizontal: true, vertical: false)
             if let value {
                 ForEach(0..<lamps, id: \.self) { index in
                     Circle().fill(index < value ? color : ManagerInfoPalette.panel)
                         .overlay(Circle().strokeBorder(index < value ? color : ManagerInfoPalette.rule, lineWidth: 1))
-                        .frame(width: countDotSize, height: countDotSize)
+                        .frame(width: dotSize, height: dotSize)
                 }
             } else { Text("—").font(.caption2) }
         }.accessibilityElement(children: .ignore).accessibilityLabel(title)
@@ -304,13 +364,68 @@ private enum ManagerFieldSubstitutionMode {
             automatic: scoreboardAutomatic, manual: $scoreboardOverride, identifiers: .manager)
     }
 
+    private var showsChangedLineup: Bool {
+        guard let game else { return false }
+        return ManagerSpectatorPlayback.showsChangedLineup(game, atLatestBoundary: atCurrentPosition)
+    }
+
+    private func showsStationaryRunners(_ shown: ManagerMatchGame) -> Bool {
+        guard !shown.complete, !scoreboardExpanded, !saving, shown.bases.contains(where: { $0 != nil }) else { return false }
+        if selectedEvent == nil || showsChangedLineup { return true }
+        if !reduceMotion, let event = selectedEvent, PlateChange.regular(event),
+           pitchFrame?.phase == .call, sceneElapsed >= PlateChange.cut { return false }
+        if WalkAdvance.spectator(selectedEvent, pitch: pitchFrame, reduced: reduceMotion) != nil { return false }
+        if let frame = pitchFrame, [.ready, .flight, .tracking, .call].contains(frame.phase) { return frame.foulElapsed == nil }
+        return !playing && sceneFinished && selectedEvent?.half == shown.half
+    }
+
+    private var reactionProgress: Double? {
+        guard !reduceMotion, !showsChangedLineup, !terminalStill || replaying, let event = selectedEvent else { return nil }
+        return InplayReaction.managerProgress(event, elapsed: elapsed - pitchOffset)
+    }
+
+    @ViewBuilder private func fieldExchange(_ game: ManagerMatchGame, width: CGFloat) -> some View {
+        if !reduceMotion, !scoreboardExpanded, !pitchingOpen {
+            let relief = game.pitching?.changes.last(where: { $0.eventCount == selectedEvent?.number })
+            let automatic = !showsChangedLineup && (!terminalStill || replaying)
+                && relief?.source == .ai
+            if benchExchange != nil || automatic {
+                let stadium = StadiumIdentity(homeTeamID: game.home.teamID)
+                let size = CGSize(width: width, height: width / InplayStadiumArt.layout(for: stadium, requested: .portrait).aspectRatio)
+                let boardBottom = InplayStadiumArt.scoreboard(stadium, in: size)?.frame.maxY ?? 52
+                Group {
+                    if let benchExchange, atCurrentPosition, !playing, !replaying {
+                        ExchangePlayback(exchange: benchExchange) { self.benchExchange = nil }.id(benchExchange.id)
+                    } else if automatic, let event = selectedEvent, let pitch = pitchFrame, pitch.phase == .ready, pitch.index == 0,
+                              let visit = RecordedExchange.manager(game, at: event.number, half: event.half, pitcher: true) {
+                        ExchangeFrame(exchange: visit, progress: pitch.localProgress)
+                    }
+                }
+                .padding(.top, boardBottom)
+                .allowsHitTesting(false)
+            }
+        }
+    }
+
     private func spectatorScene(_ official: ManagerMatchGame, shown: ManagerMatchGame, width: CGFloat) -> some View {
         VStack(spacing: 0) {
-            ManagerInplaySceneView(game: official, event: selectedEvent, elapsed: min(sceneElapsed, sceneDuration),
+            ManagerInplaySceneView(game: official, event: showsChangedLineup ? nil : selectedEvent, elapsed: min(sceneElapsed, sceneDuration),
                                    width: width, managedTeamID: world.controlledClubID,
-                                   stadiumOverlay: AnyView(stadiumScoreboard(shown, fieldWidth: width)), pitch: pitchFrame,
+                                   stadiumOverlay: AnyView(stadiumScoreboard(shown, fieldWidth: width)), pitch: showsChangedLineup ? nil : pitchFrame,
                                    onPitchPreparationCompleted: { preparedPitchEvent = $0 },
-                                   stillFrameTime: terminalStill && !replaying ? min(sceneElapsed, sceneDuration) : nil)
+                                   onFieldPrepared: { preparedFieldEvent = $0 },
+                                   stillFrameTime: terminalStill && !replaying ? min(sceneElapsed, sceneDuration) : nil,
+                                   cameraMode: replaying ? .replay : .live,
+                                   reactionProgress: reactionProgress,
+                                   closeScore: abs(shown.homeScore - shown.awayScore) <= 1,
+                                   callElapsed: sceneElapsed - sceneDuration)
+                .overlay(alignment: .top) { fieldExchange(official, width: width) }
+                .overlay {
+                    if showsStationaryRunners(shown) {
+                        InplayRunnerMarkers(runners: InplayBaseRunner.manager(shown), overhead: true,
+                                            hidden: $runnerMarkersHidden, selected: $selectedRunner, inspect: pause)
+                    }
+                }
                 .overlay(alignment: .bottomTrailing) {
                     if selectedEvent != nil {
                         compactNavigation("스킵", action: skipScene).disabled(sceneFinished)
@@ -323,7 +438,15 @@ private enum ManagerFieldSubstitutionMode {
 
     private func sceneFooter(_ official: ManagerMatchGame, shown: ManagerMatchGame) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            if let event = selectedEvent {
+            if showsChangedLineup, let next = official.nextBatterID {
+                let pitcher = official.currentPitcherID(for: official.defendingTeam)
+                let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
+                layout {
+                    Text("다음 타자 · " + playerName(next, game: official))
+                    if !typeSize.isAccessibilitySize { Spacer(minLength: 6) }
+                    Text("투수 · " + playerName(pitcher, game: official))
+                }
+            } else if let event = selectedEvent {
                 if typeSize.isAccessibilitySize {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("타자 · " + playerName(event.batterID, game: official))
@@ -338,9 +461,12 @@ private enum ManagerFieldSubstitutionMode {
                 }
             }
             HStack(alignment: .top, spacing: 6) {
-                if let event = selectedEvent, sceneFinished {
+                if let event = selectedEvent, sceneFinished, !showsChangedLineup {
                     Text(event.outcome.label + (event.scored.isEmpty ? "" : " · \(event.scored.count)득점"))
                         .foregroundStyle(gold).accessibilityIdentifier("managerSpectatorOutcome")
+                } else if playing, elapsed >= pitchOffset, let play = selectedEvent?.presentation?.play,
+                          let call = BroadcastClip.commentary(play, at: sceneElapsed) {
+                    Text(call).foregroundStyle(gold)
                 } else {
                     Text(replaying ? "이전 플레이" : playing ? "관전 중" : official.canChangePitcher(teamID: world.controlledClubID) && sceneFinished
                          ? "우리 수비 시작 전 · 불펜 확인" : "일시정지")
@@ -934,7 +1060,14 @@ private enum ManagerFieldSubstitutionMode {
                             Button("최신 저장 불러오기", action: reload)
                                 .buttonStyle(ManagementButtonStyle(variant: .secondary)).disabled(saving)
                                 .accessibilityIdentifier("managerGameReload")
+                            if shownGame.complete, atCurrentPosition, !replaying, let game {
+                                Button("하이라이트 보기") {
+                                    gallery = BroadcastClip.gallery(game, own: world.controlledClubID)
+                                }.buttonStyle(ManagementButtonStyle(variant: .secondary))
+                                    .accessibilityIdentifier("managerOpenHighlights")
+                            }
                             innings(shownGame)
+                            BroadcastSettings()
                             pitchingSummary(shownGame)
                             if let changes = shownGame.battingChanges?.changes.filter({ $0.target != nil }), !changes.isEmpty {
                                 gameDetails("대주자·수비 교체 내역 \(changes.count)건", identifier: "managerFieldSubstitutionHistory") {
@@ -963,6 +1096,13 @@ private enum ManagerFieldSubstitutionMode {
                         }
                     }.padding(12).frame(width: viewport.size.width, alignment: .leading)
                 }.accessibilityIdentifier("managerGameInformationScroll")
+                .fullScreenCover(isPresented: Binding(get: { gallery != nil }, set: { if !$0 { gallery = nil } })) {
+                    if let gallery, let game {
+                        MatchHighlightsView(source: .manager(game, world.controlledClubID), clips: gallery) {
+                            self.gallery = nil
+                        }
+                    }
+                }
             }.frame(width: viewport.size.width, height: viewport.size.height)
         }.background(ManagerInfoPalette.canvas.ignoresSafeArea()).foregroundStyle(ink).tint(gold).preferredColorScheme(.dark)
             .gameMusic(nil, priority: 100)
@@ -1216,10 +1356,13 @@ private enum ManagerFieldSubstitutionMode {
     }
 
     private func pinchHitterBody(width: CGFloat) -> some View {
-        ScrollView {
+        let candidates = ManagerPinchHitterRecommendation.candidates(
+            in: game, teamID: world.controlledClubID, atCurrentPosition: atCurrentPosition)
+        let recommendation = candidates.first?.id
+        return ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 Text("대타 계획").managementFont(.label).foregroundStyle(gold)
-                    .accessibilityIdentifier("managerBatterChangeState").accessibilityValue(qaValue(batterChangeMetadata()))
+                    .accessibilityIdentifier("managerBatterChangeState").accessibilityValue(qaValue(batterChangeMetadata(recommended: recommendation)))
                 Text("다음 타석 직전에만 교체합니다. 현재 저장한 타석은 바뀌지 않습니다.")
                     .managementFont(.helper).fixedSize(horizontal: false, vertical: true)
                 if let batterChangeFailure {
@@ -1247,27 +1390,33 @@ private enum ManagerFieldSubstitutionMode {
                         ManagerInfoPlayerIdentity(player: current, gameDate: world.gameDate)
                             .accessibilityIdentifier("managerBatterChangeOutgoing")
                         batterComparison(current)
-                        let candidates = game.availablePinchHitters(teamID: world.controlledClubID)
                         Text("교체 후보 \(candidates.count)명").managementFont(.label).foregroundStyle(gold)
                         if candidates.isEmpty {
                             Text("투입할 수 있는 미사용 야수가 없습니다.").managementFont(.helper)
                         }
                         ForEach(candidates) { player in
+                            let recommended = player.id == recommendation
+                            let selected = selectedBatterID == player.id
                             Button { selectedBatterID = player.id } label: {
                                 VStack(alignment: .leading, spacing: 8) {
                                     HStack(spacing: 8) {
                                         Text("#\(player.number)").managementFont(.label).foregroundStyle(gold)
                                         Text(player.name).managementFont(.label).fixedSize(horizontal: false, vertical: true)
                                         Spacer(minLength: 0)
-                                        if selectedBatterID == player.id { Image(systemName: "checkmark.circle.fill").accessibilityHidden(true) }
+                                        if selected { Image(systemName: "checkmark.circle.fill").foregroundStyle(gold).accessibilityHidden(true) }
+                                    }
+                                    if recommended {
+                                        Text("추천 · 컨택 우선").managementFont(.helper).foregroundStyle(gold)
+                                            .fixedSize(horizontal: false, vertical: true)
                                     }
                                     batterComparison(player)
                                 }.padding(12).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                                     .foregroundStyle(ink).background(panel)
-                                    .overlay(Rectangle().strokeBorder(selectedBatterID == player.id ? gold : ManagerInfoPalette.rule, lineWidth: 1))
+                                    .overlay(Rectangle().strokeBorder(selected ? gold : recommended ? gold.opacity(0.55) : ManagerInfoPalette.rule,
+                                                                      lineWidth: selected ? 2 : 1))
                                     .contentShape(Rectangle())
                             }.buttonStyle(.plain).disabled(saving || pendingBatter != nil)
-                                .accessibilityAddTraits(selectedBatterID == player.id ? .isSelected : [])
+                                .accessibilityAddTraits(selected ? .isSelected : [])
                                 .accessibilityIdentifier("managerBatterChangeOption-" + player.id.uuidString)
                         }
                     }
@@ -1527,6 +1676,10 @@ private enum ManagerFieldSubstitutionMode {
         defer { saving = false }
         do {
             let saved = try commandStore.changeBatter(command, for: career)
+            if let updated = saved.play?.match(fixtureID: fixtureID)?.game, !reduceMotion, !scoreboardExpanded {
+                benchExchange = RecordedExchange.manager(updated, at: updated.events.count, half: updated.half,
+                                                         pitcher: false, command: command.id)
+            }
             world = saved; pendingBatter = nil; self.selectedBatterID = nil; batterChangeFailure = nil
             pitchingOpen = false; onChange(saved)
             if let match = saved.play?.match(fixtureID: fixtureID)?.game,
@@ -1599,6 +1752,10 @@ private enum ManagerFieldSubstitutionMode {
         defer { saving = false }
         do {
             let saved = try commandStore.changeBatter(command, for: career)
+            if let updated = saved.play?.match(fixtureID: fixtureID)?.game, !reduceMotion, !scoreboardExpanded {
+                benchExchange = RecordedExchange.manager(updated, at: updated.events.count, half: updated.half,
+                                                         pitcher: false, command: command.id)
+            }
             world = saved; pendingBatter = nil; self.selectedBatterID = nil; batterChangeFailure = nil
             pitchingOpen = false; onChange(saved)
         } catch {
@@ -1606,10 +1763,11 @@ private enum ManagerFieldSubstitutionMode {
         }
     }
 
-    private func batterChangeMetadata() -> String {
+    private func batterChangeMetadata(recommended: UUID?) -> String {
         let values = ["revision": String(world.revision), "events": String(game?.events.count ?? 0),
                       "pendingCommandID": pendingBatter?.id.uuidString ?? "", "selected": selectedBatterID?.uuidString ?? "",
                       "nextBatterID": atCurrentPosition ? game?.nextBatterID?.uuidString ?? "" : "",
+                      "recommended": recommended?.uuidString ?? "",
                       "changeCount": String(game?.battingChanges?.changes.count ?? 0)]
         guard let data = try? JSONSerialization.data(withJSONObject: values, options: [.sortedKeys]) else { return "" }
         return String(data: data, encoding: .utf8) ?? ""
@@ -1690,6 +1848,9 @@ private enum ManagerFieldSubstitutionMode {
         defer { saving = false }
         do {
             let saved = try commandStore.changePitcher(command, for: career)
+            if let updated = saved.play?.match(fixtureID: fixtureID)?.game, !reduceMotion, !scoreboardExpanded {
+                benchExchange = RecordedExchange.manager(updated, at: updated.events.count, half: updated.half, pitcher: true)
+            }
             world = saved; pendingChange = nil; self.selectedPitcherID = nil; changeFailure = nil
             pitchingOpen = false; onChange(saved)
         } catch { changeFailure = "투수 교체 저장 실패\n선택과 교체 요청을 유지했습니다. 같은 교체를 다시 시도하거나 경기 화면으로 돌아가 최신 저장을 불러와 주세요.\n" + error.localizedDescription }
@@ -1784,13 +1945,19 @@ private enum ManagerFieldSubstitutionMode {
                 Text("선수").managementFont(.label).foregroundStyle(gold)
                     .frame(height: recordRowHeight).frame(maxWidth: .infinity, alignment: .leading)
                 ForEach(rows) { row in
-                    Text(recordPlayerTitle(row.title)).managementFont(.label).fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 4) {
+                        if !typeSize.isAccessibilitySize, let game,
+                           let player = game.home.player(row.id) ?? game.away.player(row.id) {
+                            InplayHead(identity: .manager(player, away: player.teamID == game.away.teamID), role: player.role, size: 28)
+                        }
+                        Text(recordPlayerTitle(row.title)).managementFont(.label).fixedSize(horizontal: false, vertical: true)
+                    }.accessibilityElement(children: .ignore)
                         .frame(height: recordRowHeight).frame(maxWidth: .infinity, alignment: .leading)
                         .overlay(alignment: .bottom) { Rectangle().fill(ManagerInfoPalette.rule).frame(height: 1) }
                         .accessibilityLabel(row.title + ", " + row.spoken)
                         .accessibilityIdentifier(row.identifier)
                 }
-            }.padding(.leading, 8).padding(.trailing, 8).frame(width: typeSize.isAccessibilitySize ? 150 : 126)
+            }.padding(.leading, 8).padding(.trailing, 8).frame(width: 150)
                 .background(ManagerInfoPalette.canvas)
             ScrollView(.horizontal) {
                 VStack(spacing: 0) {
@@ -1838,6 +2005,8 @@ private enum ManagerFieldSubstitutionMode {
     }
 
     private func pause() {
+        instant = nil
+        liveCutEvent = nil
         #if DEBUG
         playbackProbe.stop()
         #endif
@@ -1858,6 +2027,9 @@ private enum ManagerFieldSubstitutionMode {
 
     private func togglePlayback() {
         guard !saving, !pitchingOpen, !informationOpen, pendingHalf == nil, pendingChange == nil, pendingTactics == nil, pendingBatter == nil, !tacticsOpen, let game else { return }
+        #if DEBUG
+        playbackTapCount += 1
+        #endif
         if playing { pause(); return }
         guard !game.complete || !sceneFinished || replaying else { return }
         if replaying && sceneFinished { elapsed = 0; resetCues() }
@@ -1886,6 +2058,7 @@ private enum ManagerFieldSubstitutionMode {
     }
 
     private func showLatest(_ game: ManagerMatchGame) {
+        liveCutEvent = nil
         terminalStill = game.complete
         pause(); replaying = false; segmentHalf = nil; scoreboardOverride = nil
         displayedEvent = game.events.last?.number
@@ -1898,7 +2071,7 @@ private enum ManagerFieldSubstitutionMode {
     private func skipScene() {
         guard !tacticsOpen, pendingTactics == nil, pendingBatter == nil, selectedEvent != nil, !sceneFinished else { return }
         GameSound.shared.stop()
-        terminalVoiceUntil = .distantPast
+        terminalVoiceUntil = 0
         scoreboardOverride = nil
         elapsed = max(sequenceDuration + 0.8, pitchOffset + (scoreboardAlert?.end ?? 0))
     }
@@ -1929,7 +2102,7 @@ private enum ManagerFieldSubstitutionMode {
 
     private func resetCues() {
         emittedCueIDs.removeAll()
-        terminalVoiceUntil = .distantPast
+        terminalVoiceUntil = 0
         GameSound.shared.stop()
         #if DEBUG
         cueLog.removeAll()
@@ -1938,10 +2111,21 @@ private enum ManagerFieldSubstitutionMode {
 
     private func emitCues(previous: Double, current: Double) {
         guard let game, let event = selectedEvent else { return }
-        let preparedCues = projectionRevision == world.revision && projectionWorldID == world.id && cachedProjection?.eventNumber == displayedEvent
-            ? cachedProjection?.cues ?? [] : ManagerSpectatorPlayback.cues(in: game, event: event)
+        let matches = projectionRevision == world.revision && projectionWorldID == world.id && cachedProjection?.eventNumber == displayedEvent
+        let preparedCues = matches ? cachedProjection?.cues ?? [] : ManagerSpectatorPlayback.cues(in: game, event: event)
         let cues = ManagerSpectatorPlayback.cuesCrossed(preparedCues,
             previous: previous, current: current, excluding: emittedCueIDs)
+        // Play faint details at normal speed only. A caught fly still has one audible glove at higher rates.
+        let beats = matches ? cachedProjection?.parkBeats ?? [] :
+            ManagerSpectatorPlayback.parkBeats(event, close: shownGame.map { abs($0.homeScore - $0.awayScore) <= 1 } ?? false)
+        let normal = ManagerSpectatorPlayback.playbackRate(for: event, selectedSpeed: speed) == 1
+        let crossed = beats.enumerated().filter { $0.element.crossed(from: previous, to: current) }
+        for (index, beat) in crossed where beat.sound != .applause {
+            let id = "\(event.number):park:\(index)"
+            if (normal || beat.sound == .catchBall), emittedCueIDs.insert(id).inserted {
+                GameSound.shared.play(beat.sound)
+            }
+        }
         for cue in cues {
             emittedCueIDs.insert(cue.id)
             let kind: String
@@ -1954,7 +2138,7 @@ private enum ManagerFieldSubstitutionMode {
                 if call == .out || call == .strikeout || call == .walk {
                     // The existing longest call is 0.92s, queued 0.14s after its request.
                     // This wall-clock hold also applies at 4x before automatic PA teardown.
-                    terminalVoiceUntil = Date().addingTimeInterval(1.1)
+                    terminalVoiceUntil = ProcessInfo.processInfo.systemUptime + 1.1
                 }
             }
             #if DEBUG
@@ -1966,45 +2150,71 @@ private enum ManagerFieldSubstitutionMode {
             }
             #endif
         }
+        if normal, crossed.contains(where: { $0.element.sound == .applause }),
+           emittedCueIDs.insert("\(event.number):park:applause").inserted {
+            GameSound.shared.play(.applause)
+        }
     }
 
-    private func runClock() async {
-        guard playing else { return }
+    private func runClock(id: UUID) async {
+        guard id == clockID, playing else { return }
         if selectedEvent != nil, elapsed == 0 {
             do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
         }
-        var previousTick = Date()
-        while !Task.isCancelled, playing, !pitchingOpen, !tacticsOpen, !informationOpen, scenePhase == .active {
+        var previousTick = ProcessInfo.processInfo.systemUptime
+        while !Task.isCancelled, id == clockID, playing, !pitchingOpen, !tacticsOpen, !informationOpen, scenePhase == .active {
             guard let game else { pause(); return }
             if let event = selectedEvent, elapsed < pitchOffset, preparedPitchEvent != event.number {
                 do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
-                previousTick = Date()
+                previousTick = ProcessInfo.processInfo.systemUptime
                 continue
             }
             if selectedEvent == nil || elapsed >= playbackEnd {
-                if Date() < terminalVoiceUntil {
+                if ProcessInfo.processInfo.systemUptime < terminalVoiceUntil {
                     do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
                     continue
+                }
+                if let pending = liveCutEvent {
+                    liveCutEvent = nil
+                    if let event = selectedEvent, pending == event.number,
+                       BroadcastClip.allowsSlow(enabled: automaticSlow, reduced: reduceMotion, speed: speed,
+                                                live: !replaying && event.number == game.events.count - 1) {
+                        let final = BroadcastClip.Score(away: game.awayScore, home: game.homeScore)
+                        let before = final.adding(-event.scored.count, half: event.half)
+                        if let clip = BroadcastClip.manager(event, in: game, own: world.controlledClubID, before: before),
+                           !clip.contacts.isEmpty {
+                            instant = clip
+                            while instant != nil, playing, id == clockID {
+                                do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+                            }
+                            previousTick = ProcessInfo.processInfo.systemUptime
+                            continue
+                        }
+                    }
                 }
                 if replaying || game.complete || game.half != segmentHalf {
                     pause(); return
                 }
                 await Task.yield()
-                guard !Task.isCancelled, playing, scenePhase == .active else { return }
+                guard !Task.isCancelled, id == clockID, playing, scenePhase == .active else { return }
+                guard selectedEvent == nil || elapsed >= playbackEnd else { continue }
                 advancePlateAppearance()
                 if !playing { return }
                 // The existing field renderer prepares assets asynchronously. This local pre-roll
                 // leaves the first native frame visible without advancing any official state.
                 do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
-                previousTick = Date()
+                previousTick = ProcessInfo.processInfo.systemUptime
             }
             // Follow the saved timetable at a finer display cadence; judging/saving stays per PA.
             do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
-            guard !Task.isCancelled, playing, scenePhase == .active else { return }
-            let now = Date()
+            guard !Task.isCancelled, id == clockID, playing, scenePhase == .active else { return }
+            let now = ProcessInfo.processInfo.systemUptime
             let previousElapsed = elapsed
             let rate = elapsed < pitchOffset ? Double(speed) : ManagerSpectatorPlayback.playbackRate(for: selectedEvent, selectedSpeed: speed)
-            elapsed += min(0.2, now.timeIntervalSince(previousTick)) * rate
+            let step = ManagerSpectatorPlayback.displayStep(from: previousTick, to: now, rate: rate)
+            let needsField = selectedEvent?.presentation?.play != nil && preparedFieldEvent != selectedEvent?.number
+            elapsed = ManagerSpectatorPlayback.advanceToContact(elapsed: elapsed, step: step,
+                pitchOffset: pitchOffset, waitingForField: needsField)
             emitCues(previous: previousElapsed, current: elapsed)
             previousTick = now
         }
@@ -2037,6 +2247,7 @@ private enum ManagerFieldSubstitutionMode {
             let saved = try store.advancePlateAppearance(command, for: career)
             world = saved; pending = nil; failure = nil; changeFailure = nil; terminalStill = false
             displayedEvent = saved.play?.match(fixtureID: fixtureID)?.game.events.last?.number
+            liveCutEvent = displayedEvent
             elapsed = 0; replaying = false; resetCues(); onChange(saved)
         } catch {
             pause(); failure = "타석 진행 저장 실패\n같은 타석 요청을 유지했습니다. 다시 시도하거나 최신 저장을 불러와 주세요.\n" + error.localizedDescription
@@ -2082,6 +2293,9 @@ private enum ManagerFieldSubstitutionMode {
             "savedSceneCount": String(game.events.filter { $0.presentation != nil }.count)
         ]
         #if DEBUG
+        values["playbackTapCount"] = String(playbackTapCount)
+        values["systemReduceMotion"] = String(reduceMotion)
+        values["foulReduced"] = String(InplayFoulTrace.reducedMotion(system: reduceMotion))
         values["storageReadValidations"] = String(storageReadValidations)
         if !lastPAStageProfile.isEmpty { values["lastPAStageProfile"] = lastPAStageProfile }
         #endif
@@ -2352,6 +2566,9 @@ private struct ManagerSpectatorFooterHeight: PreferenceKey {
     private var link: CADisplayLink?
     private var previous: Double?
     private var gaps: [Double] = []
+    private var overlaps: [Double] = []
+    private var footprint: UInt64 = 0
+    private var lastCommandEnd = -Double.infinity
     private var commands: [[String: Any]] = []
 
     func start() {
@@ -2364,13 +2581,19 @@ private struct ManagerSpectatorFooterHeight: PreferenceKey {
     func stop() { link?.invalidate(); link = nil; previous = nil }
     @objc private func delivered(_ link: CADisplayLink) {
         let now = ProcessInfo.processInfo.systemUptime
-        if let previous, gaps.count < 4096 { gaps.append((now - previous) * 1000) }
+        if let previous, gaps.count < 4096 {
+            let gap = (now - previous) * 1000
+            gaps.append(gap)
+            if previous <= lastCommandEnd { overlaps.append(gap) }
+        }
         previous = now
     }
     func beginCommand() -> Double? { enabled ? ProcessInfo.processInfo.systemUptime : nil }
     func endCommand(_ kind: String, started: Double?) {
         guard let started, commands.count < 16 else { return }
-        commands.append(["kind": kind, "seconds": ProcessInfo.processInfo.systemUptime - started])
+        lastCommandEnd = ProcessInfo.processInfo.systemUptime
+        footprint = MatchRenderMetrics.footprint() ?? 0
+        commands.append(["kind": kind, "seconds": lastCommandEnd - started])
     }
     var snapshot: String {
         guard enabled else { return "" }
@@ -2381,6 +2604,7 @@ private struct ManagerSpectatorFooterHeight: PreferenceKey {
         let values: [String: Any] = ["enabled": true, "callbackCount": gaps.count,
             "medianGapMs": percentile(0.5), "p95GapMs": percentile(0.95),
             "maxGapMs": sorted.last ?? 0, "over50ms": gaps.filter { $0 > 50 }.count,
+            "commandOverlapsMs": overlaps, "footprint": footprint,
             "commands": commands, "measurement": "main-thread display-link delivery; not GPU FPS"]
         guard let data = try? JSONSerialization.data(withJSONObject: values, options: [.sortedKeys]) else { return "" }
         return String(data: data, encoding: .utf8) ?? ""

@@ -185,14 +185,21 @@ enum PitcherMotionPlayback {
     var hasVisibleHand: Bool { displayedFrame.handVisible }
     var hasEmbeddedBall: Bool { displayedFrame.ballInArtwork == true }
     var usesRefinedDelivery: Bool { art.refined != nil }
-    var authoredCanvas: Double? { art.refined.map { Double($0.cell) } }
+    enum Usage { case game, practice }
+    private let role: PlayerRole
+    var authoredCanvas: Double? { role == .pitcher ? art.refined.map { Double($0.cell) } : nil }
     var registrationAnchor: CGPoint {
         let f=art.camera.frames[0]
         return CGPoint(x:f.rearFoot[0]+f.offset[0],y:1-f.rearFoot[1]-f.offset[1])
     }
-    init?(role: PlayerRole, appearance: PlayerAppearance, number: Int, hand: String) {
-        let refined = role == .pitcher ? FullBodyPitcherArt.prepareRefined(appearance: appearance, number: number, hand: hand) : nil
-        guard let art = refined ?? FullBodyPitcherArt.prepare(role:role,appearance:appearance,number:number,hand:hand) else { return nil }
+    init?(role: PlayerRole, appearance: PlayerAppearance, number: Int, hand: String,
+          opponent: InplayColors? = nil, usage: Usage = .practice, form: InplayForm = .basic,
+          finish: InplayForm? = nil) {
+        self.role = role
+        let game = usage == .game ? FullBodyPitcherArt.prepareGame(role: role, appearance: appearance,
+            number: number, hand: hand, opponent: opponent, form: form, finish: finish) : nil
+        let refined = game ?? (role == .pitcher ? FullBodyPitcherArt.prepareRefined(appearance: appearance, number: number, hand: hand) : nil)
+        guard let art = refined ?? FullBodyPitcherArt.prepare(role:role,appearance:appearance,number:number,hand:hand,opponent:opponent) else { return nil }
         self.art = art
         super.init()
         name = "fullBodyPitcher"
