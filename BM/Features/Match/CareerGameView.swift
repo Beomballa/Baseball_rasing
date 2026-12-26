@@ -62,6 +62,7 @@ struct CareerGameView: View {
     @State private var selectedRunner: InplayBaseRunner?
     @State private var showingResumeRoster = false
     @State private var showingBench = false
+    @State private var benchExchange: RecordedExchange?
     @State private var lastPitchReceipt: ManualMatchResult?
     @State private var showControlGuide = false
     @AppStorage("bm.battingGestureGuide.v1") private var battingGuideSeen = false
@@ -1107,6 +1108,28 @@ struct CareerGameView: View {
             .accessibilityIdentifier("gamePitchChoice-" + pitch.code)
         }
     }
+    // Mirror the card away from the planted pitcher or the rear-camera batter.
+    static func exchangeOnRight(role: PlayerRole, hand: String, order: Int) -> Bool {
+        if role == .pitcher { return PitcherPresentationPose(role: role, frame: 0, hand: hand).foot.x < 0.5 }
+        return OpponentBatterSide.at(order: order) == .right
+    }
+
+    @ViewBuilder private func fieldExchange(_ match: CareerMatch) -> some View {
+        if let benchExchange, !showingBench, !presenting, !runningVoiceOver, !reduced,
+           !fieldCoversArena, instant == nil, historyRecordKey == nil {
+            let right = Self.exchangeOnRight(role: player.role, hand: player.throwingHandRaw, order: match.benchOrder)
+            GeometryReader { proxy in
+                let scale = min(1, proxy.size.width / 392, max(0, proxy.size.height - 6) / 140)
+                ExchangePlayback(exchange: benchExchange, compact: true) { self.benchExchange = nil }
+                    .id(benchExchange.id)
+                    .frame(width: 136, height: 140).scaleEffect(scale, anchor: right ? .bottomTrailing : .bottomLeading)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: right ? .bottomTrailing : .bottomLeading)
+                    .padding(.bottom, 6)
+            }
+            .allowsHitTesting(false)
+        }
+    }
+
     private func liveGame(_ match: CareerMatch, record: CareerMatchRecord, available: CGSize) -> some View {
         let projection = MatchPitchProjection(role: player.role)
         let field = projection.size(width: available.width)
@@ -1124,6 +1147,7 @@ struct CareerGameView: View {
                             }
                             broadcast(arrivedSnapshot ?? match, record: record)
                             arena(match, field: projection.size(width: max(1, available.width - 16)))
+                                .overlay { fieldExchange(match) }
                             if player.role == .pitcher, match.ownPitcherActive, !match.completed {
                                 pitchCourse(match).frame(maxWidth: 280)
                             }
@@ -1158,6 +1182,7 @@ struct CareerGameView: View {
                             .frame(width: projected.width, height: projected.height)
                             .position(x: viewport.width / 2, y: centerY)
                     }.clipped()
+                        .overlay { fieldExchange(match) }
                         .overlay(alignment: .top) { liveCourseAndCall(match, width: available.width, topPadding: compact ? 4 : 8) }
                     liveInputPanel(match, record: record, width: available.width, compactPitcher: compact)
                 }
@@ -1165,7 +1190,7 @@ struct CareerGameView: View {
                 ZStack {
                     arena(match, field: field)
                         .overlay(alignment: .bottomTrailing) {
-                            if record.appearance && match.ownPitcherChange == nil && !match.canPrepareRunning {
+                            if record.appearance && match.ownPitcherChange == nil && match.ownBenchExit == nil && !match.canPrepareRunning {
                                 batterChoices.frame(width: 106).padding(.trailing, 10)
                                     .padding(.bottom, max(26, liveControlsHeight - (available.height - field.height) / 2 + 8))
                             }
@@ -1174,7 +1199,8 @@ struct CareerGameView: View {
                     VStack(spacing: 0) {
                         liveScoreboard(match, record: record)
                         liveCourseAndCall(match, width: available.width)
-                        Spacer(minLength: 0)
+                        Spacer(minLength: 0).frame(maxWidth: .infinity)
+                            .overlay { fieldExchange(match) }
                         liveInputPanel(match, record: record, width: available.width)
                             .background { GeometryReader { g in Color.clear.preference(key: MatchControlsHeightKey.self, value: g.size.height) } }
                     }.allowsHitTesting(true)
@@ -2192,6 +2218,13 @@ struct CareerGameView: View {
         let _ = MatchRenderMetrics.bodyEvaluated("career")
         #endif
         gameConfirmationSurface
+            .onChange(of: displaySnapshot.match?.bench?.changes) { prior, changes in
+                guard let prior, let changes, let match = displaySnapshot.match, !reduced, !runningVoiceOver,
+                      historyRecordKey == nil, changes.count > prior.count else { benchExchange = nil; return }
+                benchExchange = RecordedExchange.career(match, previous: prior, own: renderAppearance,
+                                                        number: player.jerseyNumber, name: player.name)
+            }
+            .onChange(of: showingBench) { _, open in if open { benchExchange = nil } }
     }
     // Bound each presentation type: one deeply nested modifier chain can exhaust a device's main-thread stack.
     private var gameWeatherSurface: AnyView {
@@ -2411,6 +2444,7 @@ struct CareerGameView: View {
             if old != nil, new != nil, !presenting { scene.cancelDelivery() }
         }
         .onChange(of: presenting) { previous, current in
+            if current { benchExchange = nil }
             if previous && !current { pitchTarget = nil; updatePitchRunners() }
             if current { runnerDetails = nil }
         }

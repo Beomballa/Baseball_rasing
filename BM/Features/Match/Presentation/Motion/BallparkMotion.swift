@@ -13,9 +13,25 @@ struct BallparkMotion {
         return s * s
     }
 
-    var sign: Double { beat(0, 0.54) }
-    var set: Double { beat(0.36, 1) }
-    var mitt: CGPoint { CGPoint(x: -0.034 * sign + 0.014 * set, y: -0.026 * sign + 0.019 * set) }
+    // Read the occupied bases only. The gesture never anticipates the next pitch or its outcome.
+    var sign: Double { beat(0, 0.49) }
+    var answer: Double { beat(0.20, 0.63) }
+    var set: Double { beat(0.43, 1) }
+    var mitt: CGPoint { CGPoint(x: -0.037 * sign + 0.016 * set, y: -0.035 * sign + 0.028 * set) }
+
+    func check(first: Bool, third: Bool) -> Double {
+        let direction = first ? 1.0 : (third ? -1.0 : 0)
+        return direction * beat(0, 0.32)
+    }
+
+    func pitcherResponse(at foot: CGPoint, first: Bool, third: Bool) -> CGAffineTransform {
+        let turn = 0.06 * check(first: first, third: third)
+        guard turn != 0 || answer != 0 else { return .identity }
+        return CGAffineTransform(translationX: foot.x, y: foot.y)
+            .rotated(by: turn)
+            .scaledBy(x: 1, y: 1 - 0.042 * answer)
+            .translatedBy(x: -foot.x, y: -foot.y)
+    }
 
     func lead(_ base: Int) -> Double {
         let stride = beat(0.02 * Double(base), 1)

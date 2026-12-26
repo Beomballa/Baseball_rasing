@@ -42,6 +42,7 @@ private enum ManagerFieldSubstitutionMode {
     @State private var terminalStill = false
     @State private var pending: ManagerAdvanceMatchCommand?
     @State private var pendingHalf: ManagerAdvanceMatchCommand?
+    @State private var benchExchange: RecordedExchange?
     @State private var pendingChange: ManagerChangePitcherCommand?
     @State private var pendingBatter: ManagerChangeBatterCommand?
     @State private var selectedBatterID: UUID?
@@ -205,6 +206,7 @@ private enum ManagerFieldSubstitutionMode {
         .background(ManagerInfoPalette.canvas.ignoresSafeArea())
         .gameMusic(nil, priority: 100)
         .onChange(of: pitchingOpen) { _, open in
+            if open { benchExchange = nil }
             if !open {
                 pitchingTitleFocused = false
                 if pendingChange == nil { selectedPitcherID = nil }
@@ -222,6 +224,9 @@ private enum ManagerFieldSubstitutionMode {
         .onAppear { initializePlayback(); GameSound.shared.prepare() }
         .onPreferenceChange(ManagerSpectatorFooterHeight.self) { sceneFooterHeight = $0 }
         .onDisappear(perform: pause)
+        .onChange(of: playing) { _, active in if active { benchExchange = nil } }
+        .onChange(of: scoreboardExpanded) { _, expanded in if expanded { benchExchange = nil } }
+        .onChange(of: replaying) { _, active in if active { benchExchange = nil } }
         .onChange(of: displayedEvent) { _, _ in scoreboardOverride = nil; resetCues(); prepareProjection() }
         .onChange(of: world.revision) { _, _ in prepareProjection() }
         .onChange(of: scenePhase) { _, phase in if phase != .active { pause() } }
@@ -379,6 +384,29 @@ private enum ManagerFieldSubstitutionMode {
         return InplayReaction.managerProgress(event, elapsed: elapsed - pitchOffset)
     }
 
+    @ViewBuilder private func fieldExchange(_ game: ManagerMatchGame, width: CGFloat) -> some View {
+        if !reduceMotion, !scoreboardExpanded, !pitchingOpen {
+            let relief = game.pitching?.changes.last(where: { $0.eventCount == selectedEvent?.number })
+            let automatic = !showsChangedLineup && (!terminalStill || replaying)
+                && relief?.source == .ai
+            if benchExchange != nil || automatic {
+                let stadium = StadiumIdentity(homeTeamID: game.home.teamID)
+                let size = CGSize(width: width, height: width / InplayStadiumArt.layout(for: stadium, requested: .portrait).aspectRatio)
+                let boardBottom = InplayStadiumArt.scoreboard(stadium, in: size)?.frame.maxY ?? 52
+                Group {
+                    if let benchExchange, atCurrentPosition, !playing, !replaying {
+                        ExchangePlayback(exchange: benchExchange) { self.benchExchange = nil }.id(benchExchange.id)
+                    } else if automatic, let event = selectedEvent, let pitch = pitchFrame, pitch.phase == .ready, pitch.index == 0,
+                              let visit = RecordedExchange.manager(game, at: event.number, half: event.half, pitcher: true) {
+                        ExchangeFrame(exchange: visit, progress: pitch.localProgress)
+                    }
+                }
+                .padding(.top, boardBottom)
+                .allowsHitTesting(false)
+            }
+        }
+    }
+
     private func spectatorScene(_ official: ManagerMatchGame, shown: ManagerMatchGame, width: CGFloat) -> some View {
         VStack(spacing: 0) {
             ManagerInplaySceneView(game: official, event: showsChangedLineup ? nil : selectedEvent, elapsed: min(sceneElapsed, sceneDuration),
@@ -391,6 +419,7 @@ private enum ManagerFieldSubstitutionMode {
                                    reactionProgress: reactionProgress,
                                    closeScore: abs(shown.homeScore - shown.awayScore) <= 1,
                                    callElapsed: sceneElapsed - sceneDuration)
+                .overlay(alignment: .top) { fieldExchange(official, width: width) }
                 .overlay {
                     if showsStationaryRunners(shown) {
                         InplayRunnerMarkers(runners: InplayBaseRunner.manager(shown), overhead: true,
@@ -1647,6 +1676,10 @@ private enum ManagerFieldSubstitutionMode {
         defer { saving = false }
         do {
             let saved = try commandStore.changeBatter(command, for: career)
+            if let updated = saved.play?.match(fixtureID: fixtureID)?.game, !reduceMotion, !scoreboardExpanded {
+                benchExchange = RecordedExchange.manager(updated, at: updated.events.count, half: updated.half,
+                                                         pitcher: false, command: command.id)
+            }
             world = saved; pendingBatter = nil; self.selectedBatterID = nil; batterChangeFailure = nil
             pitchingOpen = false; onChange(saved)
             if let match = saved.play?.match(fixtureID: fixtureID)?.game,
@@ -1719,6 +1752,10 @@ private enum ManagerFieldSubstitutionMode {
         defer { saving = false }
         do {
             let saved = try commandStore.changeBatter(command, for: career)
+            if let updated = saved.play?.match(fixtureID: fixtureID)?.game, !reduceMotion, !scoreboardExpanded {
+                benchExchange = RecordedExchange.manager(updated, at: updated.events.count, half: updated.half,
+                                                         pitcher: false, command: command.id)
+            }
             world = saved; pendingBatter = nil; self.selectedBatterID = nil; batterChangeFailure = nil
             pitchingOpen = false; onChange(saved)
         } catch {
@@ -1811,6 +1848,9 @@ private enum ManagerFieldSubstitutionMode {
         defer { saving = false }
         do {
             let saved = try commandStore.changePitcher(command, for: career)
+            if let updated = saved.play?.match(fixtureID: fixtureID)?.game, !reduceMotion, !scoreboardExpanded {
+                benchExchange = RecordedExchange.manager(updated, at: updated.events.count, half: updated.half, pitcher: true)
+            }
             world = saved; pendingChange = nil; self.selectedPitcherID = nil; changeFailure = nil
             pitchingOpen = false; onChange(saved)
         } catch { changeFailure = "투수 교체 저장 실패\n선택과 교체 요청을 유지했습니다. 같은 교체를 다시 시도하거나 경기 화면으로 돌아가 최신 저장을 불러와 주세요.\n" + error.localizedDescription }

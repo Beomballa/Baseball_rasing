@@ -1651,6 +1651,7 @@ final class ManagerSpectatorFlowTests: XCTestCase {
         tap(app.buttons[optionID], app)
         shot(app, "manager-pinch-hitter-candidate-comparison")
         tap(app.buttons["managerBatterChangeConfirm"], app, content: false)
+        shot(app, "pinch-hitter-confirmed-visit")
         wait("대타 저장 후 인플레이 복귀") { !app.scrollViews["managerBatterChangeScroll"].exists }
         let saved = official(app)
         assertBatterChangeKeepsPA(before, saved)

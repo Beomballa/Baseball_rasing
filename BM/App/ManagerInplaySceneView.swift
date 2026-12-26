@@ -332,14 +332,21 @@ import SwiftUI
             let positions = award?.fielders(fielderPositions, age: elapsed) ?? fielderPositions
             var releasePoint: CGPoint?
             for index in positions.indices {
-                if index == 0, let pitch, preparingPitch, isPrepared, let preparedPitcher {
-                    releasePoint = drawPitcher(context, point: positions[index], size: size, pitch: pitch, art: preparedPitcher)
-                    continue
-                }
                 let position = DetailedFieldRules.names[index]
                 let id = position == "P" ? (event?.pitcherID ?? game.currentPitcherID(for: defending)) : defending.lineup.defense[position]
                 let foot = InplayFieldProjection.point(positions[index], size: size)
                 var layer = context
+                if index == 0 {
+                    if follow == nil, windup.progress > 0 {
+                        let runners = event?.basesBefore ?? game.bases
+                        layer.concatenate(windup.pitcherResponse(at: foot, first: runners.first.flatMap { $0 } != nil,
+                                                                 third: runners.last.flatMap { $0 } != nil))
+                    }
+                    if let pitch, preparingPitch, isPrepared, let preparedPitcher {
+                        releasePoint = drawPitcher(layer, point: positions[index], size: size, pitch: pitch, art: preparedPitcher)
+                        continue
+                    }
+                }
                 if index == 1, let pitch, follow == nil {
                     let strike = batterResult == .calledStrike || batterResult == .swingingStrike
                     let age = pitch.phase == .call && strike ? (pitch.index == (event?.pitches.count ?? 0) - 1
@@ -359,6 +366,11 @@ import SwiftUI
                           size: size, teamOwn: ownFielding, own: ownFielding && index == 0,
                           number: id.flatMap { defending.player($0)?.number } ?? index + 1, kind: index == 1 ? "catcher" : "fielder",
                           colors: InplayColors(cast.defense[position]?.appearance))
+                if index == 1, follow == nil, windup.sign > 0.18 {
+                    let edge = size.width * 0.011
+                    layer.fill(Path(CGRect(x: foot.x - edge, y: foot.y - edge * (2 + windup.sign),
+                                           width: edge, height: edge * 1.5)), with: .color(Color(hex: 0xe4a769)))
+                }
             }
             if let award, isPrepared {
                 award.draw(in: context, size: size, age: elapsed, cast: cast, look: appearance,
@@ -580,11 +592,6 @@ import SwiftUI
         if ownFielding {
             layer.stroke(Path(ellipseIn: CGRect(x: mound.x - 8 * scale, y: mound.y - 2 * scale, width: 16 * scale, height: 4 * scale)),
                          with: .color(GameTheme.gold), lineWidth: 1)
-        }
-        if pitch.phase == .ready && !reduceMotion {
-            let lean = 0.025 * BallparkMotion(pitch.localProgress).sign
-            layer.translateBy(x: 0, y: lean * mound.y)
-            layer.scaleBy(x: 1, y: 1 - lean)
         }
         if let pass = ballReturn { layer.translateBy(x: 0, y: pass.give * 1.5 * scale) }
         layer.draw(Image(uiImage: art.image(at: phase)).interpolation(.none), in: rect)

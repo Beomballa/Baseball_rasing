@@ -255,6 +255,11 @@ import XCTest
         var actualNextPA = sample
         try ManagerMatchEngine.applyFieldSubstitution(&actualNextPA, command: fieldCommand(sample, target, incoming: incoming.id),
                                                        teamID: sample.away.teamID, target: target)
+        let visit = try XCTUnwrap(RecordedExchange.manager(actualNextPA, at: actualNextPA.events.count,
+                                                           half: actualNextPA.half, pitcher: false))
+        XCTAssertEqual(visit.role, .pinchRun)
+        XCTAssertEqual(visit.location, "3루")
+        XCTAssertEqual(visit.incoming.id, incoming.id.uuidString)
         try ManagerMatchEngine.advancePlateAppearance(&actualNextPA, capturePresentation: true)
         XCTAssertEqual(actualNextPA.events.last?.basesBefore[base - 1], incoming.id)
         let before = sample, slot = try XCTUnwrap(sample.fieldSubstitutionSlot(target, teamID: sample.away.teamID))
@@ -296,6 +301,11 @@ import XCTest
         XCTAssertThrowsError(try ManagerMatchEngine.applyFieldSubstitution(&sample, command: fieldCommand(sample, target, incoming: wrong.id), teamID: team, target: target))
         XCTAssertEqual(sample, before)
         try ManagerMatchEngine.applyFieldSubstitution(&sample, command: fieldCommand(sample, target, incoming: incoming.id), teamID: team, target: target)
+        let visit = try XCTUnwrap(RecordedExchange.manager(sample, at: sample.events.count, half: sample.half, pitcher: false))
+        XCTAssertEqual(visit.role, .defense)
+        XCTAssertEqual(visit.location, target.label)
+        XCTAssertEqual(visit.incoming.id, incoming.id.uuidString)
+        XCTAssertEqual(visit.outgoing.id, slot.player.id.uuidString)
         XCTAssertEqual(sample.defendingTeam.lineup.defense["C"], incoming.id)
         XCTAssertEqual(sample.defendingTeam.lineup.battingOrder[slot.orderIndex], incoming.id)
         XCTAssertEqual(sample.events, before.events); XCTAssertEqual(sample.rngState, before.rngState)

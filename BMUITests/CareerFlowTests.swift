@@ -5019,7 +5019,10 @@ extension CareerFlowTests {
         typealias S=V161CareerIntegrationScenario
         for index in [1,2] {
             let app=XCUIApplication(bundleIdentifier:S.bundleID);defer {app.terminate()}
-            app.launchArguments=S.gameArguments(session:String(format:"B288B288-2026-4130-8000-%012d",index),pitcher:index==2)+["-qa-full-career-root"]
+            var args = S.gameArguments(session: UUID().uuidString, pitcher: index == 2)
+            for key in ["-bm-music-enabled", "-bm-sound-enabled", "-bm-umpire-voice-enabled", "-bm-haptics-enabled"]
+                where !args.contains(key) { args += [key, "NO"] }
+            app.launchArguments = args + ["-qa-full-career-root"]
             app.launch();S.waitHome(app);S.openGame(app)
             S.tap(app,"gamePlaybackMenu");S.tap(app,"openBench")
             S.tap(app,"benchReserveOpportunity");S.tap(app,"benchSubmit")
@@ -5027,6 +5030,7 @@ extension CareerFlowTests {
             XCTAssertTrue(S.element(app,"benchOwnExitReport").exists)
             S.capture(app,name:"P13 일반 교체 코치 수락",test:self)
             S.tap(app,"closeBench")
+            S.capture(app,name:"bench-confirmed-visit-\(index)",test:self)
             S.waitEnabled(app.buttons["finishAfterBenchExit"],app:app)
             S.capture(app,name:"P13 내 기록과 명시적 자동 마무리",test:self)
             S.tap(app,"finishAfterBenchExit")

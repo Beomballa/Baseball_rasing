@@ -4067,3 +4067,115 @@ extension ManagerBattingSidePresentationTests {
         add(shot)
     }
 }
+
+extension ManagerBattingSidePresentationTests {
+    func testFlowBatteryWaitsForSignAndClearsBeforeRelease() {
+        let phases = (0...100).map { BallparkMotion(Double($0) / 100) }
+        let sign = phases.indices.max { phases[$0].sign < phases[$1].sign }!
+        let answer = phases.indices.max { phases[$0].answer < phases[$1].answer }!
+        let target = phases.indices.max { phases[$0].set < phases[$1].set }!
+        XCTAssertLessThan(sign, answer)
+        XCTAssertLessThan(answer, target)
+        let foot = CGPoint(x: 180, y: 215)
+        let cap = CGPoint(x: 180, y: 177)
+        XCTAssertGreaterThan(cap.applying(phases[answer].pitcherResponse(at: foot, first: false, third: false)).y, cap.y)
+        for motion in phases {
+            let response = motion.pitcherResponse(at: foot, first: true, third: false)
+            XCTAssertEqual(foot.applying(response).x, foot.x, accuracy: 0.0001)
+            XCTAssertEqual(foot.applying(response).y, foot.y, accuracy: 0.0001)
+            if motion.progress >= 0.63 { XCTAssertTrue(response.isIdentity) }
+            XCTAssertEqual(motion.check(first: false, third: false), 0)
+            XCTAssertEqual(motion.check(first: true, third: false), -motion.check(first: false, third: true))
+            if motion.progress >= 0.63 { XCTAssertEqual(motion.answer, 0) }
+            if motion.progress >= 0.32 { XCTAssertEqual(motion.check(first: true, third: true), 0) }
+        }
+        for age in [-1.0, 0, 1, 2] {
+            let motion = BallparkMotion(age)
+            XCTAssertEqual(motion.mitt, .zero)
+            XCTAssertEqual(motion.answer, 0)
+        }
+    }
+
+    func testFlowCareerMoundAndBenchShowOnlyTheNewlyCommittedPair() throws {
+        for hand in ["left", "right"] {
+            XCTAssertEqual(CareerGameView.exchangeOnRight(role: .pitcher, hand: hand, order: 0), hand == "left")
+            for order in 0..<9 {
+                let left = OpponentBatterSide.at(order: order) == .left
+                XCTAssertEqual(CareerGameView.exchangeOnRight(role: .batter, hand: hand, order: order),
+                               HitRunArt.barrel(left: left).x > 0)
+            }
+        }
+        var match = MatchBenchTests().fresh(.pitcher, home: true)
+        let old = try XCTUnwrap(match.bench?.changes)
+        let own = PlayerAppearance.creationDefault
+        try match.reserveBenchOpportunity()
+        let rng = match.random
+        match.replaceBenchPitcher(home: true, incoming: 2, reason: "교체 요청")
+        let saved = try JSONDecoder().decode(CareerMatch.self, from: JSONEncoder().encode(match))
+        let visit = try XCTUnwrap(RecordedExchange.career(saved, previous: old, own: own, number: 18, name: "선발"))
+        let record = try XCTUnwrap(saved.bench?.changes.last)
+        XCTAssertEqual(visit.role, .relief)
+        XCTAssertEqual(visit.outgoing.id, record.outgoing)
+        XCTAssertEqual(visit.incoming.id, record.incoming)
+        XCTAssertEqual(visit.outgoing.number, 18)
+        XCTAssertEqual(saved.random, rng)
+        XCTAssertNil(RecordedExchange.career(saved, previous: [record], own: own, number: 18, name: "선발"))
+        var offense = MatchBenchTests().fresh()
+        offense.settle()
+        try offense.reserveBenchOpportunity()
+        let prior = try XCTUnwrap(offense.bench?.changes)
+        let selected = try XCTUnwrap(offense.bench?.home.fielders[1].id)
+        let request = MatchBenchRequest(id: "flow-visit", role: .pinchHit,
+            outgoing: try XCTUnwrap(offense.playerRecords?.careerID.uuidString), preferred: selected,
+            half: offense.half, order: offense.benchOrder)
+        XCTAssertTrue(try offense.requestBench(request).accepted)
+        let hitter = try XCTUnwrap(RecordedExchange.career(offense, previous: prior, own: own, number: 7, name: "선발"))
+        XCTAssertEqual(hitter.incoming.id, selected)
+        XCTAssertEqual(hitter.role, .pinchHit)
+        XCTAssertEqual(hitter.outgoing.number, 7)
+    }
+
+    func testFlowManagerUsesConfirmedHitterAndPitcherOnlyAtTheirOwnBoundary() throws {
+        let source = try game(recorded: true)
+        let rules = ManagerMatchRules(version: 6, maximumInnings: 9, battingFatigueVersion: 1,
+                                      pitchingVersion: 1, tacticsVersion: 1, battingChangeVersion: 1)
+        let club = source.away.teamID
+        var live = try ManagerMatchEngine.make(fixture: source.fixture, home: source.home, away: source.away,
+                                               rules: rules, seed: 17, managedTeamID: club)
+        for _ in 0..<120 where !live.complete && !live.canChangeBatter(teamID: club) {
+            try ManagerMatchEngine.advancePlateAppearance(&live, capturePresentation: true)
+        }
+        let id = UUID()
+        let candidate = try XCTUnwrap(live.availablePinchHitters(teamID: club).first)
+        let slot = live.events.count
+        let before = live.nextBatterID
+        XCTAssertNil(RecordedExchange.manager(live, at: slot, half: live.half, pitcher: false, command: id))
+        try ManagerMatchEngine.applyBatterChange(&live, commandID: id, incomingID: candidate.id)
+        let hitter = try XCTUnwrap(RecordedExchange.manager(live, at: slot, half: live.half, pitcher: false, command: id))
+        XCTAssertEqual(hitter.outgoing.id, before?.uuidString)
+        XCTAssertEqual(hitter.incoming.id, candidate.id.uuidString)
+        XCTAssertNil(RecordedExchange.manager(live, at: slot, half: live.half, pitcher: false, command: UUID()))
+        try flowSheet("compact") { time in
+            ExchangeFrame(exchange: hitter, progress: time, compact: true)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+        try flowSheet("bench") { time in ExchangeFrame(exchange: hitter, progress: time).frame(maxHeight: .infinity, alignment: .top) }
+        try ManagerMatchEngine.advancePlateAppearance(&live, capturePresentation: true)
+        XCTAssertEqual(live.events.last?.batterID, candidate.id)
+        for _ in 0..<140 where !live.complete && !live.canChangePitcher(teamID: club) {
+            try ManagerMatchEngine.advancePlateAppearance(&live, capturePresentation: true)
+        }
+        let relief = try XCTUnwrap(live.availableRelievers(teamID: club).first)
+        let prior = live.currentPitcherID(for: live.defendingTeam)
+        try ManagerMatchEngine.applyPitcherChange(&live, to: relief.id, source: .manual)
+        let saved = try JSONDecoder().decode(ManagerMatchGame.self, from: JSONEncoder().encode(live))
+        let visit = try XCTUnwrap(RecordedExchange.manager(saved, at: saved.events.count, half: saved.half, pitcher: true))
+        XCTAssertEqual(visit.outgoing.id, prior.uuidString)
+        XCTAssertEqual(visit.incoming.id, relief.id.uuidString)
+        XCTAssertNil(RecordedExchange.manager(saved, at: saved.events.count, half: saved.half - 1, pitcher: true))
+        try flowSheet("mound") { time in ExchangeFrame(exchange: visit, progress: time).frame(maxHeight: .infinity, alignment: .top) }
+        try ManagerMatchEngine.advancePlateAppearance(&live, capturePresentation: true)
+        XCTAssertEqual(live.events.last?.pitcherID, relief.id)
+        XCTAssertEqual(RecordedExchange.manager(live, at: saved.events.count, half: saved.half, pitcher: true)?.id, visit.id)
+    }
+}

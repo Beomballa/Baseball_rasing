@@ -784,3 +784,158 @@ struct CareerInningTurn: View {
         }
     }
 }
+
+/// The slot is identified by the committed change, never by the currently highlighted candidate.
+struct RecordedExchange: Identifiable {
+    let id: String
+    let role: MatchBenchRole
+    let location: String
+    let outgoing: InplayIdentity
+    let incoming: InplayIdentity
+    let former: String
+    let replacement: String
+
+    @MainActor static func manager(_ game: ManagerMatchGame, at count: Int, half: Int,
+                                   pitcher: Bool, command: UUID? = nil) -> Self? {
+        guard (0...game.events.count).contains(count) else { return nil }
+        if count == game.events.count {
+            guard !game.complete, half == game.half else { return nil }
+        } else if game.events[count].half != half { return nil }
+        let club: String, from: UUID, to: UUID, key: String, position: String
+        let role: MatchBenchRole
+        if pitcher {
+            guard let row = game.pitching?.changes.last(where: { $0.eventCount == count && $0.half == half }) else { return nil }
+            if count < game.events.count, game.events[count].pitcherID != row.incomingID { return nil }
+            club = row.teamID; from = row.outgoingID; to = row.incomingID
+            key = "P/\(count)/\(to)"; role = .relief; position = "마운드"
+        } else {
+            guard let row = game.battingChanges?.changes.last(where: {
+                $0.eventCount == count && (command == nil || $0.commandID == command)
+            }), row.half == nil || row.half == half else { return nil }
+            club = row.teamID; from = row.outgoingID; to = row.incomingID
+            key = row.commandID.uuidString
+            switch row.target {
+            case .runner(let base):
+                guard (1...3).contains(base) else { return nil }
+                position = "\(base)루"; role = .pinchRun
+            case .defense(let slot): position = slot.label; role = .defense
+            case nil: position = "\(row.orderIndex + 1)번 타순"; role = .pinchHit
+            }
+        }
+        let fields = role == .relief || role == .defense
+        let away = half.isMultiple(of: 2) != fields
+        guard from != to, club == (away ? game.away.teamID : game.home.teamID),
+              let team = game.team(club), let old = team.player(from), let new = team.player(to) else { return nil }
+        return Self(id: key, role: role, location: position,
+                    outgoing: .manager(old, away: away), incoming: .manager(new, away: away),
+                    former: old.name, replacement: new.name)
+    }
+
+    @MainActor static func career(_ game: CareerMatch, previous: [MatchBenchChange],
+                                  own: PlayerAppearance, number: Int, name: String) -> Self? {
+        guard !game.completed, let ledger = game.playerRecords, let rows = game.bench?.changes,
+              rows.count > previous.count, rows.starts(with: previous), let row = rows.last,
+              row.half == game.half, row.order == game.benchOrder, row.incoming != row.outgoing else { return nil }
+        let team = row.home ? ledger.home : ledger.away
+        let position: String
+        switch row.role {
+        case .relief:
+            guard team.pitching.contains(where: { $0.id == row.outgoing }),
+                  team.pitching.contains(where: { $0.id == row.incoming }) else { return nil }
+            position = "마운드"
+        case .pinchRun:
+            guard let base = row.base, (1...3).contains(base) else { return nil }
+            position = "\(base)루"
+        case .pinchHit: position = "\(row.slot)번 타순"
+        case .defense: position = row.position
+        }
+        func identity(_ id: String) -> InplayIdentity {
+            if id == ledger.careerID.uuidString { return InplayIdentity(id: id, appearance: own, number: number) }
+            return .career(id, teamID: team.teamID, away: !row.home)
+        }
+        return Self(id: row.id, role: row.role, location: position,
+                    outgoing: identity(row.outgoing), incoming: identity(row.incoming),
+                    former: game.benchName(row.outgoing, careerName: name),
+                    replacement: game.benchName(row.incoming, careerName: name))
+    }
+}
+
+struct ExchangeFrame: View {
+    let exchange: RecordedExchange
+    let progress: Double
+    var compact = false
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    private var caption: String {
+        exchange.role == .relief ? "투수 교체 · 마운드 인계" : "\(exchange.location) · \(exchange.role.label)"
+    }
+
+    var body: some View {
+        if !reduced, progress >= 0, progress < 1, ReactionArt.turf.count == 5 {
+            let tick = min(15, Int(progress * 20))
+            let pitch = exchange.role == .relief
+            let hitter = exchange.role == .pinchHit || exchange.role == .pinchRun
+            let old = ReactionArt.cel(exchange.outgoing, row: hitter ? 2 : 10, frame: tick)
+            let new = ReactionArt.cel(exchange.incoming, row: hitter ? 11 : 14, frame: tick)
+            let arrangement = compact ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
+            arrangement {
+                Canvas { context, size in
+                    let w = size.width, h = size.height
+                    context.draw(Image(uiImage: ReactionArt.turf[hitter ? 0 : 3]).interpolation(.none),
+                                 in: CGRect(origin: .zero, size: size))
+                    if pitch {
+                        let mound = CGRect(x: w * 0.02, y: h * 0.65, width: w * 0.96, height: h * 0.32)
+                        context.fill(Path(ellipseIn: mound), with: .color(Color(hex: 0xb56031)))
+                        context.fill(Path(CGRect(x: w * 0.41, y: h * 0.78, width: w * 0.18, height: 3)), with: .color(.white))
+                    }
+                    func actor(_ image: UIImage, x: Double, y: Double, facing: Double, opacity: Double = 1) {
+                        var layer = context
+                        layer.opacity = opacity
+                        let scale = min(w / 204, h / 110)
+                        layer.translateBy(x: x * w, y: y * h)
+                        layer.scaleBy(x: facing * scale, y: scale)
+                        layer.fill(Path(ellipseIn: CGRect(x: -20, y: -3, width: 40, height: 6)), with: .color(.black.opacity(0.25)))
+                        layer.draw(Image(uiImage: image).interpolation(.none), in: CGRect(x: -76, y: -92, width: 144, height: 100))
+                    }
+                    let join = min(1, progress / 0.45)
+                    let split = max(0, min(1, (progress - 0.60) / 0.36))
+                    if let old { actor(old, x: 0.42 - 0.12 * join - 0.21 * split, y: 0.86, facing: 1, opacity: 1 - split) }
+                    if let new { actor(new, x: 0.94 - 0.25 * join - 0.17 * split, y: 0.80, facing: -1) }
+                }
+                .frame(width: compact ? 124 : 110, height: compact ? 68 : 64).clipped()
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(caption).font(.caption.bold()).foregroundStyle(Color(hex: 0xffcf69))
+                    Text("OUT  \(exchange.former)").foregroundStyle(Color(hex: 0xc6d6e2))
+                    Text("IN    \(exchange.replacement)").foregroundStyle(Color(hex: 0x92efd4))
+                }
+                .font(.footnote.bold()).lineLimit(1).minimumScaleFactor(0.62)
+                .padding(.horizontal, 7).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            }
+            .dynamicTypeSize(...DynamicTypeSize.large)
+            .frame(maxWidth: compact ? 124 : 330).frame(height: compact ? 134 : 64)
+            .background(Color(hex: 0x0a2235))
+            .overlay(Rectangle().strokeBorder(Color(hex: 0xdbbe7a)))
+            .opacity(min(1, progress * 14, (1 - progress) * 12))
+            .padding(.horizontal, 6).padding(.top, 6)
+            .allowsHitTesting(false).accessibilityHidden(true)
+        }
+    }
+}
+
+struct ExchangePlayback: View {
+    let exchange: RecordedExchange
+    var compact = false
+    let finished: () -> Void
+    @State private var start = Date()
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30)) { tick in
+            ExchangeFrame(exchange: exchange, progress: tick.date.timeIntervalSince(start) / 1.45, compact: compact)
+        }
+        .task {
+            do { try await Task.sleep(for: .milliseconds(1450)) } catch { return }
+            if !Task.isCancelled { finished() }
+        }
+        .allowsHitTesting(false).accessibilityHidden(true)
+    }
+}

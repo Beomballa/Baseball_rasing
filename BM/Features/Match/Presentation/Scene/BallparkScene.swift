@@ -156,7 +156,9 @@ import SwiftUI
             if !section.isHidden { BallparkArt.pose(section, .flags, windup.progress) }
         }
         // Pitcher motion and the ball share the planted foot. End the small nod before release.
-        pitcher.yScale = 1 - 0.025 * windup.sign
+        let glance = windup.check(first: leads.contains { $0.base == 1 }, third: leads.contains { $0.base == 3 })
+        pitcher.zRotation = (role == .pitcher ? -1 : 1) * 0.045 * glance
+        pitcher.yScale = 1 - 0.042 * windup.answer
         setFielders(windup: progress)
         for lead in leads {
             lead.node.position.x = lead.anchor + (role == .batter ? -1 : 1) * size.width * 0.021 * windup.lead(lead.base)
@@ -165,7 +167,8 @@ import SwiftUI
             let center = hand == "left" ? 0.45 : 0.55
             mitt.position = point(center + windup.mitt.x, 0.475 - windup.mitt.y)
             catcher.yScale = 1 - 0.055 * windup.sign
-            signHand.position = point(0.49, 0.447 + 0.017 * windup.sign)
+            signHand.position = point(0.492 + 0.012 * windup.sign, 0.449 + 0.020 * windup.sign)
+            signHand.zRotation = -0.36 * windup.sign
             signHand.isHidden = windup.sign < 0.18
         }
         if lastSet < 0.22 && progress >= 0.22 && progress < 0.65 { GameSound.shared.play(.fabric) }
