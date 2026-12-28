@@ -3606,7 +3606,7 @@ private struct CareerFoulField: View {
             let phase = flight.reduced ? 3 : 2 + min(1, sample.elapsed * 3)
             if let art = HitRunArt.resolve(.swing(left: left, phase: phase), appearance: batter.appearance,
                                            number: number, finish: InplayForm.battingFinish(batter.id)) {
-                context.draw(Image(uiImage: art.image).interpolation(.low), in: HitRunArt.rect(foot: foot, scale: scale))
+                art.pixels.draw(in: context, rect: HitRunArt.rect(foot: foot, scale: scale))
             }
         }
     }

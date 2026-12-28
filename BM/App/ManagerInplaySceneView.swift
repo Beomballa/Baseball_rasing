@@ -432,7 +432,7 @@ import SwiftUI
                                                       scale: InplayFieldProjection.actorScale(stance, size: size))
                             if let art = HitRunArt.readySwing(left: next.left, appearance: next.identity.appearance,
                                                              number: next.identity.number ?? -1, form: .batting(next.identity.id)) {
-                                context.draw(Image(uiImage: art.image).interpolation(.low), in: rect)
+                                art.pixels.draw(in: context, rect: rect)
                             }
                         }
                     } else {
@@ -563,7 +563,7 @@ import SwiftUI
                 layer.stroke(Path(wood), with: .color(.black), lineWidth: 7)
                 layer.stroke(Path(wood), with: .color(.orange), lineWidth: 4)
             }
-            context.draw(Image(uiImage: art.image).interpolation(.low), in: batterRect(in: size))
+            art.pixels.draw(in: context, rect: batterRect(in: size))
             return
         }
         let frame = batterFrame

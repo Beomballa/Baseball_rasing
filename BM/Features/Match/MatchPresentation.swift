@@ -1,3 +1,4 @@
+import Accelerate
 import SwiftUI
 import UIKit
 import SpriteKit
@@ -100,6 +101,118 @@ enum MatchArt {
 }
 
 // Bundled raster presentation only. None of these samples are written to the match ledger.
+// Pixel coverage of one source texel. Keep the same levels across devices, camera
+// zooms and both renderers. Always reduce from the original, never from a prior level.
+enum InplayPixelScale: Int {
+    case original = 24, threeQuarters = 18, half = 12, third = 8, quarter = 6, sixth = 4, eighth = 3
+
+    init(coverage: CGFloat) {
+        // Retain detail above the display resolution until the final nearest pass.
+        // In particular, a catcher's mask can be just one display pixel wide.
+        switch coverage {
+        case 0.75...: self = .original
+        case 0.40...: self = .threeQuarters
+        case 0.28...: self = .half
+        case 0.19...: self = .third
+        case 0.135...: self = .quarter
+        case 0.095...: self = .sixth
+        default: self = .eighth
+        }
+    }
+
+    @MainActor static func fieldPixels(size: CGSize, view: SKView?) -> CGFloat {
+        guard let view, !view.bounds.isEmpty else { return 3 }
+        return view.contentScaleFactor * min(view.bounds.width / size.width, view.bounds.height / size.height)
+    }
+}
+
+// Apply the dot palette once when building a reduced image. Restore straight
+// color first so strengthening an edge cannot leave a dark fringe on grass.
+private struct InplayDotPalette {
+    static let close = Self(step: 3, contrast: 1.10, hardEdge: false)
+    static let distant = Self(step: 12, contrast: 1.145, hardEdge: true)
+
+    let color: [UInt8]
+    let opacity: [UInt8]
+
+    private init(step: Double, contrast: Double, hardEdge: Bool) {
+        color = (0...255).map { channel in
+            let adjusted = (Double(channel) - 108) * contrast + 108
+            return UInt8(clamping: Int((adjusted / step).rounded() * step))
+        }
+        opacity = (0...255).map { alpha in
+            if hardEdge { return alpha < 83 ? 0 : 255 }
+            return UInt8(clamping: (alpha - 64) * 4)
+        }
+    }
+
+    func apply(to context: CGContext) -> Bool {
+        guard let data = context.data else { return false }
+        var source = vImage_Buffer(data: data, height: vImagePixelCount(context.height),
+                                   width: vImagePixelCount(context.width), rowBytes: context.bytesPerRow)
+        var target = source
+        let flags = vImage_Flags(kvImageDoNotTile)
+        // Our byte order is RGBA, so opacity is the fourth lookup table.
+        return vImageUnpremultiplyData_RGBA8888(&source, &target, flags) == kvImageNoError
+            && vImageTableLookUp_ARGB8888(&source, &target, color, color, color, opacity, flags) == kvImageNoError
+            && vImagePremultiplyData_RGBA8888(&source, &target, flags) == kvImageNoError
+    }
+}
+
+@MainActor final class InplaySpritePixels {
+    let image: UIImage
+    lazy var texture: SKTexture = {
+        let value = SKTexture(image: image)
+        value.filteringMode = .nearest
+        return value
+    }()
+    private static let cache: NSCache<UIImage, InplaySpritePixels> = {
+        let result = NSCache<UIImage, InplaySpritePixels>()
+        result.totalCostLimit = 16 * 1024 * 1024
+        return result
+    }()
+    private var levels: [InplayPixelScale: InplaySpritePixels] = [:]
+
+    init(_ image: UIImage) { self.image = image }
+
+    static func source(_ image: UIImage) -> InplaySpritePixels {
+        if let hit = cache.object(forKey: image) { return hit }
+        let entry = InplaySpritePixels(image)
+        if let cg = image.cgImage {
+            // Original plus smaller levels and their textures.
+            cache.setObject(entry, forKey: image, cost: 4 * cg.bytesPerRow * cg.height)
+        }
+        return entry
+    }
+
+    func sampled(_ level: InplayPixelScale) -> InplaySpritePixels {
+        if level == .original { return self }
+        if let hit = levels[level] { return hit }
+        guard let cg = image.cgImage else { return self }
+        let factor = Double(level.rawValue) / Double(InplayPixelScale.original.rawValue)
+        let w = max(1, Int((Double(cg.width) * factor).rounded()))
+        let h = max(1, Int((Double(cg.height) * factor).rounded()))
+        guard let context = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue) else { return self }
+        // One coverage pass protects narrow edges at distance. The last presentation
+        // step is always nearest, so magnification never blurs two dots together.
+        context.interpolationQuality = .high
+        context.setBlendMode(.copy)
+        context.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        let palette = level == .threeQuarters ? InplayDotPalette.close : InplayDotPalette.distant
+        guard palette.apply(to: context), let scaled = context.makeImage() else { return self }
+        let value = InplaySpritePixels(UIImage(cgImage: scaled))
+        levels[level] = value
+        return value
+    }
+
+    func draw(in context: GraphicsContext, rect: CGRect) {
+        let level = InplayPixelScale(coverage: rect.width * context.environment.displayScale / image.size.width)
+        context.draw(Image(uiImage: sampled(level).image).interpolation(.none), in: rect)
+    }
+}
+
 @MainActor enum FieldRasterArt {
     struct Frame: Decodable, Sendable {
         let file: String
@@ -594,8 +707,7 @@ enum MatchArt {
             if kind == "runner" { layer.scaleBy(x: 1, y: 1 - motion.runnerCompression) }
             if sample.mirrored {layer.scaleBy(x:-1,y:1)}
             let rect=CGRect(x:-f.pivot[0]*u,y:-f.pivot[1]*u,width:f.rect[2]*u,height:f.rect[3]*u)
-            let downsample = FieldingArt.usesPalette(f.file) && u < 1
-            layer.draw(Image(uiImage: image).interpolation(downsample ? .low : .none), in: rect)
+            InplaySpritePixels.source(image).draw(in: layer, rect: rect)
         }
         return true
     }
@@ -2808,7 +2920,7 @@ private struct InplayGraphicOverlay<Content:View>:View {
         let shadow = Path(ellipseIn: CGRect(x: foot.x - 8 * scale, y: foot.y - 2 * scale, width: 16 * scale, height: 4 * scale))
         layer.fill(shadow, with: .color(.black.opacity(0.25)))
         if actor.own { layer.stroke(shadow, with: .color(GameTheme.gold), lineWidth: scale) }
-        layer.draw(Image(uiImage: sprite.image).interpolation(.low), in: HitRunArt.rect(foot: foot, scale: scale))
+        sprite.pixels.draw(in: layer, rect: HitRunArt.rect(foot: foot, scale: scale))
         return true
     }
 
@@ -4329,6 +4441,7 @@ enum InplayFairCamera {
         let root=SKNode(),body=SKSpriteNode(),shadow=SKShapeNode(ellipseOf:CGSize(width:14,height:3)),selection=SKShapeNode(ellipseOf:CGSize(width:16,height:4))
         let dust=(0..<3).map {_ in SKSpriteNode(color:UIColor(red:0.76,green:0.60,blue:0.38,alpha:1),size:CGSize(width:2,height:1))}
         var textureID: FieldRasterArt.Request.TextureID?
+        var pixelScale: InplayPixelScale?
         #if DEBUG
         let contact=SKShapeNode(circleOfRadius:3)
         #endif
@@ -4370,7 +4483,7 @@ enum InplayFairCamera {
     private let backupIndices: Set<Int>
     private var stadiumDress:StadiumSceneDress?
     private var actors:[ActorNode]=[]
-    private var textures:[String:SKTexture]=[:]
+    private var textures: [String: InplaySpritePixels] = [:]
     private var started=0.0,handoff:FieldContactHandoff?
     private var cameraMode: InplayFairCamera = .fixed
     private var cameraStop: Double?
@@ -4582,8 +4695,8 @@ enum InplayFairCamera {
         #if DEBUG
         MatchRenderMetrics.mark("scenePreload.begin")
         #endif
-        for (key,image) in prepared.images {let texture=SKTexture(image:image);texture.filteringMode = .nearest;textures[key]=texture}
-        let values=Array(textures.values)+content.children.compactMap {($0 as? SKSpriteNode)?.texture}
+        for (key, image) in prepared.images { textures[key] = InplaySpritePixels(image) }
+        let values = textures.values.map { $0.texture } + content.children.compactMap { ($0 as? SKSpriteNode)?.texture }
         #if DEBUG
         if MatchRenderMetrics.enabled {MatchRenderMetrics.spriteTextureCount=values.count}
         #endif
@@ -4716,7 +4829,6 @@ enum InplayFairCamera {
             }
         }
         let samples = sampleActors(time, reduced, finished)
-        updateActors(samples)
         let ballVisible:Bool
         switch replay {
         case .field(let play):
@@ -4744,6 +4856,7 @@ enum InplayFairCamera {
                                         homeRunFenceTime: homeRunFenceTime)
         updateBall(look)
         updateCamera(at: time, ball: point, finished: finished)
+        updateActors(samples)
         result.isHidden = !finished || result.children.isEmpty
         if finished, case .field(let play) = replay, play.secondThrow?.out == true {
             stadiumDress?.celebrate(.doublePlay, reduced: effectsReduced)
@@ -4799,6 +4912,7 @@ enum InplayFairCamera {
         let ownKit=sprites.appearance.uniformColor
         let opponentKit=sprites.appearance.opponentUniformColor
         let ownStyle=sprites.appearance.uniformStyle,opponentStyle=sprites.appearance.opponentUniformStyle
+        let pixelsPerPoint = InplayPixelScale.fieldPixels(size: size, view: view) * fieldTransform.a
         for (index,node) in actors.enumerated() {node.root.isHidden = index >= samples.count}
         for (index,actor) in samples.enumerated() {
             let node=actors[index],scale=InplayFieldProjection.actorScale(actor.point,size:size)
@@ -4809,9 +4923,12 @@ enum InplayFairCamera {
             if let frame = motion.hitRun, let sprite = sprites.art(actor, frame: frame) {
                 node.root.position = convertPoint(frame.foot(at: actor.point, size: size))
                 node.textureID = nil
-                node.body.texture = sprite.fieldTexture
+                let box = HitRunArt.rect(foot: .zero, scale: scale)
+                let detail = InplayPixelScale(coverage: box.width * pixelsPerPoint / sprite.image.size.width)
+                node.pixelScale = detail
+                node.body.texture = sprite.pixels.sampled(detail).texture
                 node.body.anchorPoint = HitRunArt.pivot
-                node.body.size = HitRunArt.rect(foot: .zero, scale: scale).size
+                node.body.size = box.size
                 node.body.position = .zero
                 node.body.setScale(1)
                 if let bat = frame.bat(size: size), let wood = sprites.art(actor, frame: .init(left: frame.left, index: 107)) {
@@ -4826,19 +4943,17 @@ enum InplayFairCamera {
                 let back=motion.facing.back && actor.kind != "catcher"
                 let request=FieldRasterArt.Request(sample:sample,kit:actor.teamOwn ? ownKit:opponentKit,skin:actor.colors.skin,hair:actor.colors.hair,number:actor.number,back:back,style:actor.teamOwn ? ownStyle:opponentStyle,cut:actor.colors.cut)
                 let textureID = request.textureID
-                if node.textureID != textureID {
+                let detail = InplayPixelScale(coverage: sample.unit * scale * pixelsPerPoint)
+                if node.textureID != textureID || node.pixelScale != detail {
                     let key = textureID.key
                     if textures[key] == nil,
                        let image = FieldRasterArt.image(sample, kit: request.kit, skin: request.skin, hair: request.hair,
                                                         number: actor.number, back: back, style: request.style, cut: request.cut) {
-                        let texture = SKTexture(image: image)
-                        texture.filteringMode = .nearest
-                        textures[key] = texture
+                        textures[key] = InplaySpritePixels(image)
                         fallbackTextures += 1
                     }
-                    let texture = textures[key]
-                    if FieldingArt.usesPalette(sample.frame.file) { texture?.filteringMode = .linear }
-                    node.body.texture = texture
+                    node.body.texture = textures[key]?.sampled(detail).texture
+                    node.pixelScale = detail
                     node.textureID = textureID
                     textureChanges += 1
                     #if DEBUG
@@ -4870,6 +4985,8 @@ enum InplayFairCamera {
     }
     #if DEBUG
     var visibleActorCount:Int {actors.filter {!$0.root.isHidden}.count}
+    var actorPixelScales: [InplayPixelScale?] { actors.map { $0.pixelScale } }
+    var ballDiameter: CGFloat { ball.size.width }
     var actorIDs:[ObjectIdentifier] {actors.map {ObjectIdentifier($0.root)}}
     var actorPositions:[CGPoint] {actors.map {$0.root.position}}
     var actorFrames:[CGRect] {actors.filter {!$0.root.isHidden}.map {$0.body.frame.offsetBy(dx:$0.root.position.x,dy:$0.root.position.y)}}

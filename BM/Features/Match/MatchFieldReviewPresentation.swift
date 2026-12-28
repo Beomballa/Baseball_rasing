@@ -89,9 +89,23 @@ import SwiftUI
         let ground: CGPoint
         let shadowEnd: Double
         var pocket = 0.0
+        var outfieldOverlap = 0.0
         switch replay {
         case .field(let play):
             shadowEnd = .infinity
+            // Keep a distant glove readable when the tracking marker covers the fielder.
+            // Fade back to the usual marker as the throw leaves their hands.
+            if (6...8).contains(play.fielder), actors.indices.contains(play.fielder),
+               time < play.releaseAt + 0.18 {
+                let point = actors[play.fielder].point
+                let foot = InplayFieldProjection.point(point, size: size)
+                let unit = InplayFieldProjection.actorScale(point, size: size)
+                let distance = hypot(foot.x - ball.x, foot.y - 14 * unit - ball.y) / unit
+                let near = min(1, max(0, (34 - distance) / 20))
+                let depth = min(1, max(0, (point.y - 45) / 25))
+                let untilThrow = min(1, (play.releaseAt + 0.18 - time) / 0.18)
+                outfieldOverlap = near * near * (3 - 2 * near) * depth * untilThrow
+            }
             // Let the ball settle inside the receiving mitt only on the final throw.
             // A cutoff or double-play pivot still has a live throw ahead.
             let received = play.secondThrow?.ballAt ?? play.ballAt
@@ -120,11 +134,13 @@ import SwiftUI
             }
         }
         return Self(size: size, ball: ball, ground: ground, path: path, overlap: overlap,
-                    remaining: (span?.upperBound ?? time) - time, reduced: reduced, shadowTime: shadowEnd - time, pocket: pocket)
+                    remaining: (span?.upperBound ?? time) - time, reduced: reduced, shadowTime: shadowEnd - time,
+                    pocket: pocket, outfieldOverlap: outfieldOverlap)
     }
 
     init(size: CGSize, ball: CGPoint, ground: CGPoint, path: [CGPoint], overlap: Double = 0,
-         remaining: Double, reduced: Bool, shadowTime: Double = .infinity, pocket: Double = 0) {
+         remaining: Double, reduced: Bool, shadowTime: Double = .infinity, pocket: Double = 0,
+         outfieldOverlap: Double = 0) {
         self.ground = ground
         func unit(_ value: Double) -> Double { min(1, max(0, value)) }
         let scale = max(0.8, min(size.width, size.height) / 400)
@@ -133,8 +149,9 @@ import SwiftUI
         let fence = size.height > size.width ? 0.42 : 0.35
         let contrast = max(unit((lift - 0.42) / 0.58), unit((fence - depth) / 0.085), overlap)
         let fade = reduced ? 0 : unit(remaining / 0.16)
-        arc = contrast * fade
-        diameter = (7.6 + 1.3 * unit((0.64 - depth) / 0.28) + lift) * scale * (1 - 0.38 * pocket)
+        arc = contrast * fade * (1 - outfieldOverlap)
+        diameter = (7.6 + 1.3 * unit((0.64 - depth) / 0.28) + lift)
+            * scale * (1 - 0.38 * pocket) * (1 - 0.64 * outfieldOverlap)
         shadow = (0.56 - 0.30 * lift) * unit(min(shadowTime, remaining) / 0.12)
         guard fade > 0, let past = path.first else { strokes = []; return }
         let speed = unit((hypot(ball.x - past.x, ball.y - past.y) / scale - 5) / 7)

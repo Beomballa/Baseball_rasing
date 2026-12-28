@@ -724,7 +724,9 @@ extension ManagerBattingSidePresentationTests {
                     let art = try XCTUnwrap(HitRunArt.resolve(pose, appearance: look, number: 24))
                     try assertSingleSilhouette(art.image, "cut \(cut), left \(left), frame \(index)")
                     if index == 16 {
-                        XCTAssertEqual(art.fieldTexture.filteringMode, .linear)
+                        let distant = art.pixels.sampled(.half).texture
+                        XCTAssertEqual(distant.filteringMode, .nearest)
+                        XCTAssertFalse(distant === art.texture)
                         XCTAssertEqual(art.texture.filteringMode, .nearest)
                     }
                     if left && (35...40).contains(index) { turns.append(art.image) }
@@ -4673,5 +4675,87 @@ extension ManagerBattingSidePresentationTests {
             }
         }
         XCTFail("Missing recorded home tag")
+    }
+}
+
+extension ManagerBattingSidePresentationTests {
+    func testPixelCoverageUsesPhysicalAspectFitAndSourceLevels() throws {
+        let view = SKView(frame: CGRect(x: 0, y: 0, width: 300, height: 600))
+        view.contentScaleFactor = 2
+        let size = CGSize(width: 400, height: 600)
+        XCTAssertEqual(InplayPixelScale.fieldPixels(size: size, view: view), 1.5)
+        view.bounds.size = CGSize(width: 800, height: 600)
+        XCTAssertEqual(InplayPixelScale.fieldPixels(size: size, view: view), 2)
+        let pose = HitRunFrame(left: true, index: 16)
+        let look = PlayerAppearance.creationDefault.wearing(teamID: "pro-stars")
+        let art = try XCTUnwrap(HitRunArt.resolve(pose, appearance: look, number: 24))
+        let source = try XCTUnwrap(art.image.cgImage)
+        let pixels = InplaySpritePixels.source(art.image)
+        XCTAssertTrue(pixels === InplaySpritePixels.source(art.image))
+        XCTAssertTrue(pixels.sampled(InplayPixelScale(coverage: 1.5)) === pixels)
+        let ranges: [(CGFloat, InplayPixelScale)] = [
+            (0.95, .original), (0.72, .threeQuarters), (0.34, .half),
+            (0.22, .third), (0.15, .quarter), (0.11, .sixth), (0.075, .eighth)
+        ]
+        for (coverage, expected) in ranges.reversed() {
+            let scale = InplayPixelScale(coverage: coverage)
+            XCTAssertEqual(scale, expected)
+            let level = pixels.sampled(scale)
+            XCTAssertTrue(pixels.sampled(scale) === level)
+            let image = try XCTUnwrap(level.image.cgImage)
+            let ratio = Double(scale.rawValue) / Double(InplayPixelScale.original.rawValue)
+            XCTAssertEqual(image.width, Int((Double(source.width) * ratio).rounded()))
+            XCTAssertEqual(image.height, Int((Double(source.height) * ratio).rounded()))
+            XCTAssertEqual(level.texture.filteringMode, .nearest)
+            if scale == .half {
+                let data = try XCTUnwrap(image.dataProvider?.data)
+                let bytes = try XCTUnwrap(CFDataGetBytePtr(data))
+                var ink = 0
+                for y in 0..<image.height {
+                    for x in 0..<image.width {
+                        let offset = y * image.bytesPerRow + 4 * x
+                        if bytes[offset + 3] == 255 { ink += 1 }
+                        else if bytes[offset + 3] != 0 { return XCTFail("Unresolved dot edge") }
+                    }
+                }
+                XCTAssertGreaterThan(ink, 0)
+                XCTAssertLessThan(ink, image.width * image.height)
+            }
+        }
+        XCTAssertTrue(pixels.image === art.image)
+    }
+
+    func testOutfieldPixelLevelsAndBallKeepPickupAndReplayAnchors() async throws {
+        let play = try FieldVerificationScenario.doubleHit.make()
+        XCTAssertEqual(DetailedFieldRules.names[play.fielder], "LF")
+        let sprites = FieldReplaySprites(appearance: PlayerAppearance(), jerseyNumber: 27,
+            ownPosition: "LF", throwingHand: "right", ownTeamFielding: true)
+        let replay = InplayReplay.field(play)
+        let preparation = FieldReplayPreparation(replay: replay, sprites: sprites, layout: .portrait)
+        let images = await preparation.images(for: replay.eventID)
+        let scene = InplayFieldScene(replay: replay, sprites: sprites, prepared: try XCTUnwrap(images),
+            scoreText: "0 : 0", stadium: StadiumIdentity(homeTeamID: "pro-stars"), layout: .portrait)
+        await scene.preload()
+        scene.setCamera(.fixed)
+        scene.setPreviewTime(play.pickupAt)
+        let ball = scene.ballPosition, actors = scene.actorPositions
+        let level = try XCTUnwrap(scene.actorPixelScales[play.fielder])
+        let diameter = scene.ballDiameter
+        XCTAssertGreaterThan(diameter, 2)
+        XCTAssertLessThan(diameter, 5)
+        scene.setCamera(.replay)
+        XCTAssertGreaterThan(scene.fieldTransform.a, 1)
+        let zoomed = try XCTUnwrap(scene.actorPixelScales[play.fielder])
+        XCTAssertGreaterThan(zoomed.rawValue, level.rawValue)
+        XCTAssertEqual(scene.actorPositions, actors)
+        XCTAssertEqual(scene.ballPosition, ball)
+        scene.setPreviewTime(play.ballAt)
+        XCTAssertGreaterThan(scene.ballDiameter, diameter)
+        scene.setCamera(.fixed)
+        scene.setPreviewTime(play.pickupAt)
+        XCTAssertEqual(scene.actorPixelScales[play.fielder], level)
+        XCTAssertEqual(scene.actorPositions, actors)
+        XCTAssertEqual(scene.ballPosition, ball)
+        XCTAssertEqual(scene.ballDiameter, diameter)
     }
 }

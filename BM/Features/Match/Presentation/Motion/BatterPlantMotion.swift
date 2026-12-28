@@ -366,20 +366,10 @@ struct HitRunFrame: Equatable {
         return Array(UnsafeBufferPointer(start: bytes, count: image.width * image.height))
     }
 
-    let image: UIImage
-    lazy var texture: SKTexture = {
-        let t = SKTexture(image: image)
-        t.filteringMode = .nearest
-        return t
-    }()
-    // The close-up keeps hard pixel edges. A separate field sampler avoids losing
-    // thin contours as the runner shrinks, without mutating a live batting node.
-    lazy var fieldTexture: SKTexture = {
-        let texture = SKTexture(image: image)
-        texture.filteringMode = .linear
-        return texture
-    }()
-    private init(_ image: UIImage) { self.image = image }
+    let pixels: InplaySpritePixels
+    var image: UIImage { pixels.image }
+    var texture: SKTexture { pixels.texture }
+    private init(_ image: UIImage) { pixels = InplaySpritePixels(image) }
 
     // Check the shared contact sheet too. A personal prefix alone cannot finish a swing.
     static func readySwing(left: Bool, appearance: PlayerAppearance, number: Int, form: InplayForm) -> HitRunArt? {
@@ -451,7 +441,7 @@ struct HitRunFrame: Equatable {
                   provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent) else { return nil }
         let result = HitRunArt(UIImage(cgImage: cg))
         cache.totalCostLimit = 16 * 1024 * 1024
-        cache.setObject(result, forKey: key, cost: data.count * 3)
+        cache.setObject(result, forKey: key, cost: data.count * 4)
         return result
     }
 

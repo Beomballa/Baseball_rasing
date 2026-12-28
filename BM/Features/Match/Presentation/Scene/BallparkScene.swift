@@ -829,9 +829,9 @@ import SwiftUI
                 skin: colors.skin, hair: colors.hair,
                 number: profile.own ? number : 0, back: false,
                 style: battingOwn ? appearance.uniformStyle : appearance.opponentUniformStyle) else { return }
-        let texture = SKTexture(image: image); texture.filteringMode = .nearest
-        let node = SKSpriteNode(texture: texture), frame = sample.frame
         let height = size.width * (base == 2 ? 0.045 : 0.07)
+        let detail = InplayPixelScale(coverage: height * InplayPixelScale.fieldPixels(size: size, view: view) / image.size.height)
+        let node = SKSpriteNode(texture: InplaySpritePixels.source(image).sampled(detail).texture), frame = sample.frame
         node.name = base == 2 ? "automaticRunner-2" : "leadRunner-\(base)"
         node.yScale = 1 - lead.runnerCompression
         node.anchorPoint = CGPoint(x: frame.pivot[0] / frame.rect[2], y: 1 - frame.pivot[1] / frame.rect[3])
@@ -857,9 +857,9 @@ import SwiftUI
             let textures = samples.compactMap { sample -> SKTexture? in
                 guard let image = FieldRasterArt.image(sample, kit: appearance.opponentUniformColor,
                     skin: colors.skin, hair: colors.hair, number: 0, back: false, style: appearance.opponentUniformStyle) else { return nil }
-                let texture = SKTexture(image: image)
-                texture.filteringMode = .linear
-                return texture
+                let height = size.width * placement.2
+                let detail = InplayPixelScale(coverage: height * InplayPixelScale.fieldPixels(size: size, view: view) / image.size.height)
+                return InplaySpritePixels.source(image).sampled(detail).texture
             }
             guard let frame = samples.first?.frame, let texture = textures.first,
                   textures.count == FielderReadiness.frames.count else { continue }
