@@ -268,6 +268,16 @@ enum MatchArt {
                 motion.errorPose == .scoop ? "scoop" : "scoopSecure"
         }
         if let exchange = motion.exchange { action = exchange.action(motion) }
+        if let (drawing, phase) = motion.groundDrawing, kind == "fielder", motion.exchange == nil,
+           let sample = FieldingArt.drawing(drawing, phase: phase, direction: direction, kind: kind, left: left) {
+            return [sample]
+        }
+        if motion.defenderStride, (action == "runA" || action == "runB"), kind != "runner" {
+            let phase = motion.pursuit.map { Double($0.frame) * .pi / 5 } ?? motion.gait
+            if let sample = FieldingArt.drawing(.stride, phase: phase, direction: direction, kind: kind, left: left) {
+                return [sample]
+            }
+        }
         guard let indexed = sheet[action] ?? sheet["ready"] else { return [] }
         var frame = indexed.frame
         if kind == "fielder", motion.plantedThrow || motion.exchange == .returnThrow {
@@ -1370,6 +1380,8 @@ struct FieldSpriteMotion {
     var throwTransfer: FieldThrowTransfer?
     var runnerStride:FieldRunnerStride? = nil
     var hitRun: HitRunFrame?
+    var defenderStride = false
+    var groundDrawing: (DefenderDrawing, Double)?
     var defense: FieldingMotion?
     var battery: BatteryTransition?
     var readiness: FielderReadiness?
@@ -1739,6 +1751,7 @@ enum FieldSpriteAnimation {
         if result.willThrow || (play.runningEvent != nil && index == play.receiver && time >= play.controlAt + 0.28) {
             result.exchange = FieldExchange.pose(play, index: index, time: time, motion: result)
         }
+        result.groundDrawing = DefenderDrawing.groundBall(play, index: index, at: time, motion: result)
         // Read the incoming throw before the transfer. The saved receive frame still owns contact.
         if play.misplay == nil, play.runningEvent == nil, play.special == nil,
            (play.relay?.fielder == index || (play.secondThrow != nil && index == play.receiver)) {
@@ -2668,6 +2681,7 @@ private struct InplayGraphicOverlay<Content:View>:View {
             if !reduced, !finished, (2...8).contains(index) {
                 motion.plantedThrow = motion.defense?.planting ?? (motion.throwTransfer != nil)
             }
+            motion.defenderStride = !reduced && !finished && motion.stage == .run
             let kit = uniforms?.defense[index] ?? defenderKit(index, own: own)
             actors.append((point,motion,own,defenseOwn,kit.number,false,index == 1 ? "catcher":"fielder",kit.colors))
         }
@@ -2794,7 +2808,8 @@ private struct InplayGraphicOverlay<Content:View>:View {
         let number:Int
         let colors:InplayColors
     }
-    func requests(duration:Double,reduced:Bool,layout:InplayFieldLayout = .wide,actorsAt:(Double)->[Actor]) async -> [String:FieldRasterArt.Request]? {
+    func requests(duration: Double, reduced: Bool, layout: InplayFieldLayout = .wide,
+                  stillFrame: Bool = false, actorsAt: (Double) -> [Actor]) async -> [String: FieldRasterArt.Request]? {
         var result:[String:FieldRasterArt.Request]=[:],seen=Set<Selection>()
         let ownKit=appearance.uniformColor,opponent=appearance.opponentUniformColor
         let ownStyle=appearance.uniformStyle,opponentStyle=appearance.opponentUniformStyle
@@ -2844,11 +2859,13 @@ private struct InplayGraphicOverlay<Content:View>:View {
                 // Keep every timeline sample and all transition poses. Ready/release do not depend on stage progress.
                 let poses: [Double]
                 switch motion.stage {
+                case _ where motion.defense != nil: poses = [motion.progress]
                 case _ where motion.slideFrame != nil || motion.breakFrame != nil: poses = [0]
                 case .ready, .release: poses = [0]
                 case .run where motion.runnerStride != nil:
                     // A still needs only its saved phase. A moving runner revisits the same heading.
-                    poses = duration == 0 ? [motion.gait] : FieldingArt.strideAngles
+                    poses = stillFrame ? [motion.gait] : FieldingArt.strideAngles
+                case .run where motion.defenderStride: poses = stillFrame ? [motion.gait] : FieldingArt.defenderAngles
                 case .run: poses = [0, -.pi / 2]
                 case .windup where (motion.throwTransfer != nil || motion.exchange != nil) && motion.defense == nil:
                     poses = [0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875]
@@ -2871,6 +2888,30 @@ private struct InplayGraphicOverlay<Content:View>:View {
                         still.breakFrame = nil
                         still.reducedArrival = true
                         samples += FieldRasterArt.samples(still, kind: actor.kind, left: left)
+                    }
+                    if !stillFrame, let pose = motion.defense, pose.frame < 27 {
+                        // Fast transfers can cross a subdivision between two 120 Hz planning ticks.
+                        for step in 0..<FieldingMotion.subdivisions where step != pose.inBetween {
+                            var adjacent = pose
+                            adjacent.inBetween = step
+                            if let sample = FieldingArt.sample(adjacent, left: left, planted: motion.plantedThrow) {
+                                samples.append(sample)
+                            }
+                            if motion.plantedThrow, let travel = FieldingArt.sample(adjacent, left: left) {
+                                samples.append(travel)
+                            }
+                        }
+                    }
+                    if motion.defenderStride && motion.defense == nil && progress == poses.first {
+                        var still = motion
+                        still.defenderStride = false
+                        still.readiness = nil
+                        still.pursuit = nil
+                        still.battery = nil
+                        for gait in [0.0, -Double.pi / 2] {
+                            still.gait = gait
+                            samples += FieldRasterArt.samples(still, kind: actor.kind, left: left)
+                        }
                     }
                     if motion.battery != nil || motion.readiness != nil || motion.pursuit != nil || motion.plantedThrow {
                         // A live Reduce Motion change must also find the original frame.
@@ -2920,7 +2961,7 @@ extension FieldReplaySprites {
                   backupRoutes: [Int: FieldBackupRoutes.Route]) async -> [String: FieldRasterArt.Request]? {
         var frames: [String: FieldRasterArt.Request] = [:]
         for reduced in [false, true] {
-            guard let poses = await requests(duration: 0, reduced: reduced, layout: layout, actorsAt: {
+            guard let poses = await requests(duration: 0, reduced: reduced, layout: layout, stillFrame: true, actorsAt: {
                 _ in replay.actors(self, time: time, reduced: reduced,
                     finished: time >= replay.duration, backupRoutes: backupRoutes)
             }) else { return nil }

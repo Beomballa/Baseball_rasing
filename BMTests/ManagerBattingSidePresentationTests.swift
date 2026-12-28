@@ -4553,3 +4553,92 @@ extension ManagerBattingSidePresentationTests {
         }
     }
 }
+
+extension ManagerBattingSidePresentationTests {
+    func testDefenderStrideDrawsTwelveDistinctStepsInBothGloveOrientations() throws {
+        for kind in ["fielder", "catcher"] {
+            for facing in FieldFacing.allCases {
+                for left in [false, true] {
+                    var cells = Set<[Double]>()
+                    for angle in FieldingArt.defenderAngles {
+                        var motion = FieldSpriteMotion(facing: facing, stage: .run, gait: angle)
+                        motion.defenderStride = true
+                        let samples = FieldRasterArt.samples(motion, kind: kind, left: left)
+                        XCTAssertEqual(samples.count, 1)
+                        let sample = try XCTUnwrap(samples.first)
+                        XCTAssertEqual(sample.frame.referenceHeight, 124)
+                        XCTAssertEqual(sample.mirrored, left)
+                        XCTAssertTrue(FieldingArt.usesPalette(sample.frame.file))
+                        cells.insert(sample.frame.rect)
+                    }
+                    XCTAssertEqual(cells.count, 12)
+                }
+            }
+        }
+    }
+
+    func testDefenseInBetweensAndGroundTransfersPrepareAsSingleBodies() async throws {
+        var requests: [String: FieldRasterArt.Request] = [:]
+        func include(_ sample: FieldRasterArt.Sample) {
+            let request = FieldRasterArt.Request(sample: sample, kit: 0x174469, skin: 0xb67945,
+                hair: 0x251928, number: 27, back: false, style: nil, cut: 0)
+            requests[request.key] = request
+        }
+        for technique in FieldingMotion.Technique.allCases {
+            for frame in 0..<27 {
+                for step in 1...2 {
+                    let pose = FieldingMotion(technique: technique, frame: frame, mirrored: false, inBetween: step)
+                    include(try XCTUnwrap(FieldingArt.sample(pose, left: false)))
+                }
+            }
+        }
+        XCTAssertEqual(requests.count, 270)
+        for drawing in [DefenderDrawing.scoop, .secure, .lift, .finish] {
+            for phase in [0.0, 0.5, 1.0] {
+                var motion = FieldSpriteMotion(facing: .east, stage: .catchBall)
+                motion.groundDrawing = (drawing, phase)
+                let sample = try XCTUnwrap(FieldRasterArt.samples(motion, kind: "fielder", left: false).first)
+                XCTAssertEqual(sample.frame.file, "defense-transfer-v3.png")
+                include(sample)
+            }
+        }
+        XCTAssertEqual(requests.count, 282)
+        let prepared = await FieldRasterArt.prepare(requests)
+        let images = try XCTUnwrap(prepared).images
+        XCTAssertEqual(images.count, requests.count)
+        for (key, image) in images { try assertSingleSilhouette(image, key) }
+    }
+}
+
+extension ManagerBattingSidePresentationTests {
+    func testGroundDefensePreparesBothMotionPoliciesBetweenTimelineTicks() async throws {
+        for scenario in [FieldVerificationScenario.single, .groundOut] {
+            let play = try scenario.make()
+            let replay = InplayReplay.field(play)
+            let sprites = FieldReplaySprites(appearance: PlayerAppearance(kit: 2), jerseyNumber: 27,
+                ownPosition: "P", throwingHand: "left", ownTeamFielding: true)
+            let routes = replay.backupRoutes
+            let sample = replay.actorSampler(sprites, backupRoutes: routes)
+            let plan = await sprites.timelineRequests(for: replay, layout: .wide, backupRoutes: routes)
+            let keys = try XCTUnwrap(plan)
+            for reduced in [false, true] {
+                var missing = Set<String>()
+                for time in stride(from: 0.004, through: replay.duration, by: 1.0 / 120) {
+                    for actor in sample(time, reduced, false) where actor.kind != "runner" {
+                        let shown = InplayFieldProjection.motion(actor.motion, at: actor.point, size: InplayFieldLayout.wide.sceneSize)
+                        let art = FieldRasterArt.samples(shown, kind: actor.kind, left: actor.own)
+                        let pose = try XCTUnwrap(art.first)
+                        let look = sprites.appearance
+                        let request = FieldRasterArt.Request(sample: pose,
+                            kit: actor.teamOwn ? look.uniformColor : look.opponentUniformColor,
+                            skin: actor.colors.skin, hair: actor.colors.hair, number: actor.number,
+                            back: shown.facing.back && actor.kind != "catcher",
+                            style: actor.teamOwn ? look.uniformStyle : look.opponentUniformStyle, cut: actor.colors.cut)
+                        if keys[request.key] == nil { missing.insert(request.key) }
+                    }
+                }
+                XCTAssertTrue(missing.isEmpty, "\(scenario.rawValue) reduced=\(reduced) missing=\(missing.sorted())")
+            }
+        }
+    }
+}

@@ -10,6 +10,19 @@ struct FieldingMotion: Equatable, Sendable {
     let frame: Int
     let mirrored: Bool
     var oppositeBackhand = false
+    // The original 28 key poses still own contact, transfer and release.
+    // Two in-between drawings per interval follow the same clock on seek and replay.
+    static let subdivisions = 3
+    var inBetween = 0
+    var sampleIndex: Int { frame * Self.subdivisions + inBetween }
+
+    private static func sample(_ technique: Technique, at position: Double,
+                               mirrored: Bool, opposite: Bool = false) -> Self {
+        let key = Int(max(0, min(27, position)))
+        let tick = key * subdivisions + min(subdivisions - 1, Int((position - Double(key)) * Double(subdivisions)))
+        return Self(technique: technique, frame: tick / subdivisions, mirrored: mirrored,
+                    oppositeBackhand: opposite, inBetween: tick % subdivisions)
+    }
 
     var planting: Bool { (technique == .ground || technique == .backhand) && (9...22).contains(frame) }
     var throwing: Bool { (technique == .ground || technique == .backhand) && frame >= 13 && frame <= 22 }
@@ -25,12 +38,12 @@ struct FieldingMotion: Equatable, Sendable {
         let dx = play.landing.x - start.x
         let dy = play.landing.y - start.y
         // In every clip frame 8 is glove contact. Never advance past it before pickup.
-        let approach = min(7, max(0, Int((delta + 0.48) / 0.06)))
+        let approach = min(Double(8).nextDown, max(0, (delta + 0.48) / 0.06))
         let transfer = play.releaseAt - play.pickupAt
         if play.fielder == 5, ball.kind == .ground, play.fly == nil,
            play.targetBase == 1, play.targetRunner != nil, transfer > 0, time <= play.releaseAt + 0.40 {
             let backhand = dx < -1.6 && abs(dx) > abs(dy) * 0.55
-            let frame: Int
+            let frame: Double
             if delta < 0 {
                 frame = approach
             } else if time < play.releaseAt {
@@ -38,16 +51,16 @@ struct FieldingMotion: Equatable, Sendable {
                 let handAt = play.pickupAt + transfer * 5 / 14
                 if time < handAt {
                     let p = delta / (handAt - play.pickupAt)
-                    frame = 8 + min(4, Int(5 * p * (0.55 + 0.45 * p)))
+                    frame = min(Double(13).nextDown, 8 + 5 * p * (0.55 + 0.45 * p))
                 } else {
                     let p = (time - handAt) / (play.releaseAt - handAt)
-                    frame = 13 + min(8, Int(9 * p * (0.65 + 0.35 * p)))
+                    frame = min(Double(22).nextDown, 13 + 9 * p * (0.65 + 0.35 * p))
                 }
             } else {
-                frame = 22 + min(5, Int((time - play.releaseAt) / 0.07))
+                frame = 22 + min(5, (time - play.releaseAt) / 0.07)
             }
-            return Self(technique: backhand ? .backhand : .ground, frame: frame, mirrored: false,
-                        oppositeBackhand: dx > 1.6 && dx > abs(dy) * 0.55)
+            return sample(backhand ? .backhand : .ground, at: frame, mirrored: false,
+                          opposite: dx > 1.6 && dx > abs(dy) * 0.55)
         }
         guard (6...8).contains(play.fielder), ball.kind == .line || ball.kind == .fly,
               let fly = play.fly, fly.caught else { return nil }
@@ -65,22 +78,22 @@ struct FieldingMotion: Equatable, Sendable {
             technique = .high
         }
         // Hold the secure pose on short plays. Get up only as far as the existing clock allows.
-        let frame: Int
+        let frame: Double
         if delta < 0 {
             frame = approach
         } else if transfer > 0 {
             // Lower the overhead mitt to chest height before the standing transfer.
-            frame = 8 + min(5, Int(6 * delta / handoff))
+            frame = 8 + min(Double(6).nextDown, 6 * delta / handoff)
         } else if delta < 0.32 {
             let p = delta / 0.32
             let impact = technique == .high ? p : p + 0.45 * p * (1 - p)
-            frame = 8 + min(7, Int(8 * impact))
+            frame = 8 + min(Double(8).nextDown, 8 * impact)
         } else {
             let p = min(1, (delta - 0.32) / 1.02)
             let recovery = technique == .high ? p : p - 0.30 * p * (1 - p)
-            frame = 16 + min(11, Int(12 * recovery))
+            frame = 16 + min(11, 12 * recovery)
         }
-        return Self(technique: technique, frame: frame, mirrored: dx < 0)
+        return sample(technique, at: frame, mirrored: dx < 0)
     }
 }
 
@@ -231,13 +244,39 @@ struct BatteryTransition: Equatable, Sendable {
     }
 }
 
+/// Only a drawing selection. World paths and ownership come from the recorded play.
+enum DefenderDrawing: String {
+    case stride
+    case scoop, secure, lift, finish
+
+    static func groundBall(_ play: MatchDetailedPlay, index: Int, at time: Double,
+                           motion: FieldSpriteMotion) -> (Self, Double)? {
+        guard index >= 2, index == play.fielder, play.battedBall?.kind == .ground,
+              play.misplay == nil, play.special == nil, play.runningEvent == nil,
+              play.pitchEvent == nil, play.appeal == nil, motion.defense == nil,
+              motion.exchange == nil, motion.willThrow, play.releaseAt > play.pickupAt else { return nil }
+        switch motion.stage {
+        case .catchBall:
+            let delta = time - play.pickupAt
+            if delta < 0 { return (.scoop, 1 + delta / 0.12) }
+            return (.secure, delta / min(0.10, (play.releaseAt - play.pickupAt) * 0.25))
+        case .gather where motion.throwTransfer == .ground: return (.lift, motion.progress)
+        case .followThrough: return (.finish, motion.progress)
+        default: return nil
+        }
+    }
+}
+
 @MainActor enum FieldingArt {
     nonisolated static let file = "defense-five-v1.png"
     nonisolated static let readyFile = "defense-ready-v1.png"
     nonisolated static let pursuitFile = "defense-pursuit-v1.png"
     nonisolated static let batteryFile = "defense-battery-v1.png"
     nonisolated static func usesPalette(_ name: String) -> Bool {
-        name == file || name == readyFile || name == pursuitFile || name == batteryFile
+        name.hasPrefix("defense-") || name.hasPrefix("catcher-") ||
+            name == "fielder-core-v3.png" || name == "fielder-plant-v1.png" ||
+            name == "fielder-misplay-v1.png" || name == "fielder-arrival-v1.png" ||
+            name == "fielder-transfer-v1.png" || name == "fielder-air-v1.png"
     }
 
     private static let clips = load("defense-five-v1")
@@ -251,9 +290,25 @@ struct BatteryTransition: Equatable, Sendable {
         return (try? JSONDecoder().decode([String: [FieldRasterArt.Frame]].self, from: data)) ?? [:]
     }
 
+    private static let drawings = load("defense-motion-v3")
+    static func drawing(_ choice: DefenderDrawing, phase: Double, direction: Int, kind: String, left: Bool) -> FieldRasterArt.Sample? {
+        let group = choice == .stride ? kind : choice.rawValue
+        guard let frames = drawings[group + "-" + FieldRasterArt.directions[direction]], !frames.isEmpty else { return nil }
+        let index: Int
+        if choice == .stride {
+            let cycle = phase / (2 * Double.pi)
+            index = min(frames.count - 1, Int((cycle - floor(cycle)) * Double(frames.count)))
+        } else {
+            index = Int((min(1, max(0, phase)) * Double(frames.count - 1)).rounded())
+        }
+        let f = frames[index]
+        return .init(frame: f, weight: 1, unit: 24 / (f.referenceHeight ?? 124), mirrored: left, rearFacing: direction == 0)
+    }
+
     private static let breakFrames = load("runner-duels-v1")
     private static let slideFrames = load("runner-slide-v1")
     private static let strideFrames = load("runner-stride-v1")
+    static let defenderAngles = (0..<12).map { (Double($0) + 0.5) * .pi / 6 }
     static let strideAngles = (0..<12).map { Double($0) * .pi / 6 }
 
     static func runner(_ motion: FieldSpriteMotion) -> FieldRasterArt.Sample? {
@@ -305,11 +360,12 @@ struct BatteryTransition: Equatable, Sendable {
     static func sample(_ pose: FieldingMotion, left: Bool, planted: Bool = false) -> FieldRasterArt.Sample? {
         let leftShortstop = left && (pose.technique == .ground || pose.technique == .backhand)
         let technique = leftShortstop ? (pose.oppositeBackhand ? FieldingMotion.Technique.backhand : .ground) : pose.technique
-        if planted, pose.planting, let steps = clips[technique.rawValue + "Plant"], steps.indices.contains(pose.frame - 9) {
-            return .init(frame: steps[pose.frame - 9], weight: 1, unit: 24.0 / 90, mirrored: leftShortstop || pose.mirrored)
+        let plantIndex = pose.sampleIndex - 9 * FieldingMotion.subdivisions
+        if planted, pose.planting, let steps = clips[technique.rawValue + "Plant"], steps.indices.contains(plantIndex) {
+            return .init(frame: steps[plantIndex], weight: 1, unit: 24.0 / 90, mirrored: leftShortstop || pose.mirrored)
         }
-        guard let frames = clips[technique.rawValue], frames.indices.contains(pose.frame) else { return nil }
-        return .init(frame: frames[pose.frame], weight: 1, unit: 24.0 / 90, mirrored: leftShortstop || pose.mirrored)
+        guard let frames = clips[technique.rawValue], frames.indices.contains(pose.sampleIndex) else { return nil }
+        return .init(frame: frames[pose.sampleIndex], weight: 1, unit: 24.0 / 90, mirrored: leftShortstop || pose.mirrored)
     }
 
     /// The transparent atlas names materials by green channel, with shading in blue.
@@ -317,18 +373,51 @@ struct BatteryTransition: Equatable, Sendable {
     nonisolated static func tint(_ pixels: inout [UInt8], request: FieldRasterArt.Request) {
         let style = request.style
         // Match the helmet, straps and guards on the existing catcher run and receive frames.
-        let catcher = request.frame.file == batteryFile && request.frame.action.hasPrefix("catcher")
+        let catcher = request.frame.file.hasPrefix("catcher-") ||
+            (request.frame.file == batteryFile && request.frame.action.hasPrefix("catcher"))
         let gear = catcher ? style?.gear ?? style?.sleeves : nil
         let palette = [0, style?.body ?? request.kit, style?.pants ?? 0xf4f0df, gear ?? style?.cap ?? request.kit,
                        gear ?? style?.sleeves ?? request.kit, style?.trim ?? 0xf6be53, request.skin, request.hair]
+        let frame = request.frame
+        let width = Int(frame.rect[2]), height = Int(frame.rect[3])
+        let unit = (frame.referenceHeight ?? 90) / 190
+        let chest = frame.numberCenter ?? frame.pivot
+        let insignia = pixels.count == width * height * 4 && !catcher && (request.back || style?.pro != nil)
+        var fabric = insignia ? [Bool](repeating: false, count: width * height) : []
         for i in stride(from: 0, to: pixels.count, by: 4) where pixels[i] == 0 && pixels[i + 3] == 255 {
             let index = Int(pixels[i + 1]) / 32
             guard index > 0 else { continue }
-            let color = palette[index], shade = Int(pixels[i + 2])
+            var color = palette[index]
+            let shade = Int(pixels[i + 2])
+            let x = Double(i / 4 % width), y = Double(i / 4 / width)
+            if index == 1 {
+                if insignia { fabric[i / 4] = true }
+                if let style, !catcher {
+                    let u = min(1, max(0, 0.5 + (x - chest[0]) / (48 * unit)))
+                    let v = min(1, max(0, 0.5 + (y - chest[1]) / (44 * unit)))
+                    color = style.shirt(x: u, y: v, back: request.garmentBack, mirrored: request.garmentMirrored)
+                }
+            } else if index == 7, request.back, let cut = request.cut {
+                let u = 0.5 + (x - chest[0]) / (64 * unit)
+                let v = (y - chest[1]) / (22 * unit) + 2
+                if v > PlayerMotionArt.napeDepth(style: cut, x: u) { color = request.skin }
+            }
             for channel in 0..<3 {
                 let base = (color >> ((2 - channel) * 8)) & 255
                 pixels[i + channel] = UInt8(clamping: base * shade / 180)
             }
+        }
+        guard insignia else { return }
+        let center = CGPoint(x: chest[0], y: chest[1])
+        if request.back, request.number >= 0 {
+            let ink = style?.ink ?? 0xf4f0db
+            PlayerMotionArt.drawNumber(request.number, at: center, angle: 0, mirrored: request.mirrored,
+                unit: max(1, Int(3 * unit)), ink: ink, outline: GameUniformStyle.outline(for: ink),
+                eligible: fabric, bytes: &pixels, width: width, height: height)
+        } else if !request.garmentBack {
+            let point = CGPoint(x: center.x + (request.garmentMirrored ? 9 : -9) * unit, y: center.y)
+            style?.drawMark(at: point, unit: 1, mirrored: request.garmentMirrored,
+                            eligible: fabric, bytes: &pixels, width: width, height: height)
         }
     }
 }
