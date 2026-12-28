@@ -4759,3 +4759,117 @@ extension ManagerBattingSidePresentationTests {
         XCTAssertEqual(scene.ballDiameter, diameter)
     }
 }
+
+extension ManagerBattingSidePresentationTests {
+    func testFlyMarkerClearsEveryOutfielderAndPreservesTheBallOnSeek() async throws {
+        let play = try FieldVerificationScenario.catchBoundary.make()
+        let replay = InplayReplay.field(play)
+        let sprites = FieldReplaySprites(appearance: PlayerAppearance(), jerseyNumber: 27,
+            ownPosition: "CF", throwingHand: "right", ownTeamFielding: true)
+        let t = play.pickupAt - 0.1
+        for size in [InplayFieldLayout.portrait.sceneSize, InplayFieldLayout.wide.sceneSize] {
+            for reduced in [false, true] {
+                let actors = sprites.actors(play, time: t, reduced: reduced, finished: false)
+                for index in 6...8 {
+                    let p = actors[index].point
+                    let foot = InplayFieldProjection.point(p, size: size)
+                    let unit = InplayFieldProjection.actorScale(p, size: size)
+                    func marker(_ height: Double) -> InplayBallLook {
+                        InplayBallLook.frame(replay, at: t, size: size,
+                            ball: CGPoint(x: foot.x, y: foot.y - unit * height),
+                            actors: actors, leftIndex: nil, swingLeft: nil, reduced: reduced)
+                    }
+                    let head = marker(22), shoulder = marker(15)
+                    XCTAssertGreaterThan(head.diameter, 1)
+                    XCTAssertLessThan(head.rimRadius, 3 * unit)
+                    XCTAssertEqual(head.arc, 0)
+                    XCTAssertTrue(head.strokes.isEmpty)
+                    XCTAssertLessThanOrEqual(head.diameter, shoulder.diameter)
+                    XCTAssertGreaterThanOrEqual(head.ballOpacity, 0.6)
+                    XCTAssertLessThan(head.ballOpacity, 1)
+                    XCTAssertEqual(marker(5).ballOpacity, 1)
+                    XCTAssertGreaterThan(marker(48).diameter, head.diameter)
+                    XCTAssertGreaterThan(marker(70).diameter, marker(48).diameter)
+                }
+            }
+        }
+        let preparation = FieldReplayPreparation(replay: replay, sprites: sprites, layout: .portrait)
+        let images = await preparation.images(for: replay.eventID)
+        let scene = InplayFieldScene(replay: replay, sprites: sprites, prepared: try XCTUnwrap(images),
+            scoreText: "0 : 0", stadium: StadiumIdentity(homeTeamID: "pro-stars"), layout: .portrait)
+        await scene.preload()
+        for time in [t, play.pickupAt, play.releaseAt + 0.25, t] {
+            scene.setPreviewTime(time)
+            let point = replay.ballPoint(time: time, size: scene.size, leftIndex: nil, swingLeft: nil)
+            XCTAssertEqual(scene.ballPosition.x, point.x, accuracy: 0.001)
+            XCTAssertEqual(scene.ballPosition.y, scene.size.height - point.y, accuracy: 0.001)
+            XCTAssertTrue(scene.ballVisible)
+            if time == t || time == play.pickupAt { XCTAssertLessThan(scene.ballDiameter, 2) }
+        }
+    }
+
+    func testFirstBaseLaneSeparatesTheBatterWithoutMovingTheBagOrOtherPlays() throws {
+        var sprites = FieldReplaySprites(appearance: PlayerAppearance(), jerseyNumber: 24,
+            ownPosition: nil, throwingHand: "right", ownTeamFielding: false)
+        for play in try [runningPlay(.pickoff), runningPlay(.rundown), runningPlay(.steal), clubTag()] {
+            let cast = sprites.actors(play, time: play.controlAt, reduced: false, finished: false)
+            XCTAssertFalse(cast.contains { $0.motion.usesFirstBaseLane })
+        }
+        for scenario in [FieldVerificationScenario.single, .groundOut, .doublePlay, .doubleHit, .throwError] {
+            let original = try scenario.make(ownBatter: true)
+            let play = try JSONDecoder().decode(MatchDetailedPlay.self, from: JSONEncoder().encode(original))
+            let index = try XCTUnwrap(play.runners.firstIndex { $0.from == 0 })
+            for left in [false, true] {
+                sprites.cast.batterLeft = left
+                for reduced in [true, false] {
+                    for size in [CGSize(width: 320, height: 480), InplayFieldLayout.wide.sceneSize] {
+                        checkLane(play, scenario: scenario, index: index, sprites: sprites, reduced: reduced, size: size)
+                    }
+                }
+            }
+            XCTAssertEqual(original, play)
+        }
+    }
+
+    private func checkLane(_ play: MatchDetailedPlay, scenario: FieldVerificationScenario, index: Int,
+                           sprites: FieldReplaySprites, reduced: Bool, size: CGSize) {
+        let batter = play.runners[index]
+        let arrival = batter.arrival(at: 1) ?? batter.arrival
+        let force = scenario == .single || scenario == .groundOut || scenario == .doublePlay
+        var previous: CGPoint?
+        for tick in 0...60 {
+            let time = arrival * Double(tick) / 60
+            let cast = sprites.actors(play, time: time, reduced: reduced, finished: false)
+            for actor in cast where actor.kind != "runner" {
+                XCTAssertEqual(InplayFieldProjection.firstBaseOffset(actor, size: size), .zero)
+            }
+            let actor = cast[play.fielders.count + index]
+            let offset = InplayFieldProjection.firstBaseOffset(actor, size: size)
+            XCTAssertEqual(actor.motion.usesFirstBaseLane, force, scenario.rawValue)
+            if !force || tick == 0 { XCTAssertEqual(offset, .zero) }
+            if scenario != .single { continue }
+            let foot = InplayFieldProjection.point(actor.point, size: size)
+            let x = foot.x + offset.x
+            let y = foot.y + offset.y
+            if let previous {
+                XCTAssertGreaterThanOrEqual(x + 0.01, previous.x)
+                XCTAssertLessThanOrEqual(y, previous.y + 0.01)
+            }
+            previous = CGPoint(x: x, y: y)
+            let unit = InplayFieldProjection.actorScale(actor.point, size: size)
+            XCTAssertLessThan(x + 12 * unit, size.width)
+            if tick == 60 {
+                XCTAssertEqual(actor.point, DetailedFieldRules.bases[1])
+                XCTAssertGreaterThan(offset.x, 8 * unit)
+                XCTAssertLessThan(offset.y, 2 * unit)
+                if !reduced {
+                    XCTAssertEqual(actor.motion.hitRun?.index, 56)
+                    // Inside heel of the planted v09 sample is 14 source pixels left of the pivot.
+                    let heel = x - 14 * HitRunArt.rect(foot: .zero, scale: unit).width / 160
+                    XCTAssertGreaterThan(heel, foot.x)
+                    XCTAssertLessThan(heel - foot.x, 4 * unit)
+                }
+            }
+        }
+    }
+}

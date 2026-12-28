@@ -72,7 +72,7 @@ import SwiftUI
         let width, opacity: Double
     }
     let ground: CGPoint
-    let diameter, arc, shadow: Double
+    let diameter, rimRadius, ballOpacity, arc, shadow: Double
     let strokes: [Stroke]
     static let halo: CGPath = {
         let path = CGMutablePath()
@@ -90,12 +90,28 @@ import SwiftUI
         let shadowEnd: Double
         var pocket = 0.0
         var outfieldOverlap = 0.0
+        var flyOverlap = 0.0
+        var faceOverlap = 0.0
         switch replay {
         case .field(let play):
             shadowEnd = .infinity
-            // Keep a distant glove readable when the tracking marker covers the fielder.
-            // Fade back to the usual marker as the throw leaves their hands.
-            if (6...8).contains(play.fielder), actors.indices.contains(play.fielder),
+            // The ball can cross a different outfielder on the way down. Feather
+            // over the projected cap-to-cleat span, including a catch with no throw.
+            if play.battedBall?.kind.airborne == true || play.fly != nil {
+                for index in 6...8 where actors.indices.contains(index) {
+                    let point = actors[index].point
+                    let foot = InplayFieldProjection.point(point, size: size)
+                    let unit = InplayFieldProjection.actorScale(point, size: size)
+                    let height = (foot.y - ball.y) / unit
+                    let across = (foot.x - ball.x) / unit
+                    let distance = hypot(across, height - min(25, max(2, height)))
+                    // Let the eyes show through only while the ball crosses the cap and face.
+                    let face = min(1, max(0, (9 - hypot(across, height - 19)) / 5))
+                    faceOverlap = max(faceOverlap, face * face * (3 - 2 * face))
+                    let near = min(1, max(0, (32 - distance) / 21))
+                    flyOverlap = max(flyOverlap, near * near * (3 - 2 * near))
+                }
+            } else if (6...8).contains(play.fielder), actors.indices.contains(play.fielder),
                time < play.releaseAt + 0.18 {
                 let point = actors[play.fielder].point
                 let foot = InplayFieldProjection.point(point, size: size)
@@ -135,12 +151,12 @@ import SwiftUI
         }
         return Self(size: size, ball: ball, ground: ground, path: path, overlap: overlap,
                     remaining: (span?.upperBound ?? time) - time, reduced: reduced, shadowTime: shadowEnd - time,
-                    pocket: pocket, outfieldOverlap: outfieldOverlap)
+                    pocket: pocket, outfieldOverlap: outfieldOverlap, flyOverlap: flyOverlap, faceOverlap: faceOverlap)
     }
 
     init(size: CGSize, ball: CGPoint, ground: CGPoint, path: [CGPoint], overlap: Double = 0,
          remaining: Double, reduced: Bool, shadowTime: Double = .infinity, pocket: Double = 0,
-         outfieldOverlap: Double = 0) {
+         outfieldOverlap: Double = 0, flyOverlap: Double = 0, faceOverlap: Double = 0) {
         self.ground = ground
         func unit(_ value: Double) -> Double { min(1, max(0, value)) }
         let scale = max(0.8, min(size.width, size.height) / 400)
@@ -149,16 +165,21 @@ import SwiftUI
         let fence = size.height > size.width ? 0.42 : 0.35
         let contrast = max(unit((lift - 0.42) / 0.58), unit((fence - depth) / 0.085), overlap)
         let fade = reduced ? 0 : unit(remaining / 0.16)
-        arc = contrast * fade * (1 - outfieldOverlap)
-        diameter = (7.6 + 1.3 * unit((0.64 - depth) / 0.28) + lift)
+        let emphasis = fade * (1 - flyOverlap)
+        arc = contrast * emphasis * (1 - outfieldOverlap)
+        let marker = (7.6 + 1.3 * unit((0.64 - depth) / 0.28) + lift)
             * scale * (1 - 0.38 * pocket) * (1 - 0.64 * outfieldOverlap)
+        let dot = (1.45 - 0.35 * faceOverlap) * scale
+        diameter = marker + (dot - marker) * flyOverlap
+        ballOpacity = 1 - 0.4 * faceOverlap
+        rimRadius = diameter / 2 + 0.65 - 0.40 * flyOverlap
         shadow = (0.56 - 0.30 * lift) * unit(min(shadowTime, remaining) / 0.12)
-        guard fade > 0, let past = path.first else { strokes = []; return }
+        guard emphasis > 0, let past = path.first else { strokes = []; return }
         let speed = unit((hypot(ball.x - past.x, ball.y - past.y) / scale - 5) / 7)
         guard speed > 0 else { strokes = []; return }
         strokes = zip(path.reversed(), path.reversed().dropFirst()).enumerated().map { index, pair in
             let taper = 1 - Double(index) / 4
-            return Stroke(from: pair.0, to: pair.1, width: 4.4 * scale * taper, opacity: 0.91 * fade * speed * taper)
+            return Stroke(from: pair.0, to: pair.1, width: 4.4 * scale * taper, opacity: 0.91 * emphasis * speed * taper)
         }
     }
 
@@ -177,14 +198,16 @@ import SwiftUI
         }
         var local = context
         local.translateBy(x: ball.x, y: ball.y)
-        let r = diameter / 2 + 0.65
-        local.fill(Path(ellipseIn: CGRect(x: -r, y: -r, width: 2*r, height: 2*r)), with: .color(GameTheme.navy))
+        let r = rimRadius
+        local.fill(Path(ellipseIn: CGRect(x: -r, y: -r, width: 2*r, height: 2*r)), with: .color(GameTheme.navy.opacity(ballOpacity)))
         if arc > 0 {
             local.scaleBy(x: (r + 2.2) / 7, y: (r + 2.2) / 7)
             local.stroke(Path(Self.halo), with: .color(GameTheme.navy.opacity(arc)), style: StrokeStyle(lineWidth: 3, lineCap: .round))
             local.stroke(Path(Self.halo), with: .color(GameTheme.gold.opacity(arc)), style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
         }
-        PixelBaseball.draw(in: context, at: ball, diameter: diameter)
+        var dot = context
+        dot.opacity *= ballOpacity
+        PixelBaseball.draw(in: dot, at: ball, diameter: diameter)
     }
 }
 

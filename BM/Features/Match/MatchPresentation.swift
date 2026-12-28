@@ -1471,6 +1471,7 @@ struct FieldSpriteMotion {
     var receivePose:FieldReceivePose = .reach
     var bagPose: FieldBagPose?
     var platePose: FieldPlatePose?
+    var usesFirstBaseLane = false
     var plateApproach = 0.0
     var plateToeReach = 0.0
     var homeOpacity = 1.0
@@ -1769,6 +1770,12 @@ enum FieldSpriteAnimation {
         var result=RunnerSample(point:point,motion:runnerMotion(legs,time:time,point:point,reduced:reduced,starting:starting))
         guard !awarded else {return result}
         result.motion.breakFrame = step
+        // A force can stop the batter short of the bag. Keep that endpoint and
+        // leave tag plays, pickoffs and rounding first on their original paths.
+        result.motion.usesFirstBaseLane = runner.from == 0 && runner.destination == 1 &&
+            play.misplay == nil && play.special == nil && play.appeal == nil &&
+            play.runningEvent == nil && play.pitchEvent == nil &&
+            ((play.targetBase == 1 && play.targetRunner == 0 && play.force) || play.secondThrow != nil)
         let reachesBase=runner.destination>0 && runner.destination<DetailedFieldRules.bases.count && runner.nodes.last?.point == DetailedFieldRules.bases[runner.destination]
         if runner.destination == 4, let last = legs.last, last.0.point == DetailedFieldRules.bases[3],
            reachesBase || runner.out, play.special == nil, play.appeal == nil, play.runningEvent == nil {
@@ -2376,6 +2383,25 @@ enum InplayFieldProjection {
         }
         return CGPoint(x:horizontal*size.width,y:vertical*size.height)
     }
+    // Swing the batter out to the foul side before the two silhouettes meet.
+    // The inside cleat crosses the outside corner. The receiver keeps the mitt
+    // and the inside corner, and the replay still tracks the recorded foot.
+    static func firstBaseOffset(_ actor: FieldReplaySprites.Actor, size: CGSize) -> CGPoint {
+        guard actor.motion.usesFirstBaseLane else { return .zero }
+        let unit = actorScale(actor.point, size: size)
+        let bag = point(DetailedFieldRules.bases[1], size: size)
+        let approach = max(0, (bag.x - point(actor.point, size: size).x) / unit)
+        // The wide baseline is shallower. Ease out earlier and limit the
+        // downward shift so the runner never appears to backtrack toward home.
+        let portrait = size.height > size.width
+        let start = portrait ? 46.0 : 52.0
+        let turn = portrait ? 14.0 : 21.0
+        let phase = min(1, max(0, (start - approach) / (start - turn)))
+        let lane = phase * phase * (3 - 2 * phase) * unit
+        let depth = portrait ? 0.38 : 0.27
+        return CGPoint(x: (8.9 + 0.94 * approach) * lane, y: (1 + depth * approach) * lane)
+    }
+
     static func actorScale(_ p:FieldPoint,size:CGSize) -> Double {
         // 와이드 원화의 먼 외야수는 전광판 앞을 가리지 않도록 같은 원근 깊이로 축소한다.
         size.width/310*(1.12-0.70*min(1,max(0,p.y)/80))
@@ -3429,12 +3455,15 @@ struct DetailedFieldReplayBoard:View {
                     let defenseOwn=ownTeamFielding ?? !play.ownBatter
                     let actors=sprites.actors(play,time:time,reduced:reduced,finished:finished,backupRoutes:backupRoutes)
                     for actor in actors.sorted(by: { FieldReplaySprites.depth($0) > FieldReplaySprites.depth($1) }) {
-                        if sprites.drawHitRun(actor, in: context, size: size) { continue }
-                        let raster=FieldRasterArt.draw(in:context,at:point(actor.point),scale:InplayFieldProjection.actorScale(actor.point,size:size),motion:InplayFieldProjection.motion(actor.motion,at:actor.point,size:size),kind:actor.kind,
+                        var layer = context
+                        let lane = InplayFieldProjection.firstBaseOffset(actor, size: size)
+                        if lane != .zero { layer.translateBy(x: lane.x, y: lane.y) }
+                        if sprites.drawHitRun(actor, in: layer, size: size) { continue }
+                        let raster=FieldRasterArt.draw(in:layer,at:point(actor.point),scale:InplayFieldProjection.actorScale(actor.point,size:size),motion:InplayFieldProjection.motion(actor.motion,at:actor.point,size:size),kind:actor.kind,
                             kit:actor.teamOwn ? ownKit:opponent,skin:actor.colors.skin,
                             hair:actor.colors.hair,number:actor.number,
                             left:actor.own && throwingHand == "left",selected:actor.own,out:actor.out,style:actor.teamOwn ? appearance.uniformStyle:appearance.opponentUniformStyle,prepared:prepared,cut:actor.colors.cut)
-                        if !raster {FieldActorArt.draw(in:context,at:point(actor.point),scale:InplayFieldProjection.actorScale(actor.point,size:size),motion:InplayFieldProjection.motion(actor.motion,at:actor.point,size:size),
+                        if !raster {FieldActorArt.draw(in:layer,at:point(actor.point),scale:InplayFieldProjection.actorScale(actor.point,size:size),motion:InplayFieldProjection.motion(actor.motion,at:actor.point,size:size),
                             kit:actor.teamOwn ? ownKit:opponent,skin:actor.colors.skin,
                             hair:actor.colors.hair,number:actor.number,
                             left:actor.own && throwingHand == "left",selected:actor.own,out:actor.out)}
@@ -4438,6 +4467,7 @@ enum InplayFairCamera {
         play.runningEvent == nil && play.fly == nil && play.secondThrow == nil && play.relay == nil && play.misplay == nil && (play.battedBall == nil || play.battedBall?.kind == .ground)
     }
     @MainActor private final class ActorNode {
+        let artwork = SKNode()
         let root=SKNode(),body=SKSpriteNode(),shadow=SKShapeNode(ellipseOf:CGSize(width:14,height:3)),selection=SKShapeNode(ellipseOf:CGSize(width:16,height:4))
         let dust=(0..<3).map {_ in SKSpriteNode(color:UIColor(red:0.76,green:0.60,blue:0.38,alpha:1),size:CGSize(width:2,height:1))}
         var textureID: FieldRasterArt.Request.TextureID?
@@ -4449,9 +4479,10 @@ enum InplayFairCamera {
             shadow.fillColor=UIColor.black.withAlphaComponent(0.25);shadow.strokeColor = .clear;shadow.position.y = -0.5
             selection.fillColor = .clear;selection.strokeColor=UIColor(GameTheme.gold);selection.lineWidth=1
             shadow.zPosition = -3;selection.zPosition = -2
-            root.addChild(shadow);root.addChild(selection)
-            for node in dust {node.zPosition = -1;node.anchorPoint=CGPoint(x:0,y:1);root.addChild(node)}
-            root.addChild(body)
+            root.addChild(artwork)
+            artwork.addChild(shadow);artwork.addChild(selection)
+            for node in dust {node.zPosition = -1;node.anchorPoint=CGPoint(x:0,y:1);artwork.addChild(node)}
+            artwork.addChild(body)
             #if DEBUG
             contact.fillColor = .clear;contact.strokeColor=UIColor(GameTheme.gold);contact.lineWidth=1;contact.zPosition=3;contact.isHidden=true;root.addChild(contact)
             #endif
@@ -4884,7 +4915,9 @@ enum InplayFairCamera {
         ballShadow.isHidden = ball.isHidden || look.shadow <= 0
         ballShadow.alpha = look.shadow
         ballShadow.setScale(look.diameter / 6)
-        let radius = look.diameter / 2 + 0.65
+        ball.alpha = look.ballOpacity
+        rim.alpha = look.ballOpacity
+        let radius = look.rimRadius
         rim.position = ball.position
         rim.isHidden = ball.isHidden
         rim.setScale(radius)
@@ -4918,6 +4951,8 @@ enum InplayFairCamera {
             let node=actors[index],scale=InplayFieldProjection.actorScale(actor.point,size:size)
             let motion=InplayFieldProjection.motion(actor.motion,at:actor.point,size:size)
             node.root.position=convertPoint(InplayFieldProjection.point(actor.point,size:size));node.root.zPosition=1000-FieldReplaySprites.depth(actor)+Double(index)*0.0001;node.root.alpha = motion.opacity(retired: actor.out)
+            let lane = InplayFieldProjection.firstBaseOffset(actor, size: size)
+            node.artwork.position = CGPoint(x: lane.x, y: -lane.y)
             node.shadow.setScale(scale);node.selection.setScale(scale);node.selection.isHidden = !actor.own
             let left=actor.own && sprites.throwingHand == "left"
             if let frame = motion.hitRun, let sprite = sprites.art(actor, frame: frame) {
@@ -4989,7 +5024,12 @@ enum InplayFairCamera {
     var ballDiameter: CGFloat { ball.size.width }
     var actorIDs:[ObjectIdentifier] {actors.map {ObjectIdentifier($0.root)}}
     var actorPositions:[CGPoint] {actors.map {$0.root.position}}
-    var actorFrames:[CGRect] {actors.filter {!$0.root.isHidden}.map {$0.body.frame.offsetBy(dx:$0.root.position.x,dy:$0.root.position.y)}}
+    var actorFrames: [CGRect] {
+        actors.filter { !$0.root.isHidden }.map {
+            $0.body.frame.offsetBy(dx: $0.root.position.x + $0.artwork.position.x,
+                                  dy: $0.root.position.y + $0.artwork.position.y)
+        }
+    }
     var ballPosition:CGPoint {ball.position}
     var ballVisible:Bool {!ball.isHidden}
     var resultVisible:Bool {!result.isHidden}

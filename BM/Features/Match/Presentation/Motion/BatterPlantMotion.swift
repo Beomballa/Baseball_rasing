@@ -280,7 +280,10 @@ struct HitRunFrame: Equatable {
         let window = delta < 0 ? approach : stepTime
         let corner = runner.destination > 1 ? max(0, 1 - abs(delta) / window) : 0
         let cadence = elapsed * (1 - 0.42 * corner * corner)
-        let phase = cadence * cycles / (touch - drop - launch) + 0.09
+        // Use the existing inside-foot plant (frame 56) at first. Distribute
+        // the quarter stride across the run, keeping the launch and touch times.
+        let inside = motion.usesFirstBaseLane && !runner.out ? 0.25 : 0.0
+        let phase = cadence * (cycles - inside) / (touch - drop - launch) + 0.09 - inside
         let step = Int((phase - floor(phase)) * 16)
         let startFrame: Int
         let turn = min(0.24, stepTime)
