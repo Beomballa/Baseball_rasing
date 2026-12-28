@@ -2799,13 +2799,104 @@ import CryptoKit
                 XCTAssertEqual(motion(contact - 0.40).plateApproach, 0.5, accuracy: 0.001)
                 XCTAssertEqual(motion(contact).plateApproach, 1, accuracy: 0.001)
                 let step = try XCTUnwrap(FieldRasterArt.samples(motion(contact), kind: "runner", left: false).first)
-                XCTAssertEqual(step.bodyOffset(for: motion(contact)).x, -6.5, accuracy: 0.001)
+                if [0, 1, 4].contains(index) {
+                    XCTAssertEqual(step.frame.action, "slide8")
+                    XCTAssertLessThanOrEqual(step.bodyOffset(for: motion(contact)).x, 0)
+                } else {
+                    XCTAssertEqual(step.bodyOffset(for: motion(contact)).x, -6.5, accuracy: 0.001)
+                }
                 XCTAssertEqual(motion(contact + 0.10).homeOpacity, 1)
                 XCTAssertEqual(motion(contact + 0.27).homeOpacity, reduced ? 0 : 0.5, accuracy: 0.001)
                 XCTAssertEqual(motion(play.duration).homeOpacity, 0)
                 XCTAssertEqual(motion(contact).homeOpacity, 1)
             }
             XCTAssertEqual(board.visibleRuns(at: contact), runs)
+        }
+    }
+
+    func testHomeTagSeparatesVisibleUpperBodiesAndKeepsTheGloveAtTheLeg() throws {
+        // Measure ink above the knees. The lower band must stay free for the tag.
+        func upperEdge(_ pose: FieldSpriteMotion, runner: Bool, left: Bool) throws -> Double {
+            let sample = try XCTUnwrap(FieldRasterArt.samples(pose, kind: runner ? "runner" : "catcher", left: left).first)
+            let image = try XCTUnwrap(FieldRasterArt.image(sample, kit: 0x174469, skin: 0xb67945, hair: 0x251928,
+                                                          number: 27, back: false)?.cgImage)
+            let data = try XCTUnwrap(image.dataProvider?.data)
+            let pixels = try XCTUnwrap(CFDataGetBytePtr(data))
+            XCTAssertEqual(image.bitsPerPixel, 32)
+            let anchor = sample.frame.pivot
+            let offset = sample.bodyOffset(for: pose)
+            var edge = runner ? -Double.infinity : Double.infinity
+            for y in 0..<image.height where (Double(y) - anchor[1]) * sample.unit + offset.y < -7 {
+                for x in 0..<image.width where pixels[y * image.bytesPerRow + 4 * x + 3] > 127 {
+                    let u = (Double(x) - anchor[0]) * sample.unit * (sample.mirrored ? -1 : 1) + offset.x
+                    edge = runner ? max(edge, u) : min(edge, u)
+                }
+            }
+            XCTAssertTrue(edge.isFinite)
+            return edge
+        }
+
+        for play in [flyToPlate(70), flyToPlate(60), grounderToPlate(loaded: false)] {
+            let original = try JSONEncoder().encode(play)
+            let runner = try XCTUnwrap(play.runners.first { $0.from == play.targetRunner })
+            let contact = runner.retiredAt ?? runner.arrival
+            for layout in [InplayFieldLayout.portrait, .wide] {
+                let size = layout.sceneSize
+                let home = DetailedFieldRules.bases[4]
+                let base = InplayFieldProjection.point(home, size: size)
+                let scale = InplayFieldProjection.actorScale(home, size: size)
+                for reduced in [false, true] {
+                    for time in [contact - 0.03, contact, contact + 0.06, contact + 0.14] {
+                        let sample = FieldSpriteAnimation.runner(runner, play: play, time: time, reduced: reduced)
+                        XCTAssertEqual(sample.point, FieldNode.sample(runner.nodes, at: time))
+                        let attack = InplayFieldProjection.motion(sample.motion, at: sample.point, size: size)
+                        let catcher = FieldSpriteAnimation.motion(play, index: 1, time: time)
+                        let foot = InplayFieldProjection.point(sample.point, size: size)
+                        let u = InplayFieldProjection.actorScale(sample.point, size: size)
+                        let helmet = foot.x + u * (try upperEdge(attack, runner: true, left: false))
+                        for left in [false, true] {
+                            let mask = base.x + scale * (try upperEdge(catcher, runner: false, left: left))
+                            XCTAssertLessThan(helmet, mask, "\(time) / \(layout) / left \(left)")
+                            if time == contact, sample.point == home, catcher.platePose == .plateHold {
+                                let mitt = try XCTUnwrap(FieldRasterArt.contact(catcher, kind: "catcher", left: left, hand: false))
+                                let slide = try XCTUnwrap(FieldRasterArt.samples(attack, kind: "runner", left: false).first)
+                                XCTAssertEqual(slide.bodyOffset(for: attack).x, mitt.x, accuracy: 1)
+                                XCTAssertGreaterThan(mitt.y, -5)
+                            }
+                        }
+                    }
+                }
+            }
+            XCTAssertEqual(try JSONDecoder().decode(MatchDetailedPlay.self, from: original), play)
+        }
+    }
+
+    func testHomeSlideUsesOnlyTheTargetedTagAndPreparesMovingAndFrozenPoses() async throws {
+        let play = flyToPlate(70)
+        let runner = try XCTUnwrap(play.runners.first { $0.from == play.targetRunner })
+        let replay = InplayReplay.field(play)
+        let sprites = FieldReplaySprites(appearance: .creationDefault, jerseyNumber: 27, ownPosition: "C",
+                                         throwingHand: "left", ownTeamFielding: true)
+        let routes = replay.backupRoutes
+        let requests = await sprites.timelineRequests(for: replay, layout: .portrait, backupRoutes: routes)
+        let keys = try XCTUnwrap(requests)
+        for step in 0...8 {
+            let time = runner.arrival - (8 - Double(step)) * 0.34 / 8 + 0.001
+            let normal = FieldSpriteAnimation.runner(runner, play: play, time: time)
+            let reduced = FieldSpriteAnimation.runner(runner, play: play, time: time, reduced: true)
+            XCTAssertEqual(normal.motion.slideFrame, step)
+            XCTAssertEqual(reduced.motion.slideFrame, 8)
+            XCTAssertEqual(normal.point, reduced.point)
+            let still = await sprites.requests(forStill: replay, at: time, layout: .portrait, backupRoutes: routes)
+            let frames = try XCTUnwrap(still).filter { $0.value.frame.file == "runner-slide-v1.png" }
+            XCTAssertEqual(Set(frames.values.map { $0.frame.action }), Set(["slide\(step)", "slide8"]))
+            XCTAssertTrue(Set(frames.keys).isSubset(of: keys.keys))
+        }
+        for other in [grounderToPlate(loaded: true), flyToPlate(50, relay: true)] {
+            let lead = try XCTUnwrap(other.runners.first { $0.from == 3 })
+            let sample = FieldSpriteAnimation.runner(lead, play: other, time: lead.arrival)
+            XCTAssertNil(sample.motion.slideFrame)
+            XCTAssertEqual(sample.motion.plateToeReach, 0)
         }
     }
 

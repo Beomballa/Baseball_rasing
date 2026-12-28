@@ -134,7 +134,7 @@ enum MatchArt {
             // Transfer the pivot to the front cleat on the approach from third.
             // The torso stays on the third-base side even when both feet share home.
             if motion.plateApproach > 0 {
-                offset.x += (-6.5 - offset.x) * motion.plateApproach
+                offset.x += (-6.5 - offset.x) * motion.plateApproach + motion.plateToeReach
             }
             return offset
         }
@@ -1360,6 +1360,7 @@ struct FieldSpriteMotion {
     var bagPose: FieldBagPose?
     var platePose: FieldPlatePose?
     var plateApproach = 0.0
+    var plateToeReach = 0.0
     var homeOpacity = 1.0
 
     func opacity(retired: Bool) -> Double {
@@ -1664,6 +1665,26 @@ enum FieldSpriteAnimation {
             if approach > 0, time > contact - approach {
                 let p = min(1, (time - (contact - approach)) / approach)
                 result.motion.plateApproach = p * p * (3 - 2 * p)
+            }
+            // The tag comes from the first-base side. Show the slide in profile
+            // so only the leading leg enters the mitt, including on a frozen replay.
+            let slide = min(0.34, approach)
+            if slide > 0, time >= contact - slide, play.receiver == 1, play.targetBase == 4,
+               runner.from == play.targetRunner, play.secondThrow == nil, play.releaseAt > play.pickupAt,
+               FieldPlatePose.atHome(play, runner: runner, time: play.controlAt) == .plateHold {
+                let progress = min(1, max(0, 1 + (time - contact) / slide))
+                result.motion.facing = .east
+                result.motion.runnerPose = .slide
+                result.motion.runnerStride = nil
+                result.motion.runnerCompression = 0
+                result.motion.breakFrame = nil
+                result.motion.reducedArrival = reduced
+                result.motion.arrivalProgress = progress
+                result.motion.slideFrame = reduced ? 8 : Int(progress * 8)
+                // Slide 8 is anchored at the toe. A retirement short of home
+                // already leaves space between that anchor and the catcher.
+                let shortfall = last.1.point.distance(to: DetailedFieldRules.bases[4])
+                result.motion.plateToeReach = progress * (1.7 + min(4.8, shortfall * 3.2))
             }
             if time >= contact {
                 let age = time - contact
@@ -2884,7 +2905,7 @@ private struct InplayGraphicOverlay<Content:View>:View {
                     }
                     if motion.slideFrame != nil {
                         var still = motion
-                        still.slideFrame = nil
+                        still.slideFrame = motion.plateApproach > 0 ? 8 : nil
                         still.breakFrame = nil
                         still.reducedArrival = true
                         samples += FieldRasterArt.samples(still, kind: actor.kind, left: left)

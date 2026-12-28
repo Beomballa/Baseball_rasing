@@ -4642,3 +4642,36 @@ extension ManagerBattingSidePresentationTests {
         }
     }
 }
+
+extension ManagerBattingSidePresentationTests {
+    func testSavedTagAtHomeShowsTheRetirementAndManagerPlayOnTheOriginalClock() async throws {
+        let out = DetailedFieldRules.resolveFly(half: 0, order: 0, landing: .init(x: 10, y: 89.4), flight: 5.5,
+            runners: [nil, nil, FieldRunnerProfile(speed: 60)], batter: FieldRunnerProfile(speed: 60),
+            outs: 0, stats: nil, defending: true, ownBatter: false, relayEnabled: false)
+        try out.validate()
+        XCTAssertTrue(out.out)
+        try await recordSequence("home-out", play: out, index: out.receiver, anchor: out.controlAt, fps: 60)
+
+        let template = try game(recorded: true)
+        for seed in 17...48 {
+            var live = try ManagerMatchEngine.make(fixture: template.fixture, home: template.home,
+                away: template.away, rules: ManagerMatchRules(maximumInnings: 9), seed: UInt64(seed))
+            for _ in 0..<240 where !live.complete {
+                try ManagerMatchEngine.advancePlateAppearance(&live, capturePresentation: true)
+                guard let play = live.events.last?.presentation?.play, play.targetBase == 4,
+                      play.receiver == 1, !play.force,
+                      FieldSpriteAnimation.motion(play, index: 1, time: play.controlAt).platePose == .plateHold,
+                      let runner = play.runners.first(where: { $0.from == play.targetRunner }),
+                      runner.destination == 4, let end = runner.nodes.last, end.point.distance(to: DetailedFieldRules.bases[4]) < 1
+                else { continue }
+                let saved = try JSONDecoder().decode(ManagerMatchGame.self, from: JSONEncoder().encode(live))
+                try saved.validate()
+                let restored = try XCTUnwrap(saved.events.last?.presentation?.play)
+                try await recordSequence("home-manager", play: restored, index: 1, anchor: restored.controlAt, fps: 60)
+                XCTAssertEqual(saved, live)
+                return
+            }
+        }
+        XCTFail("Missing recorded home tag")
+    }
+}
