@@ -356,7 +356,8 @@ struct CareerGameView: View {
         for base in 1...3 {
             let occupied = !match.completed && (match.bases[base - 1] || (base == 2 && automatic))
             scene.setLead(occupied ? match.runnerProfiles?[base - 1] : nil, base: base,
-                          battingOwn: match.offense, appearance: renderAppearance, number: player.jerseyNumber)
+                          battingOwn: match.offense, appearance: renderAppearance, number: player.jerseyNumber,
+                          reserved: base == 1 && match.running?.reservation != nil)
         }
     }
     private func prepareFieldAssets() {
@@ -526,7 +527,10 @@ struct CareerGameView: View {
             runningRetry = nil; error = nil; runningCountdown = 5
             if let event = MatchRunningEvent.committedAction(previous: committed.previous, updated: updated) {
                 openRunningEvent(event, match: updated)
-            } else { scene.cancelDelivery() }
+            } else {
+                scene.cancelDelivery()
+                updatePitchRunners()
+            }
         } catch {
             runningRetry = command
             self.error = error.localizedDescription

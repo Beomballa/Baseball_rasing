@@ -79,6 +79,78 @@ struct BallparkMotion {
     }
 }
 
+/// A secondary lead depends on the pitch clock and occupancy, never the next result.
+/// Offsets use a top-left origin. The centre-field camera reverses both axes.
+struct BaseLead {
+    let base: Int
+    let step: Double
+    let bend: Double
+
+    init(_ base: Int, windup: Double, flight: Double = 0, reserved: Bool = false) {
+        self.base = base
+        func ease(_ t: Double) -> Double {
+            let p = min(1, max(0, t))
+            return p * p * (3 - 2 * p)
+        }
+        let load = abs(BallparkMotion(windup).lead(base))
+        let stride = ease((windup - 0.09 * Double(base)) / 0.69) * (1 - ease(flight))
+        let ready = base == 1 && reserved
+        step = ready ? 1 + 0.5 * stride : stride
+        bend = 0.08 + 0.045 * load + 0.025 * step
+    }
+
+    var stance: FieldSpriteMotion {
+        var pose = FieldSpriteAnimation.lead(at: base)
+        pose.runnerCompression = bend
+        return pose
+    }
+
+    var advance: CGPoint {
+        switch base {
+        case 1: CGPoint(x: -1, y: -0.30)
+        case 2: CGPoint(x: -1, y: 0.32)
+        default: CGPoint(x: 1, y: 0.54)
+        }
+    }
+
+    func coverIndex(in positions: [FieldPoint]) -> Int {
+        guard base == 2 else { return base == 1 ? 2 : 4 }
+        let bag = DetailedFieldRules.bases[2]
+        return positions[3].distance(to: bag) <= positions[5].distance(to: bag) ? 3 : 5
+    }
+
+    /// With a shifted corner or middle infielder, keep the lead on the same side
+    /// of that player for the entire pitch, including a seek straight to release.
+    func fieldOffset(in positions: [FieldPoint], size: CGSize) -> CGPoint {
+        let bag = InplayFieldProjection.point(DetailedFieldRules.bases[base], size: size)
+        let normal = base == 2 ? 0.045 : 0.066
+        let stride = base == 2 ? 0.010 : 0.015
+        var start = normal
+        for index in 2...5 {
+            let foot = InplayFieldProjection.point(positions[index], size: size)
+            let lateral = (foot.x - bag.x) * advance.x / size.width
+            let depth = (foot.y - bag.y) / size.width
+            if abs(depth - start * advance.y) < 0.055,
+               lateral > start - 0.048, lateral < start + stride + 0.048 {
+                start = lateral > 0.09 ? min(start, lateral - stride - 0.048) : lateral + 0.048
+            }
+        }
+        let distance = size.width * (start + stride * step)
+        return CGPoint(x: advance.x * distance, y: advance.y * distance)
+    }
+
+    /// The first and third basemen shade the inside corner. Only one middle
+    /// infielder checks second. Exact tactical placements keep their anchors.
+    func coverOffset(in positions: [FieldPoint], size: CGSize) -> CGPoint {
+        let index = coverIndex(in: positions)
+        guard positions[index] == DetailedFieldRules.positions[index] else { return .zero }
+        let foot = InplayFieldProjection.point(positions[index], size: size)
+        let bag = InplayFieldProjection.point(DetailedFieldRules.bases[base], size: size)
+        let weight = (base == 2 ? 0.18 : 0.43) * (1 - 0.55 * step)
+        return CGPoint(x: (bag.x - foot.x) * weight, y: (bag.y - foot.y) * weight)
+    }
+}
+
 /// Both cameras sample the same receipt, including a seek straight into the close-up.
 struct StrikeoutMotion {
     let shock: Double

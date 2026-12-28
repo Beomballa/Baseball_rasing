@@ -1733,13 +1733,16 @@ enum FieldSpriteAnimation {
         let pickoff = play.runningEvent?.kind == .pickoff && runner.from == 1
         let step = reduced ? nil : breakFrame(play, runner: runner, legs: legs, time: time)
         if !awarded, runner.from > 0, waiting {
-            if pickoff {
+            if runner.from == 1, play.runningEvent != nil, let first = legs.first {
+                // Stay low facing the mound until the throw. A steal pushes off
+                // toward second on the first recorded leg, even in a rundown.
                 var stance = lead(at: runner.from)
-                stance.breakFrame = step
-                if !reduced, let first = legs.first, time > play.releaseAt {
-                    let turn = (time - play.releaseAt) / max(0.001, first.0.at - play.releaseAt)
+                let cue = pickoff ? play.releaseAt : max(0, first.0.at - 0.18)
+                if !reduced, time > cue {
+                    let turn = min(1, (time - cue) / max(0.001, first.0.at - cue))
                     stance.facing = .turn(from: stance.facing, to: heading(first), fraction: turn)
-                    stance.runnerCompression += 0.04 * turn
+                    stance.runnerCompression += 0.04 * sin(turn * .pi)
+                    if turn >= 0.33 { stance.breakFrame = step }
                 }
                 return .init(point: point, motion: stance)
             }
@@ -2819,8 +2822,10 @@ private struct InplayGraphicOverlay<Content:View>:View {
                 motion.battery = BatteryTransition.reaction(play, index: index, time: time, motion: motion,
                                                             covering: backup != nil)
             }
-            if !reduced, !finished, time < 0.77, (2...8).contains(index), play.battedBall != nil,
-               play.runningEvent == nil, play.pitchEvent == nil, play.special == nil, play.appeal == nil,
+            let runningCover = play.runningEvent != nil && (index == 2 || index == play.receiver)
+            if !reduced, !finished, time < 0.77, (2...8).contains(index),
+               play.battedBall != nil || (runningCover && time < play.ballAt - 0.20),
+               play.pitchEvent == nil, play.special == nil, play.appeal == nil,
                motion.stage == .ready || motion.stage == .run, motion.defense == nil, motion.bagPose == nil,
                motion.baseReceive == .none, motion.errorPose == .none, motion.throwTransfer == nil,
                (!motion.bracing || backup != nil), !motion.awaitingTransfer, !motion.relayTransfer {

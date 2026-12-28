@@ -134,7 +134,28 @@ import SwiftUI
             if fielder.node.texture !== texture { fielder.node.texture = texture }
         }
     }
-    private var leads: [(node: SKSpriteNode, base: Int, anchor: CGFloat)] = []
+    private var infieldColors: [InplayColors] = []
+    private struct LeadPair {
+        let node: SKSpriteNode
+        let base: Int
+        let anchor: CGPoint
+        let cover: SKSpriteNode?
+        let reserved: Bool
+    }
+    private var leads: [LeadPair] = []
+
+    private func setLeads(windup: Double, flight: Double = 0) {
+        guard livePitch else { return }
+        let camera = role == .batter ? 1.0 : -1.0
+        for pair in leads {
+            let read = BaseLead(pair.base, windup: pitchReduced ? 0 : windup, flight: flight, reserved: pair.reserved)
+            let stride = size.width * (pair.base == 2 ? 0.012 : 0.017) * read.step * camera
+            pair.node.position = CGPoint(x: pair.anchor.x + stride * read.advance.x,
+                                         y: pair.anchor.y - stride * read.advance.y)
+            pair.node.yScale = 1 - read.bend
+            pair.node.zRotation = -0.046 * read.step * read.advance.x * camera
+        }
+    }
 
     func enableLivePitch(reduced: Bool) {
         livePitch = true
@@ -164,9 +185,7 @@ import SwiftUI
         pitcher.zRotation = (role == .pitcher ? -1 : 1) * 0.045 * glance
         pitcher.yScale = 1 - 0.042 * windup.answer
         setFielders(windup: progress)
-        for lead in leads {
-            lead.node.position.x = lead.anchor + (role == .batter ? -1 : 1) * size.width * 0.021 * windup.lead(lead.base)
-        }
+        setLeads(windup: progress)
         if role == .pitcher {
             let center = hand == "left" ? 0.45 : 0.55
             mitt.position = point(center + windup.mitt.x, 0.475 - windup.mitt.y)
@@ -250,6 +269,7 @@ import SwiftUI
                 pitcherRecoveryAt = pitcherRecoveryAt ?? timeline.releaseAt
                 let t = min(1, max(0, (now - timeline.releaseAt) / (timeline.duration * MatchDelivery.contactPhase)))
                 setFielders(windup: 1, flight: t)
+                setLeads(windup: 1, flight: t)
                 let depth = t / (2.4 - 1.4 * t)
                 pitchStage = .flight
                 ball.isHidden = false
@@ -300,6 +320,8 @@ import SwiftUI
     private func advancePitcherFlight(at now: Double) {
         if let flight = pitchFlight {
             let t = min(1, max(0, (now - flight.started) / flight.duration))
+            setFielders(windup: 1, flight: t)
+            setLeads(windup: 1, flight: t)
             if fullBodyPitcher?.usesRefinedDelivery == true { applyContinuousPitcher(progress: 1 + t) }
             let kind = flight.fieldPlay?.battedBall?.kind
             let bunt = flight.foulBunt || kind == .bunt || kind == .buntPop
@@ -515,6 +537,7 @@ import SwiftUI
         livePitch = false
         cheeringSections.removeAll()
         readyFielders.removeAll()
+        infieldColors = ["1B", "2B", "3B"].map { InplayColors(cast.defense[$0]?.appearance) }
         leads.removeAll()
         self.hand = hand
         self.role = role
@@ -812,9 +835,16 @@ import SwiftUI
         setLead(profile, base: 2, battingOwn: battingOwn, appearance: appearance, number: number)
     }
 
-    func setLead(_ profile: FieldRunnerProfile?, base: Int, battingOwn: Bool, appearance: PlayerAppearance, number: Int) {
+    func setLead(_ profile: FieldRunnerProfile?, base: Int, battingOwn: Bool, appearance: PlayerAppearance,
+                 number: Int, reserved: Bool = false) {
         guard (1...3).contains(base) else { return }
-        for lead in leads where lead.base == base { lead.node.removeFromParent() }
+        for lead in leads where lead.base == base {
+            lead.node.removeFromParent()
+            if let cover = lead.cover {
+                cover.removeFromParent()
+                readyFielders.removeAll { $0.node === cover }
+            }
+        }
         leads.removeAll { $0.base == base }
         // The centre-field pitch camera faces the plate. Second base is behind the camera.
         if livePitch && base == 2 && role == .pitcher { return }
@@ -833,46 +863,66 @@ import SwiftUI
         let detail = InplayPixelScale(coverage: height * InplayPixelScale.fieldPixels(size: size, view: view) / image.size.height)
         let node = SKSpriteNode(texture: InplaySpritePixels.source(image).sampled(detail).texture), frame = sample.frame
         node.name = base == 2 ? "automaticRunner-2" : "leadRunner-\(base)"
-        node.yScale = 1 - lead.runnerCompression
         node.anchorPoint = CGPoint(x: frame.pivot[0] / frame.rect[2], y: 1 - frame.pivot[1] / frame.rect[3])
         node.size = CGSize(width: height * frame.rect[2] / frame.rect[3], height: height)
         node.position = role == .batter ? point(0.571, 0.233) : point(0.5, 0.26)
-        if livePitch && base == 2 { node.position = point(0.578, 0.303) }
-        if base != 2 {
-            // In centre-field view the back foot sweeps across the edge of the batting box.
-            node.position = role == .batter ? point(base == 1 ? 0.84 : 0.16, 0.35)
-                : point(base == 1 ? 0.08 : 0.92, 0.64)
+        node.yScale = 1 - lead.runnerCompression
+        var cover: SKSpriteNode?
+        if livePitch {
+            // Leave a sight line to the pitcher's arm between second and its runner.
+            let foot: CGPoint
+            if base == 2 {
+                node.position = point(0.414, 0.31)
+                foot = point(0.61, 0.30)
+            } else if role == .batter {
+                node.position = point(base == 1 ? 0.80 : 0.20, base == 1 ? 0.34 : 0.361)
+                foot = point(base == 1 ? 0.865 : 0.135, 0.349)
+            } else {
+                node.position = point(base == 1 ? 0.109 : 0.891, 0.64)
+                foot = point(base == 1 ? 0.044 : 0.956, 0.626)
+                node.xScale = -1
+            }
+            cover = readyFielder(index: base + 1, foot: foot, height: height,
+                                 colors: infieldColors[base - 1], appearance: appearance, own: !battingOwn)
+            cover?.name = "baseCover-\(base)"
         }
-        leads.append((node, base, node.position.x))
+        leads.append(LeadPair(node: node, base: base, anchor: node.position, cover: cover, reserved: reserved))
         node.zPosition = 2.2; addChild(node)
+        setLeads(windup: 0)
     }
 
 
     private func addBackgroundFielders(appearance: PlayerAppearance, cast: InplayCast) {
         for (index, placement) in [(0.105, 0.295, 0.075), (0.637, 0.245, 0.045), (0.925, 0.295, 0.075)].enumerated() {
             let colors = InplayColors(cast.defense[["LF", "CF", "RF"][index]]?.appearance)
-            let samples = FielderReadiness.frames.compactMap { frame in
-                FieldRasterArt.samples(FielderReadiness.preparing(index + 6, frame: frame), kind: "fielder", left: false).first
-            }
-            let textures = samples.compactMap { sample -> SKTexture? in
-                guard let image = FieldRasterArt.image(sample, kit: appearance.opponentUniformColor,
-                    skin: colors.skin, hair: colors.hair, number: 0, back: false, style: appearance.opponentUniformStyle) else { return nil }
-                let height = size.width * placement.2
-                let detail = InplayPixelScale(coverage: height * InplayPixelScale.fieldPixels(size: size, view: view) / image.size.height)
-                return InplaySpritePixels.source(image).sampled(detail).texture
-            }
-            guard let frame = samples.first?.frame, let texture = textures.first,
-                  textures.count == FielderReadiness.frames.count else { continue }
-            let height = size.width * placement.2
-            let node = SKSpriteNode(texture: texture)
-            node.name = "backgroundFielder-\(index)"
-            node.anchorPoint = CGPoint(x: frame.pivot[0] / frame.rect[2], y: 1 - frame.pivot[1] / frame.rect[3])
-            node.size = CGSize(width: height * frame.rect[2] / frame.rect[3], height: height)
-            node.position = point(placement.0, placement.1)
-            node.zPosition = 2
-            readyFielders.append((node, textures))
-            addChild(node)
+            let node = readyFielder(index: index + 6, foot: point(placement.0, placement.1),
+                                    height: size.width * placement.2, colors: colors, appearance: appearance, own: false)
+            node?.name = "backgroundFielder-\(index)"
         }
+    }
+
+    private func readyFielder(index: Int, foot: CGPoint, height: CGFloat, colors: InplayColors,
+                              appearance: PlayerAppearance, own: Bool) -> SKSpriteNode? {
+        let samples = FielderReadiness.frames.compactMap { frame in
+            FieldRasterArt.samples(FielderReadiness.preparing(index, frame: frame), kind: "fielder", left: false).first
+        }
+        let textures = samples.compactMap { sample -> SKTexture? in
+            guard let image = FieldRasterArt.image(sample, kit: own ? appearance.uniformColor : appearance.opponentUniformColor,
+                skin: colors.skin, hair: colors.hair, number: 0, back: false,
+                style: own ? appearance.uniformStyle : appearance.opponentUniformStyle) else { return nil }
+            let detail = InplayPixelScale(coverage: height * InplayPixelScale.fieldPixels(size: size, view: view) / image.size.height)
+            return InplaySpritePixels.source(image).sampled(detail).texture
+        }
+        guard let frame = samples.first?.frame, let texture = textures.first,
+              textures.count == FielderReadiness.frames.count else { return nil }
+        let node = SKSpriteNode(texture: texture)
+        node.anchorPoint = CGPoint(x: frame.pivot[0] / frame.rect[2], y: 1 - frame.pivot[1] / frame.rect[3])
+        node.size = CGSize(width: height * frame.rect[2] / frame.rect[3], height: height)
+        node.position = foot
+        node.zPosition = 2
+        readyFielders.append((node, textures))
+        addChild(node)
+        return node
     }
     /// 조준 좌표를 현재 투타 시점의 화면 도착 좌표로 변환한다.
     func arrivalPoint(x: Double, y: Double) -> CGPoint {

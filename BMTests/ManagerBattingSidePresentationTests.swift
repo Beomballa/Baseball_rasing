@@ -4873,3 +4873,108 @@ extension ManagerBattingSidePresentationTests {
         }
     }
 }
+
+extension ManagerBattingSidePresentationTests {
+    func testBaseLeadsSeparateOccupiedBagsAndRespectShiftedCover() {
+        let size = CGSize(width: 400, height: 600)
+        let standard = DetailedFieldRules.positions
+        for alignment in ManagerDefensiveAlignment.allCases {
+            let positions = alignment.positions
+            for base in 1...3 {
+                let bag = InplayFieldProjection.point(DetailedFieldRules.bases[base], size: size)
+                let hold = BaseLead(base, windup: 0)
+                let cover = hold.coverIndex(in: positions)
+                let set = hold.fieldOffset(in: positions, size: size)
+                XCTAssertEqual(cover, base == 2 ? (alignment == .right ? 5 : 3) : base + 1)
+                XCTAssertEqual(set.x.sign, base == 3 ? .plus : .minus)
+                XCTAssertEqual(set.y.sign, base == 1 ? .minus : .plus)
+                let foot = InplayFieldProjection.point(positions[cover], size: size)
+                for tick in 0...60 {
+                    let p = Double(tick) / 30
+                    let sample = BaseLead(base, windup: min(1, p), flight: max(0, p - 1))
+                    let offset = sample.fieldOffset(in: positions, size: size)
+                    let shade = sample.coverOffset(in: positions, size: size)
+                    if positions[cover] != standard[cover] { XCTAssertEqual(shade, .zero) }
+                    let dx = bag.x + offset.x - foot.x - shade.x
+                    let dy = bag.y + offset.y - foot.y - shade.y
+                    XCTAssertGreaterThan(hypot(dx, dy), 0.045 * size.width)
+                    XCTAssertGreaterThanOrEqual(abs(offset.x), abs(set.x))
+                    if tick == 30 { XCTAssertGreaterThan(abs(offset.x), abs(set.x)) }
+                    if tick == 60 { XCTAssertEqual(offset, set) }
+                }
+            }
+        }
+        var custom = standard
+        custom[2] = FieldPoint(x: 16, y: 22)
+        let customLead = BaseLead(1, windup: 0.5)
+        XCTAssertEqual(customLead.coverOffset(in: custom, size: size), .zero)
+        XCTAssertNotEqual(customLead.fieldOffset(in: custom, size: size),
+                          customLead.fieldOffset(in: standard, size: size))
+    }
+
+    func testLiveLeadPairLifecycleReservationAndMirroredPitchCamera() throws {
+        let look = PlayerAppearance.creationDefault.wearing(teamID: "pro-stars")
+        let runner = FieldRunnerProfile(speed: 70, own: true)
+        for role in [PlayerRole.batter, .pitcher] {
+            let scene = BallparkScene(size: CGSize(width: 320, height: 320))
+            scene.configure(hand: "right", kit: look.kit, role: role, appearance: look, jerseyNumber: 24)
+            scene.enableLivePitch(reduced: false)
+            for base in 1...3 {
+                let name = base == 2 ? "automaticRunner-2" : "leadRunner-\(base)"
+                let bag = "baseCover-\(base)"
+                for _ in 0..<2 {
+                    scene.setLead(runner, base: base, battingOwn: role == .batter, appearance: look, number: 24)
+                }
+                if role == .pitcher && base == 2 {
+                    XCTAssertNil(scene.childNode(withName: name))
+                    XCTAssertNil(scene.childNode(withName: bag))
+                    continue
+                }
+                let waiting = try XCTUnwrap(scene.childNode(withName: name))
+                let cover = try XCTUnwrap(scene.childNode(withName: bag))
+                XCTAssertEqual(scene.children.filter { $0.name == bag }.count, 1)
+                XCTAssertEqual(scene.children.filter { $0.name == name }.count, 1)
+                XCTAssertGreaterThan(abs(waiting.position.x - cover.position.x), 0.05 * scene.size.width)
+                let anchor = waiting.position
+                if base == 1 && role == .batter {
+                    scene.setLead(runner, base: base, battingOwn: true, appearance: look, number: 24, reserved: true)
+                    XCTAssertLessThan(try XCTUnwrap(scene.childNode(withName: name)).position.x, anchor.x)
+                }
+                if role == .pitcher {
+                    scene.preparePitch(phase: ManualMatchRules.releaseCenter * 0.8, reduced: false)
+                    XCTAssertEqual(waiting.position.x > anchor.x, base == 1)
+                    scene.cancelDelivery()
+                    XCTAssertEqual(waiting.position, anchor)
+                    scene.preparePitch(phase: ManualMatchRules.releaseCenter * 0.8, reduced: true)
+                    XCTAssertEqual(waiting.position, anchor)
+                    scene.cancelDelivery()
+                }
+                scene.setLead(nil, base: base, battingOwn: false, appearance: look, number: 24)
+                XCTAssertNil(scene.childNode(withName: name))
+                XCTAssertNil(scene.childNode(withName: bag))
+            }
+        }
+    }
+
+    func testRecordedPickAndStealStartFromTheLeadBeforeTheSavedFirstStep() throws {
+        for kind in [MatchRunningField.Kind.pickoff, .steal, .rundown] {
+            let play = try runningPlay(kind)
+            let runner = try XCTUnwrap(play.runners.first)
+            let start = runner.nodes[1].at
+            let cue = kind == .pickoff ? play.releaseAt : 0
+            let ready = FieldSpriteAnimation.runner(runner, play: play, time: cue)
+            XCTAssertEqual(ready.motion.facing, .west)
+            XCTAssertNil(ready.motion.breakFrame)
+            XCTAssertEqual(ready.point, runner.nodes[0].point)
+            let turn = FieldSpriteAnimation.runner(runner, play: play, time: start - 0.001)
+            XCTAssertEqual(turn.point, ready.point)
+            XCTAssertEqual(turn.motion.breakFrame, 2)
+            XCTAssertEqual(turn.motion.facing, kind == .pickoff ? .southEast : .northWest)
+            XCTAssertNil(FieldSpriteAnimation.runner(runner, play: play, time: start - 0.001, reduced: true).motion.breakFrame)
+            let go = FieldSpriteAnimation.runner(runner, play: play, time: start + 0.01)
+            XCTAssertNotEqual(go.point, turn.point)
+            XCTAssertEqual(go.motion.breakFrame, 3)
+            try play.validate()
+        }
+    }
+}

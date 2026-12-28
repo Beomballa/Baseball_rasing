@@ -121,6 +121,30 @@ import SpriteKit
         }
     }
 
+    func testRunnerMarkersPointAtLeadsWithoutMovingThePlayerSideRail() {
+        for width in [320.0, 354.0, 402.0] {
+            let size = CGSize(width: width, height: width * 1.5)
+            for alignment in ManagerDefensiveAlignment.allCases {
+                let positions = alignment.positions
+                var frames = [CGRect]()
+                for base in 1...3 {
+                    let badge = InplayRunnerMarkers.center(base, size: size, overhead: true, leadFielders: positions)
+                    let bag = InplayFieldProjection.point(DetailedFieldRules.bases[base], size: size)
+                    let target = CGRect(x: badge.x - 24, y: badge.y - 24, width: 48, height: 48)
+                    XCTAssertTrue(CGRect(origin: .zero, size: size).contains(target))
+                    XCTAssertFalse(frames.contains { $0.intersection(target).width > 0 })
+                    frames.append(target)
+                    let hold = BaseLead(base, windup: 0)
+                    let offset = hold.fieldOffset(in: positions, size: size)
+                    XCTAssertEqual(badge.x, bag.x + offset.x, accuracy: base == 2 ? 8 : 0.01)
+                    XCTAssertLessThan(target.maxY, bag.y + offset.y)
+                    XCTAssertEqual(InplayRunnerMarkers.center(base, size: size, overhead: false, leadFielders: positions),
+                                   InplayRunnerMarkers.center(base, size: size, overhead: false))
+                }
+            }
+        }
+    }
+
     func testSameHalfDefensiveSubstitutionStartsOnItsOwnPlateAndKeepsThePriorReplay() throws {
         let scenario = InplayIntegrationTests()
         var match = MatchBenchTests().fresh()

@@ -135,6 +135,12 @@ import SwiftUI
         if let event { return event.tactics?.fieldingPositions ?? defensiveAlignment.positions }
         return game.activeTactics?.fieldingPositions ?? defensiveAlignment.positions
     }
+    // Only the pitch canvas renders a lead. Final replay frames keep their own anchors.
+    var leadFielders: [FieldPoint]? {
+        if preparingPitch || event == nil { return fielderPositions }
+        guard event?.presentation?.play == nil, event?.outcome != .homeRun else { return nil }
+        return fielderPositions
+    }
     private var ownFielding: Bool { (half.isMultiple(of: 2) ? game.home.teamID : game.away.teamID) == managedTeamID }
     private var stadium: StadiumIdentity { StadiumIdentity(homeTeamID: game.home.teamID) }
     private var fieldLayout: InplayFieldLayout { InplayStadiumArt.layout(for: stadium, requested: .portrait) }
@@ -366,12 +372,23 @@ import SwiftUI
             if isPrepared { drawStands(context, size: size, batting: batting) }
             let award = WalkAdvance.spectator(event, pitch: pitch, reduced: reduceMotion)
             let positions = award?.fielders(fielderPositions, age: elapsed) ?? fielderPositions
+            let bases = event.map { progress >= 1 && $0.presentation != nil ? $0.basesAfter : $0.basesBefore } ?? game.bases
+            let flight = !reduceMotion && pitch?.phase == .flight ? pitch?.localProgress : nil
+            let leads = bases.enumerated().compactMap { index, id -> BaseLead? in
+                guard id != nil, award == nil else { return nil }
+                return BaseLead(index + 1, windup: flight == nil ? windup.progress : 1, flight: flight ?? 0)
+            }
             var releasePoint: CGPoint?
             for index in positions.indices {
                 let position = DetailedFieldRules.names[index]
                 let id = position == "P" ? (event?.pitcherID ?? game.currentPitcherID(for: defending)) : defending.lineup.defense[position]
                 let foot = InplayFieldProjection.point(positions[index], size: size)
                 var layer = context
+                if previewFieldingPositions == nil, (2...5).contains(index),
+                   let lead = leads.first(where: { $0.coverIndex(in: positions) == index }) {
+                    let offset = lead.coverOffset(in: positions, size: size)
+                    layer.translateBy(x: offset.x, y: offset.y)
+                }
                 if index == 0 {
                     if follow == nil, windup.progress > 0 {
                         let runners = event?.basesBefore ?? game.bases
@@ -412,12 +429,13 @@ import SwiftUI
                 award.draw(in: context, size: size, age: elapsed, cast: cast, look: appearance,
                            defending: ownFielding, left: battingSide == .left)
             } else {
-                let bases = event.map { progress >= 1 && $0.presentation != nil ? $0.basesAfter : $0.basesBefore } ?? game.bases
-                for (index, id) in bases.enumerated() where isPrepared && id != nil {
+                for lead in leads where isPrepared {
+                    let index = lead.base - 1
+                    let id = bases[index]
+                    let offset = lead.fieldOffset(in: positions, size: size)
                     var runner = context
-                    let step = windup.lead(index + 1) * size.width * 0.018
-                    runner.translateBy(x: step, y: index == 0 ? step * 0.56 : abs(step) * 0.56)
-                    drawPreparedActor(runner, point: DetailedFieldRules.bases[index + 1], motion: FieldSpriteAnimation.lead(at: index + 1),
+                    runner.translateBy(x: offset.x, y: offset.y)
+                    drawPreparedActor(runner, point: DetailedFieldRules.bases[lead.base], motion: lead.stance,
                               size: size, teamOwn: !ownFielding, own: false,
                               number: id.flatMap { batting.player($0)?.number } ?? index + 10, kind: "runner",
                               colors: InplayColors(id.flatMap { cast.runners[$0.uuidString]?.appearance }))

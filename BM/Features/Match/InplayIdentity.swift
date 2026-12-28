@@ -259,14 +259,26 @@ struct InplayRunnerMarkers: View {
     @Binding var hidden: Bool
     @Binding var selected: InplayBaseRunner?
     let inspect: () -> Void
+    var leadFielders: [FieldPoint]? = nil
     @State private var returnID: String?
     @AccessibilityFocusState private var focused: String?
     private let gold = Color(hex: 0xffcf69)
     private let navy = Color(hex: 0x092638)
 
-    static func center(_ base: Int, size: CGSize, overhead: Bool) -> CGPoint {
+    static func center(_ base: Int, size: CGSize, overhead: Bool, leadFielders: [FieldPoint]? = nil) -> CGPoint {
         if overhead {
-            let anchor = InplayFieldProjection.point(DetailedFieldRules.bases[base], size: size)
+            // Anchor the button above the initial lead so the pitch never moves a tap target.
+            func foot(_ bag: Int) -> CGPoint {
+                let point = InplayFieldProjection.point(DetailedFieldRules.bases[bag], size: size)
+                guard let leadFielders else { return point }
+                let offset = BaseLead(bag, windup: 0).fieldOffset(in: leadFielders, size: size)
+                return CGPoint(x: point.x + offset.x, y: point.y + offset.y)
+            }
+            var anchor = foot(base)
+            if base == 2, leadFielders != nil {
+                // Right shifts can bring the second and third base buttons within one hit area.
+                anchor.x = max(anchor.x, foot(3).x + 48)
+            }
             let lift = min(size.height * 0.25, 26 + 27 * size.width / 310)
             return CGPoint(x: anchor.x, y: max(24, anchor.y - lift))
         }
@@ -288,7 +300,7 @@ struct InplayRunnerMarkers: View {
                         .accessibilityLabel(runner.label).accessibilityHint("이번 경기 기록 보기")
                         .accessibilityIdentifier("inplayRunner-\(runner.base)")
                         .accessibilityFocused($focused, equals: runner.id)
-                        .position(Self.center(runner.base, size: area.size, overhead: overhead))
+                        .position(Self.center(runner.base, size: area.size, overhead: overhead, leadFielders: leadFielders))
                 }
             }
             Button { hidden.toggle() } label: {

@@ -409,7 +409,7 @@ private enum ManagerFieldSubstitutionMode {
 
     private func spectatorScene(_ official: ManagerMatchGame, shown: ManagerMatchGame, width: CGFloat) -> some View {
         VStack(spacing: 0) {
-            ManagerInplaySceneView(game: official, event: showsChangedLineup ? nil : selectedEvent, elapsed: min(sceneElapsed, sceneDuration),
+            let field = ManagerInplaySceneView(game: official, event: showsChangedLineup ? nil : selectedEvent, elapsed: min(sceneElapsed, sceneDuration),
                                    width: width, managedTeamID: world.controlledClubID,
                                    stadiumOverlay: AnyView(stadiumScoreboard(shown, fieldWidth: width)), pitch: showsChangedLineup ? nil : pitchFrame,
                                    onPitchPreparationCompleted: { preparedPitchEvent = $0 },
@@ -419,11 +419,13 @@ private enum ManagerFieldSubstitutionMode {
                                    reactionProgress: reactionProgress,
                                    closeScore: abs(shown.homeScore - shown.awayScore) <= 1,
                                    callElapsed: sceneElapsed - sceneDuration)
+            field
                 .overlay(alignment: .top) { fieldExchange(official, width: width) }
                 .overlay {
                     if showsStationaryRunners(shown) {
                         InplayRunnerMarkers(runners: InplayBaseRunner.manager(shown), overhead: true,
-                                            hidden: $runnerMarkersHidden, selected: $selectedRunner, inspect: pause)
+                                            hidden: $runnerMarkersHidden, selected: $selectedRunner, inspect: pause,
+                                            leadFielders: field.leadFielders)
                     }
                 }
                 .overlay(alignment: .bottomTrailing) {
