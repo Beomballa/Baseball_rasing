@@ -381,7 +381,8 @@ private struct InplayDotPalette {
                 motion.errorPose == .scoop ? "scoop" : "scoopSecure"
         }
         if let exchange = motion.exchange { action = exchange.action(motion) }
-        if let (drawing, phase) = motion.groundDrawing, kind == "fielder", motion.exchange == nil,
+        if let (drawing, phase) = motion.transferFootwork?.drawing ?? motion.groundDrawing,
+           kind == "fielder", motion.exchange == nil,
            let sample = FieldingArt.drawing(drawing, phase: phase, direction: direction, kind: kind, left: left) {
             return [sample]
         }
@@ -396,7 +397,9 @@ private struct InplayDotPalette {
         if kind == "fielder", motion.plantedThrow || motion.exchange == .returnThrow {
             // Preserve the original scale and both ball anchors while changing the footwork.
             let key = directions[direction] + "-" + action
-            let hop = motion.throwTransfer == .air ? throwingSteps["hop-" + key] : nil
+            // The hop sheet changes only the feet on extract/plant. The pivot stays on the bag until control.
+            let step = motion.throwTransfer == .air || motion.transferFootwork == .step
+            let hop = step ? throwingSteps["hop-" + key] : nil
             frame = hop ?? throwingSteps[key] ?? frame
         }
         return [Sample(frame: frame, weight: 1, unit: indexed.unit,
@@ -1457,6 +1460,43 @@ enum FieldThrowTransfer {
     }
 }
 
+/// The middle infielder moves under the incoming throw, transfers weight and finishes the second throw.
+/// Only the drawing changes. The existing receive, hand switch and release still own contact.
+enum FieldTransferFootwork: Equatable {
+    case load(Double), step, finish(Double)
+
+    var drawing: (DefenderDrawing, Double)? {
+        switch self {
+        case .load(let phase): return (.lift, phase)
+        case .step: return nil
+        case .finish(let phase): return (.finish, phase)
+        }
+    }
+
+    static func pose(_ play: MatchDetailedPlay, index: Int, time: Double,
+                     motion: FieldSpriteMotion) -> Self? {
+        guard (play.secondThrow != nil && index == play.receiver) || play.relay?.fielder == index,
+              play.battedBall != nil, play.misplay == nil, play.special == nil, play.appeal == nil,
+              play.runningEvent == nil, play.pitchEvent == nil, motion.exchange == nil else { return nil }
+        if motion.awaitingTransfer {
+            // Lift the glove from ready height. Leave the last 90 ms to the original reach.
+            let receive = play.relay?.receiveAt ?? play.ballAt
+            let lead = min(0.54, receive - play.releaseAt) * 0.45
+            let remaining = receive - time
+            guard lead > 0.15, remaining > 0.09 else { return nil }
+            let phase = max(0, (lead - remaining) / (lead - 0.09))
+            return .load(0.33 + 0.67 * phase)
+        }
+        if motion.throwTransfer == .pivot || motion.throwTransfer == .cutoff {
+            return .step
+        }
+        if motion.stage == .followThrough, motion.willThrow {
+            return .finish(motion.progress)
+        }
+        return nil
+    }
+}
+
 struct FieldSpriteMotion {
     var facing:FieldFacing
     var stage:FieldSpriteStage
@@ -1501,6 +1541,7 @@ struct FieldSpriteMotion {
     var battery: BatteryTransition?
     var readiness: FielderReadiness?
     var pursuit: FielderPursuit?
+    var transferFootwork: FieldTransferFootwork?
     var plantedThrow = false
     var ballInThrowingHand:Bool {
         if let defense { return defense.throwing }
@@ -2869,6 +2910,7 @@ private struct InplayGraphicOverlay<Content:View>:View {
             }
             if !reduced, !finished, (2...8).contains(index) {
                 motion.plantedThrow = motion.defense?.planting ?? (motion.throwTransfer != nil)
+                motion.transferFootwork = FieldTransferFootwork.pose(play, index: index, time: time, motion: motion)
             }
             motion.defenderStride = !reduced && !finished && motion.stage == .run
             let kit = uniforms?.defense[index] ?? defenderKit(index, own: own)
@@ -3102,13 +3144,14 @@ private struct InplayGraphicOverlay<Content:View>:View {
                             samples += FieldRasterArt.samples(still, kind: actor.kind, left: left)
                         }
                     }
-                    if motion.battery != nil || motion.readiness != nil || motion.pursuit != nil || motion.plantedThrow {
+                    if motion.battery != nil || motion.readiness != nil || motion.pursuit != nil || motion.plantedThrow || motion.transferFootwork != nil {
                         // A live Reduce Motion change must also find the original frame.
                         var travel = motion
                         travel.battery = nil
                         travel.readiness = nil
                         travel.pursuit = nil
                         travel.plantedThrow = false
+                        travel.transferFootwork = nil
                         samples += FieldRasterArt.samples(travel, kind: actor.kind, left: left)
                     }
                     if progress == poses.first, motion.stage == .run, motion.runnerStride != nil {

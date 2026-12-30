@@ -122,10 +122,11 @@ import SwiftUI
                 let untilThrow = min(1, (play.releaseAt + 0.18 - time) / 0.18)
                 outfieldOverlap = near * near * (3 - 2 * near) * depth * untilThrow
             }
-            // The throw may cross a cap or the sliding runner well before it
-            // reaches the bag. Keep the ball centre visible and soften its ring.
-            if !play.force, (1...3).contains(play.targetBase), play.targetRunner != nil,
-               play.secondThrow == nil, time >= play.releaseAt, play.releaseAt > play.pickupAt,
+            // A tag, pivot or relay can put the ball directly over a cap or
+            // glove. Soften the ring while preserving the single live ball.
+            let tag = !play.force && (1...3).contains(play.targetBase) && play.targetRunner != nil
+            let transfer = play.secondThrow != nil || play.relay != nil
+            if (tag || transfer), time >= play.releaseAt, play.releaseAt > play.pickupAt,
                play.special == nil, play.appeal == nil, play.pitchEvent == nil, play.misplay == nil,
                play.runningEvent?.walkOffAt == nil {
                 for actor in actors {
