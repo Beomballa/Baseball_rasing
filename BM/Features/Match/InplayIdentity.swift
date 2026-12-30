@@ -282,8 +282,10 @@ struct InplayRunnerMarkers: View {
             let lift = min(size.height * 0.25, 26 + 27 * size.width / 310)
             return CGPoint(x: anchor.x, y: max(24, anchor.y - lift))
         }
-        // The close-up camera has no visible infield. Keep the pitching target and batter free.
-        return CGPoint(x: 26, y: size.height * 0.47 + CGFloat(base - 2) * 48)
+        // Keep the three fixed touch targets above the infield, in diamond order.
+        // The shallow peak leaves the centre scoreboard and right-hand toggle clear.
+        let drop = min(10, max(0, size.height * 0.15 - 50))
+        return CGPoint(x: 26 + CGFloat(3 - base) * 48, y: 25 + (base == 2 ? 0 : drop))
     }
 
     var body: some View {

@@ -109,11 +109,16 @@ import SpriteKit
                     let center = InplayRunnerMarkers.center(base, size: size, overhead: overhead)
                     let frame = CGRect(x: center.x - 24, y: center.y - 24, width: 48, height: 48)
                     XCTAssertTrue(CGRect(origin: .zero, size: size).contains(frame))
-                    XCTAssertFalse(frames.contains(where: { $0.intersection(frame).height > 0 }))
+                    XCTAssertFalse(frames.contains(where: { $0.intersection(frame).height > 0 && $0.intersection(frame).width > 0 }))
                     if overhead {
                         XCTAssertLessThan(frame.maxY, InplayFieldProjection.point(DetailedFieldRules.bases[base], size: size).y)
                     } else {
-                        XCTAssertLessThan(frame.maxX, size.width * 0.42)
+                        let aim = CGRect(x: size.width * 0.42, y: size.height * 0.57,
+                                         width: size.width * 0.16, height: size.height * 0.22)
+                        XCTAssertFalse(aim.intersects(frame))
+                        XCTAssertLessThan(frame.maxY, size.height * 0.25)
+                        XCTAssertLessThan(frame.maxX, size.width - 48)
+                        XCTAssertEqual(center.x, 26 + CGFloat(3 - base) * 48)
                     }
                     frames.append(frame)
                 }

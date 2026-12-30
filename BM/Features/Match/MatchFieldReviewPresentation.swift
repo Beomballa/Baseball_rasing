@@ -90,7 +90,7 @@ import SwiftUI
         let shadowEnd: Double
         var pocket = 0.0
         var outfieldOverlap = 0.0
-        var flyOverlap = 0.0
+        var markerOverlap = 0.0
         var faceOverlap = 0.0
         switch replay {
         case .field(let play):
@@ -109,7 +109,7 @@ import SwiftUI
                     let face = min(1, max(0, (9 - hypot(across, height - 19)) / 5))
                     faceOverlap = max(faceOverlap, face * face * (3 - 2 * face))
                     let near = min(1, max(0, (32 - distance) / 21))
-                    flyOverlap = max(flyOverlap, near * near * (3 - 2 * near))
+                    markerOverlap = max(markerOverlap, near * near * (3 - 2 * near))
                 }
             } else if (6...8).contains(play.fielder), actors.indices.contains(play.fielder),
                time < play.releaseAt + 0.18 {
@@ -121,6 +121,23 @@ import SwiftUI
                 let depth = min(1, max(0, (point.y - 45) / 25))
                 let untilThrow = min(1, (play.releaseAt + 0.18 - time) / 0.18)
                 outfieldOverlap = near * near * (3 - 2 * near) * depth * untilThrow
+            }
+            // The throw may cross a cap or the sliding runner well before it
+            // reaches the bag. Keep the ball centre visible and soften its ring.
+            if !play.force, (1...3).contains(play.targetBase), play.targetRunner != nil,
+               play.secondThrow == nil, time >= play.releaseAt, play.releaseAt > play.pickupAt,
+               play.special == nil, play.appeal == nil, play.pitchEvent == nil, play.misplay == nil,
+               play.runningEvent?.walkOffAt == nil {
+                for actor in actors {
+                    let foot = InplayFieldProjection.point(actor.point, size: size)
+                    let offset = InplayFieldProjection.runnerOffset(actor, size: size)
+                    let unit = InplayFieldProjection.actorScale(actor.point, size: size)
+                    let x = (foot.x + offset.x - ball.x) / unit
+                    let y = (foot.y + offset.y - ball.y) / unit
+                    let distance = hypot(x, y - min(24, max(3, y)))
+                    let near = min(1, max(0, (21 - distance) / 11))
+                    markerOverlap = max(markerOverlap, 0.91 * near * near * (3 - 2 * near))
+                }
             }
             // Let the ball settle inside the receiving mitt only on the final throw.
             // A cutoff or double-play pivot still has a live throw ahead.
@@ -151,12 +168,12 @@ import SwiftUI
         }
         return Self(size: size, ball: ball, ground: ground, path: path, overlap: overlap,
                     remaining: (span?.upperBound ?? time) - time, reduced: reduced, shadowTime: shadowEnd - time,
-                    pocket: pocket, outfieldOverlap: outfieldOverlap, flyOverlap: flyOverlap, faceOverlap: faceOverlap)
+                    pocket: pocket, outfieldOverlap: outfieldOverlap, markerOverlap: markerOverlap, faceOverlap: faceOverlap)
     }
 
     init(size: CGSize, ball: CGPoint, ground: CGPoint, path: [CGPoint], overlap: Double = 0,
          remaining: Double, reduced: Bool, shadowTime: Double = .infinity, pocket: Double = 0,
-         outfieldOverlap: Double = 0, flyOverlap: Double = 0, faceOverlap: Double = 0) {
+         outfieldOverlap: Double = 0, markerOverlap: Double = 0, faceOverlap: Double = 0) {
         self.ground = ground
         func unit(_ value: Double) -> Double { min(1, max(0, value)) }
         let scale = max(0.8, min(size.width, size.height) / 400)
@@ -165,14 +182,14 @@ import SwiftUI
         let fence = size.height > size.width ? 0.42 : 0.35
         let contrast = max(unit((lift - 0.42) / 0.58), unit((fence - depth) / 0.085), overlap)
         let fade = reduced ? 0 : unit(remaining / 0.16)
-        let emphasis = fade * (1 - flyOverlap)
+        let emphasis = fade * (1 - markerOverlap)
         arc = contrast * emphasis * (1 - outfieldOverlap)
         let marker = (7.6 + 1.3 * unit((0.64 - depth) / 0.28) + lift)
             * scale * (1 - 0.38 * pocket) * (1 - 0.64 * outfieldOverlap)
         let dot = (1.45 - 0.35 * faceOverlap) * scale
-        diameter = marker + (dot - marker) * flyOverlap
+        diameter = marker + (dot - marker) * markerOverlap
         ballOpacity = 1 - 0.4 * faceOverlap
-        rimRadius = diameter / 2 + 0.65 - 0.40 * flyOverlap
+        rimRadius = diameter / 2 + 0.65 - 0.40 * markerOverlap
         shadow = (0.56 - 0.30 * lift) * unit(min(shadowTime, remaining) / 0.12)
         guard emphasis > 0, let past = path.first else { strokes = []; return }
         let speed = unit((hypot(ball.x - past.x, ball.y - past.y) / scale - 5) / 7)

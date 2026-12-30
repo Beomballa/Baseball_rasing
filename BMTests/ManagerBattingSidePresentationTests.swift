@@ -4978,3 +4978,45 @@ extension ManagerBattingSidePresentationTests {
         }
     }
 }
+
+extension ManagerBattingSidePresentationTests {
+    func testTagLaneAndThrowMarkerProtectTheRunnerWithoutMovingTheBase() throws {
+        let sprites = FieldReplaySprites(appearance: PlayerAppearance(), jerseyNumber: 24,
+            ownPosition: nil, throwingHand: "right", ownTeamFielding: false)
+        for play in try [runningPlay(.pickoff), runningPlay(.steal), clubTag()] {
+            let index = try XCTUnwrap(play.runners.firstIndex { $0.from == play.targetRunner })
+            let runner = play.runners[index]
+            let original = play
+            for size in [InplayFieldLayout.portrait.sceneSize, InplayFieldLayout.wide.sceneSize] {
+                for reduced in [true, false] {
+                    let t = max(runner.arrival, play.controlAt)
+                    let actors = sprites.actors(play, time: t, reduced: reduced, finished: false)
+                    let actor = actors[play.fielders.count + index]
+                    let lane = InplayFieldProjection.runnerOffset(actor, size: size)
+                    let scale = InplayFieldProjection.actorScale(actor.point, size: size)
+                    XCTAssertEqual(actor.point, DetailedFieldRules.bases[play.targetBase])
+                    XCTAssertGreaterThan(lane.x * (play.targetBase == 1 ? -1 : 1), 2 * scale)
+                    XCTAssertLessThan(abs(lane.x), 6 * scale)
+                    XCTAssertEqual(InplayFieldProjection.runnerOffset(actors[play.receiver], size: size), .zero)
+                    let foot = InplayFieldProjection.point(actor.point, size: size)
+                    let head = CGPoint(x: foot.x + lane.x, y: foot.y + lane.y - 20 * scale)
+                    let marker = InplayBallLook.frame(.field(play), at: t, size: size, ball: head,
+                        actors: actors, leftIndex: nil, swingLeft: nil, reduced: reduced)
+                    XCTAssertGreaterThan(marker.diameter, 1)
+                    XCTAssertLessThan(marker.diameter, 3 * size.width / 310)
+                    XCTAssertTrue(marker.strokes.isEmpty)
+                    XCTAssertEqual(marker.arc, 0)
+                }
+            }
+            if play.runningEvent?.kind == .steal {
+                let entry = FieldSpriteAnimation.runner(runner, play: play, time: runner.arrival - 0.42)
+                XCTAssertGreaterThan(entry.motion.tagLane.x, 12)
+            }
+            XCTAssertEqual(play, original)
+        }
+        let pivot = try FieldVerificationScenario.doublePlay.make()
+        for runner in pivot.runners {
+            XCTAssertEqual(FieldSpriteAnimation.runner(runner, play: pivot, time: pivot.controlAt).motion.tagLane, .zero)
+        }
+    }
+}
