@@ -381,6 +381,10 @@ private struct InplayDotPalette {
                 motion.errorPose == .scoop ? "scoop" : "scoopSecure"
         }
         if let exchange = motion.exchange { action = exchange.action(motion) }
+        if let phase = motion.supportLift, kind == "fielder",
+           let sample = FieldingArt.drawing(.lift, phase: phase, direction: direction, kind: kind, left: left) {
+            return [sample]
+        }
         if let (drawing, phase) = motion.transferFootwork?.drawing ?? motion.groundDrawing,
            kind == "fielder", motion.exchange == nil,
            let sample = FieldingArt.drawing(drawing, phase: phase, direction: direction, kind: kind, left: left) {
@@ -1139,6 +1143,35 @@ enum FieldBackupRoutes {
     struct Route {
         let nodes: [FieldNode]
         let focus: FieldPoint
+        let coversBag: Bool
+        private static let strideRate = 17.0 / 5.8
+
+        /// Use the same route in both renderers. A vacated bag needs an open glove;
+        /// a trailing teammate brakes later and stays low behind the play.
+        func support(_ motion: inout FieldSpriteMotion, at time: Double) {
+            guard let start = nodes.first, let end = nodes.last else { return }
+            if motion.stage == .run {
+                let length = start.point.distance(to: end.point)
+                let braking = coversBag ? 2.5 : 1.8
+                let remaining = length - motion.gait / Self.strideRate
+                guard length >= braking, remaining < braking else { return }
+                // Frames 3 and 9 of the twelve-frame cycle have the feet under the hips.
+                // Ease into the preceding support step, never reverse or move the route.
+                let cycles = length * Self.strideRate / .pi
+                let support = 3.5 / 6
+                let target = floor(cycles - support) + support
+                let p = min(1, 1 - remaining / braking)
+                motion.gait += (target - cycles) * .pi * p * p * (3 - 2 * p)
+            } else if motion.stage == .ready {
+                let elapsed = time - end.at
+                let delay = coversBag ? 0.0 : 0.07
+                let duration = coversBag ? 0.46 : 0.34
+                guard elapsed >= 0, elapsed < delay + duration else { return }
+                let phase = max(0, elapsed - delay) / duration
+                motion.bracing = false
+                motion.supportLift = 1.0 / 3 + (coversBag ? 0.54 : -0.32) * sin(.pi * phase)
+            }
+        }
 
         func motion(at time: Double, reduced: Bool = false) -> FieldSpriteMotion {
             var motion = FieldSpriteAnimation.travel(nodes, time: time)
@@ -1161,7 +1194,7 @@ enum FieldBackupRoutes {
                 let brake = min(0.42, (last.at - start) * 0.42)
                 motion.facing = .turn(from: travel, to: watch, fraction: 1 - (last.at - time) / brake)
                 // Stagger the footfalls of the two backing fielders. Distance already eases at each end.
-                motion.gait = first.point.distance(to: point) * (17.0 / 5.8)
+                motion.gait = first.point.distance(to: point) * Self.strideRate
             } else {
                 motion.bracing = time < last.at + 0.22
             }
@@ -1191,7 +1224,8 @@ enum FieldBackupRoutes {
         }
 
         var routes: [Int: Route] = [:]
-        func add(_ index: Int, toward goal: FieldPoint, focus: FieldPoint, reaction: Double, deadline: Double) {
+        func add(_ index: Int, toward goal: FieldPoint, focus: FieldPoint, reaction: Double, deadline: Double,
+                 coversBag: Bool = false) {
             guard let start = idleStart(index), routes[index] == nil else { return }
             let distance = start.distance(to: goal)
             let duration = min(distance / 5.8 + 0.20, deadline - reaction)
@@ -1204,7 +1238,7 @@ enum FieldBackupRoutes {
                 FieldNode(at: reaction + duration * 0.18, point: start.towards(end, fraction: 0.11)),
                 FieldNode(at: reaction + duration * 0.83, point: start.towards(end, fraction: 0.91)),
                 FieldNode(at: reaction + duration, point: end)
-            ], focus: focus)
+            ], focus: focus, coversBag: coversBag)
         }
 
         if let error = play.misplay {
@@ -1252,11 +1286,11 @@ enum FieldBackupRoutes {
                 if play.fielder == 4, play.runners.contains(where: { $0.from == 2 || $0.from == 3 }) {
                     let bag = DetailedFieldRules.bases[3]
                     add(5, toward: FieldPoint(x: bag.x + 1.5, y: bag.y + 1), focus: landing,
-                        reaction: 0.44, deadline: play.flight)
+                        reaction: 0.44, deadline: play.flight, coversBag: true)
                 } else if play.fielder == 2, play.runners.contains(where: { $0.from == 1 }) {
                     let bag = DetailedFieldRules.bases[1]
                     add(3, toward: FieldPoint(x: bag.x - 1.5, y: bag.y + 1), focus: landing,
-                        reaction: 0.44, deadline: play.flight)
+                        reaction: 0.44, deadline: play.flight, coversBag: true)
                 }
             }
         }
@@ -1530,6 +1564,7 @@ struct FieldSpriteMotion {
     var reducedArrival=false
     var errorPose:FieldErrorPose = .none
     var bracing = false
+    var supportLift: Double?
     var awaitingTransfer = false
     var relayTransfer=false
     var throwTransfer: FieldThrowTransfer?
@@ -2912,6 +2947,11 @@ private struct InplayGraphicOverlay<Content:View>:View {
                 motion.plantedThrow = motion.defense?.planting ?? (motion.throwTransfer != nil)
                 motion.transferFootwork = FieldTransferFootwork.pose(play, index: index, time: time, motion: motion)
             }
+            if let backup, !reduced, !finished, motion.readiness == nil, motion.battery == nil,
+               play.battedBall != nil, play.special == nil, play.pitchEvent == nil,
+               play.runningEvent == nil, play.appeal == nil, play.review?.ruling?.kind != .foul {
+                backup.support(&motion, at: time)
+            }
             motion.defenderStride = !reduced && !finished && motion.stage == .run
             let kit = uniforms?.defense[index] ?? defenderKit(index, own: own)
             actors.append((point,motion,own,defenseOwn,kit.number,false,index == 1 ? "catcher":"fielder",kit.colors))
@@ -3072,7 +3112,7 @@ private struct InplayGraphicOverlay<Content:View>:View {
                 var motion = actor.motion
                 if (motion.stage == .ready || motion.stage == .run),
                    motion.breakFrame == nil, motion.exchange == nil, motion.runnerPose != .slide, motion.defense == nil, motion.battery == nil, motion.readiness == nil, motion.pursuit == nil, motion.errorPose == .none,
-                   !motion.bracing, !motion.awaitingTransfer, motion.baseReceive == .none,
+                   motion.supportLift == nil, !motion.bracing, !motion.awaitingTransfer, motion.baseReceive == .none,
                    motion.platePose == nil, motion.bagPose == nil {
                     var stride = StrideSelection(kind: actor.kind, own: actor.own, teamOwn: actor.teamOwn,
                         running: motion.stage == .run, includeStill: motion.runnerStride != nil,
@@ -3144,7 +3184,8 @@ private struct InplayGraphicOverlay<Content:View>:View {
                             samples += FieldRasterArt.samples(still, kind: actor.kind, left: left)
                         }
                     }
-                    if motion.battery != nil || motion.readiness != nil || motion.pursuit != nil || motion.plantedThrow || motion.transferFootwork != nil {
+                    if motion.battery != nil || motion.readiness != nil || motion.pursuit != nil ||
+                        motion.plantedThrow || motion.transferFootwork != nil || motion.supportLift != nil {
                         // A live Reduce Motion change must also find the original frame.
                         var travel = motion
                         travel.battery = nil
@@ -3152,6 +3193,7 @@ private struct InplayGraphicOverlay<Content:View>:View {
                         travel.pursuit = nil
                         travel.plantedThrow = false
                         travel.transferFootwork = nil
+                        travel.supportLift = nil
                         samples += FieldRasterArt.samples(travel, kind: actor.kind, left: left)
                     }
                     if progress == poses.first, motion.stage == .run, motion.runnerStride != nil {
@@ -4584,7 +4626,6 @@ enum InplayFairCamera {
     var parkBeats: [BallparkMotion.Beat] = []
     private var lastParkTime = 0.0
     private var crowds: [SKSpriteNode] = []
-    private let backupIndices: Set<Int>
     private var stadiumDress:StadiumSceneDress?
     private var actors:[ActorNode]=[]
     private var textures: [String: InplaySpritePixels] = [:]
@@ -4650,7 +4691,6 @@ enum InplayFairCamera {
         self.layout=layout
         self.replay=replay;self.sprites=sprites;self.prepared=prepared;self.stadium=stadium
         let routes = backupRoutes ?? replay.backupRoutes
-        backupIndices = Set(routes.keys)
         sampleActors = replay.actorSampler(sprites, backupRoutes: routes)
         if case .homeRun(let event) = replay { homeRunFenceTime = event.fenceCrossedAt }
         else { homeRunFenceTime = nil }
@@ -5074,12 +5114,6 @@ enum InplayFairCamera {
             }
             #if DEBUG
             node.contact.isHidden=true
-            // Backup routes already define the feet. Settle into the stop without moving the catch point.
-            if backupIndices.contains(index), !effectsReduced, !reduced, motion.stage == .ready,
-               case .field(let play) = replay, play.fielder != index, actor.kind == "fielder" {
-                let delta = displayedTime - play.pickupAt
-                if (0...0.45).contains(delta) { node.body.yScale *= 1 - 0.085 * sin(.pi * delta / 0.45) }
-            }
             if showsContactPoints,actor.kind != "runner",let contact=FieldRasterArt.contact(motion,kind:actor.kind,left:left,hand:motion.ballInThrowingHand) {
                 node.contact.position=CGPoint(x:(contact.x+motion.bodyOffset.x)*scale,y:-(contact.y+motion.bodyOffset.y)*scale);node.contact.isHidden=false
             }

@@ -95,10 +95,10 @@ import SwiftUI
         switch replay {
         case .field(let play):
             shadowEnd = .infinity
-            // The ball can cross a different outfielder on the way down. Feather
+            // Protect the infielder handling a popup and every outfielder. Feather
             // over the projected cap-to-cleat span, including a catch with no throw.
             if play.battedBall?.kind.airborne == true || play.fly != nil {
-                for index in 6...8 where actors.indices.contains(index) {
+                for index in 2...8 where actors.indices.contains(index) && (index >= 6 || index == play.fielder) {
                     let point = actors[index].point
                     let foot = InplayFieldProjection.point(point, size: size)
                     let unit = InplayFieldProjection.actorScale(point, size: size)
