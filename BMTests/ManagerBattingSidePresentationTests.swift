@@ -5450,3 +5450,69 @@ extension ManagerBattingSidePresentationTests {
         XCTAssertNil(scene.childNode(withName: "leadRunner-1"))
     }
 }
+
+extension ManagerBattingSidePresentationTests {
+    func testPopupCameraTracksTheCoreAndLeavesSpaceForTheCatchAndRunners() throws {
+        for scenario in [FieldVerificationScenario.firstBasePopup, .thirdBasePopup, .relay, .deepGap] {
+            let play = try scenario.make()
+            let original = play
+            for size in [InplayFieldLayout.portrait.sceneSize, InplayFieldLayout.wide.sceneSize] {
+                let bounds = CGRect(origin: .zero, size: size)
+                func project(_ t: Double, _ mode: InplayFairCamera, stop: Double? = nil) -> CGAffineTransform {
+                    mode.field(play, time: t, end: stop ?? play.duration, size: size,
+                        ball: FieldBallPresentation.point(play, time: t, size: size, leftIndex: nil),
+                        ground: InplayFieldProjection.point(FieldNode.sample(play.ball, at: t), size: size))
+                }
+                let cut = play.pickupAt - 0.02
+                XCTAssertGreaterThan(project(cut, .live).a, 1.05)
+                XCTAssertTrue(project(cut, .fixed).isIdentity)
+                XCTAssertTrue(project(cut, .live, stop: cut).isIdentity)
+                XCTAssertTrue(project(0.52, .live).isIdentity)
+                XCTAssertTrue(project(play.duration, .live).isIdentity)
+                let pickup = project(cut, .live)
+                for step in 1...Int(play.duration * 60) {
+                    let t = Double(step) / 60
+                    let transform = project(t, .live)
+                    let ball = FieldBallPresentation.point(play, time: t, size: size, leftIndex: nil)
+                    XCTAssertTrue(bounds.insetBy(dx: 8, dy: 8).contains(ball.applying(transform)))
+                    if scenario == .thirdBasePopup || scenario == .firstBasePopup {
+                        let bag = InplayFieldProjection.point(play.landing, size: size)
+                        XCTAssertTrue(bounds.insetBy(dx: 15, dy: 35).contains(bag.applying(transform)))
+                        for base in [1, 3] {
+                            let corner = InplayFieldProjection.point(DetailedFieldRules.bases[base], size: size)
+                            XCTAssertTrue(bounds.insetBy(dx: 16, dy: 8).contains(corner.applying(transform)))
+                        }
+                        for runner in play.runners {
+                            let foot = InplayFieldProjection.point(FieldNode.sample(runner.nodes, at: t), size: size)
+                            XCTAssertTrue(bounds.insetBy(dx: 12, dy: 8).contains(foot.applying(transform)))
+                        }
+                        let prior = project(t - 1.0 / 60, .live)
+                        let center = CGPoint(x: bounds.midX, y: bounds.midY)
+                        let now = center.applying(transform), then = center.applying(prior)
+                        XCTAssertLessThan(hypot(now.x - then.x, now.y - then.y), 9)
+                    }
+                }
+                XCTAssertEqual(project(cut, .live), pickup)
+            }
+            XCTAssertEqual(play, original)
+        }
+    }
+
+    func testPopupCoreStaysReadableWhenCrossingTheCap() throws {
+        let sprites = FieldReplaySprites(appearance: .creationDefault, jerseyNumber: 27, ownPosition: nil,
+                                         throwingHand: "right", ownTeamFielding: true)
+        let play = try FieldVerificationScenario.thirdBasePopup.make()
+        let t = play.pickupAt - 0.05
+        let actors = sprites.actors(play, time: t, reduced: false, finished: false)
+        let point = actors[play.fielder].point
+        let size = InplayFieldLayout.portrait.sceneSize
+        let foot = InplayFieldProjection.point(point, size: size)
+        let height = 19 * InplayFieldProjection.actorScale(point, size: size)
+        let look = InplayBallLook.frame(.field(play), at: t, size: size, ball: CGPoint(x: foot.x, y: foot.y - height),
+            actors: actors, leftIndex: nil, swingLeft: nil, reduced: false)
+        XCTAssertGreaterThanOrEqual(look.diameter, 1.7)
+        XCTAssertGreaterThanOrEqual(look.ballOpacity, 0.8)
+        XCTAssertEqual(look.arc, 0)
+        XCTAssertTrue(look.strokes.isEmpty)
+    }
+}

@@ -187,9 +187,10 @@ import SwiftUI
         arc = contrast * emphasis * (1 - outfieldOverlap)
         let marker = (7.6 + 1.3 * unit((0.64 - depth) / 0.28) + lift)
             * scale * (1 - 0.38 * pocket) * (1 - 0.64 * outfieldOverlap)
-        let dot = (1.45 - 0.35 * faceOverlap) * scale
+        // Preserve a small, bright core when the ring fades against a cap.
+        let dot = (1.45 + 0.30 * faceOverlap) * scale
         diameter = marker + (dot - marker) * markerOverlap
-        ballOpacity = 1 - 0.4 * faceOverlap
+        ballOpacity = 1 - 0.18 * faceOverlap
         rimRadius = diameter / 2 + 0.65 - 0.40 * markerOverlap
         shadow = (0.56 - 0.30 * lift) * unit(min(shadowTime, remaining) / 0.12)
         guard emphasis > 0, let past = path.first else { strokes = []; return }

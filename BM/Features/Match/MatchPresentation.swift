@@ -1869,8 +1869,8 @@ enum FieldSpriteAnimation {
             let approach = min(1, max(0, time - start) / ((last.1.at - start) * 0.5))
             let weight = approach * approach * (3 - 2 * approach)
             let slide = min(1, remaining / 0.35)
-            let stride = play.targetBase == 2 ? 10.0 * slide * slide * (3 - 2 * slide) : 0
-            let reach = play.targetBase == 2 ? 5.6 : 3.0
+            let stride = (play.targetBase == 2 ? 12.0 : play.targetBase == 3 ? 3.0 : 0) * slide * slide * (3 - 2 * slide)
+            let reach = play.targetBase == 2 ? 5.6 : play.targetBase == 3 ? 4.2 : 3.0
             result.motion.tagLane = CGPoint(x: sign * (reach + stride) * weight, y: 1.6 * weight)
         }
         let reachesBase=runner.destination>0 && runner.destination<DetailedFieldRules.bases.count && runner.nodes.last?.point == DetailedFieldRules.bases[runner.destination]
@@ -4515,6 +4515,30 @@ enum InplayFairCamera {
             let ramp = Self.ease((time - 0.52) / 0.6) * Self.ease((end - time) / 0.68)
             return Self.frame(size: size, focus: center, zoom: 1 + 0.68 * weight * ramp, keep: keep)
         }
+        // A short pop has no outfield tracking window. Start on the arc, then
+        // settle on the glove. Never sacrifice the runner or the landing spot.
+        if airborne, !outfield, depth > 12, play.flight > 1.2, play.misplay == nil, play.secondThrow == nil {
+            let landing = InplayFieldProjection.point(play.landing, size: size)
+            let catchPoint = CGPoint(x: landing.x, y: landing.y - 18)
+            let approach = Self.ease((time - play.pickupAt + 1.16) / 1.04)
+            let weight = 0.22 + 0.72 * approach
+            let center = CGPoint(x: ball.x + (catchPoint.x - ball.x) * weight,
+                                 y: ball.y + (catchPoint.y - ball.y) * weight)
+            let open = Self.ease((time - 0.52) / 0.94)
+            let close = Self.ease((min(end, play.pickupAt + 0.63) - time) / 0.83)
+            let zoom = (0.21 + 0.23 * approach) * (self == .live ? 1 : 1.45)
+            var keep = Self.playerBounds(landing).union(CGRect(origin: ball, size: .zero).insetBy(dx: -16, dy: -16))
+            // On a corner pop keep both lines visible, even if the batter
+            // has not yet reached first and the opposite bag is unoccupied.
+            for base in [1, 3] {
+                keep = keep.union(Self.playerBounds(InplayFieldProjection.point(DetailedFieldRules.bases[base], size: size)))
+            }
+            for runner in play.runners {
+                let point = FieldNode.sample(runner.nodes, at: time)
+                keep = keep.union(Self.playerBounds(InplayFieldProjection.point(point, size: size)))
+            }
+            return Self.frame(size: size, focus: center, zoom: 1 + zoom * open * close, keep: keep)
+        }
         guard outfield || (self == .replay && home) else { return .identity }
 
         // Let the contact handoff settle first. Open the shot for the throw, even on a relay.
@@ -4531,6 +4555,23 @@ enum InplayFairCamera {
         var amount = flightZoom * pickup + throwZoom * (1 - pickup)
         var focus = CGPoint(x: ground.x, y: ground.y * 0.35 + ball.y * 0.65)
         var keep = CGRect(origin: ball, size: .zero).insetBy(dx: -10, dy: -10)
+        if self == .live, outfield {
+            // Ease toward the recorded catch before the throw, then leave space
+            // for the cutoff man without a sudden shift at the release frame.
+            let handoff = Self.hold(time, from: play.pickupAt, through: min(play.pickupAt + 0.18, play.releaseAt),
+                                    lead: 1.05, tail: 0.86)
+            let foot = InplayFieldProjection.point(play.landing, size: size)
+            focus.x += (foot.x - focus.x) * handoff
+            focus.y += (foot.y - 16 - focus.y) * handoff
+            amount += 0.14 * handoff
+            if let relay = play.relay {
+                let transfer = Self.hold(time, from: relay.receiveAt, through: relay.releaseAt, lead: 0.75, tail: 0.74)
+                let cutoff = InplayFieldProjection.point(relay.point, size: size)
+                focus.x += (cutoff.x - focus.x) * transfer
+                focus.y += (cutoff.y - 16 - focus.y) * transfer
+                amount += 0.12 * transfer
+            }
+        }
         if self == .replay {
             // A close-up belongs to an explicit replay, never to an automatic live result.
             if outfield {
