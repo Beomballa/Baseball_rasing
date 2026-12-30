@@ -1802,6 +1802,36 @@ enum FieldSpriteAnimation {
         return 3 + min(2, Int(3 * (time - start) / 0.16))
     }
 
+    // Start each runner from the recorded bag. Those without a departure stay
+    // planted while the lead runner loads for the break and the throw comes in.
+    private static func readPlay(_ play: MatchDetailedPlay, runner: DetailedRunner, time: Double,
+                                 first: RunnerLeg?, stance: inout FieldSpriteMotion) {
+        guard play.runners.count >= 3, play.runningEvent == nil, play.misplay == nil,
+              play.special == nil, play.appeal == nil, play.pitchEvent == nil,
+              play.review?.ruling == nil, (play.outsBefore ?? 2) < 2 else { return }
+        let bag = DetailedFieldRules.bases[runner.from]
+        if let first {
+            let start = max(play.fly?.caught == true ? play.flight : 0, first.0.at - 0.26)
+            guard time >= start, start < first.0.at else { return }
+            let p = (time - start) / (first.0.at - start)
+            let point = FieldNode.sample(play.ball, at: start)
+            let watch = FieldFacing.direction(dx: point.x - bag.x, dy: point.y - bag.y)
+            stance.facing = .turn(from: watch, to: heading(first), fraction: p * p * (3 - 2 * p))
+            stance.runnerCompression += 0.08 * sin(.pi * p)
+        } else if runner.destination == runner.from, !runner.out,
+                  play.targetRunner != nil, play.releaseAt > play.pickupAt, time >= play.pickupAt {
+            let from = FieldNode.sample(play.ball, at: play.pickupAt)
+            let to = FieldNode.sample(play.ball, at: play.ballAt)
+            let p = min(1, max(0, (time - play.releaseAt) / max(0.01, play.ballAt - play.releaseAt)))
+            let watch = FieldFacing.direction(dx: from.x - bag.x, dy: from.y - bag.y)
+            let receive = FieldFacing.direction(dx: to.x - bag.x, dy: to.y - bag.y)
+            stance.facing = .turn(from: watch, to: receive, fraction: p)
+            let load = min(1, (time - play.pickupAt) / 0.24)
+            let ease = min(1, max(0, (time - play.ballAt) / 0.24))
+            stance.runnerCompression += 0.09 * load * (1 - ease)
+        }
+    }
+
     static func runner(_ runner:DetailedRunner,play:MatchDetailedPlay,time:Double,reduced:Bool=false) -> RunnerSample {
         let legs=runnerLegs(runner.nodes),awarded=play.pitchEvent?.kind == .hitByPitch
         var point=FieldNode.sample(runner.nodes,at:time)
@@ -1835,6 +1865,9 @@ enum FieldSpriteAnimation {
             }
             var stance = FieldSpriteMotion(facing: look, stage: .ready,
                                            runnerPose: tagUp ? .tagUp : .settled, runnerCompression: bend)
+            if !reduced {
+                readPlay(play, runner: runner, time: time, first: legs.first, stance: &stance)
+            }
             stance.breakFrame = step
             return .init(point: point, motion: stance)
         }
@@ -2958,6 +2991,19 @@ private struct InplayGraphicOverlay<Content:View>:View {
         }
         for (index, runner) in play.runners.enumerated() {
             var display=FieldSpriteAnimation.runner(runner,play:play,time:time,reduced:reduced)
+            // Draw the runner on the outside corner while a nearby infielder
+            // covers the bag. Fade the offset over the recorded first strides.
+            if play.runners.count >= 3, play.fly?.caught == true, play.targetRunner != nil,
+               (play.outsBefore ?? 2) < 2, play.misplay == nil, play.special == nil,
+               play.appeal == nil, play.review?.ruling == nil, display.motion.tagLane == .zero,
+               runner.from == 1 || runner.from == 3 {
+                let bag = DetailedFieldRules.bases[runner.from]
+                let cover = actors[runner.from == 1 ? 2 : 4].point
+                let close = min(1, max(0, (7 - cover.distance(to: bag)) / 3))
+                let stay = max(0, 1 - display.point.distance(to: bag) / 5)
+                let offset = close * stay * stay * (3 - 2 * stay)
+                display.motion.tagLane = CGPoint(x: (runner.from == 1 ? 7.5 : -7.5) * offset, y: 1.4 * offset)
+            }
             if let left = cast.batterLeft, runner.from == 0 {
                 display.motion.hitRun = HitRunFrame.contactExit(runner, play: play, left: left, time: time,
                                                                motion: display.motion, reduced: reduced)

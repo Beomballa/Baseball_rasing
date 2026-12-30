@@ -5516,3 +5516,114 @@ extension ManagerBattingSidePresentationTests {
         XCTAssertTrue(look.strokes.isEmpty)
     }
 }
+
+extension ManagerBattingSidePresentationTests {
+    private func trafficPlay() throws -> MatchDetailedPlay {
+        let hit = try XCTUnwrap(FieldVerificationScenario.tagUp.make().battedBall)
+        let slow = FieldRunnerProfile(speed: 15)
+        var play = DetailedFieldRules.resolveFly(half: 0, order: 0, landing: hit.landing, flight: hit.flight,
+            runners: [slow, slow, FieldRunnerProfile(speed: 100)], batter: FieldRunnerProfile(speed: 60), outs: 0,
+            stats: .init(version: 3, speed: 60, defense: 60, arm: 60, position: "CF", activeTraits: [], positionMastery: 100),
+            defending: true, ownBatter: false)
+        play.ball = hit.nodes + play.ball.filter { $0.at > hit.flight }
+        play.battedBall = hit
+        play.version = 5
+        try play.validate()
+        return play
+    }
+
+    func testLoadedTagUpKeepsEveryRunnerOnTheirOwnDepartureClock() throws {
+        let play = try trafficPlay()
+        let original = play
+        XCTAssertEqual(play.runs, 1)
+        XCTAssertEqual(play.runners.count, 4)
+        let lead = try XCTUnwrap(play.runners.first { $0.from == 3 })
+        let start = try XCTUnwrap(lead.nodes.dropLast().last?.at)
+        XCTAssertGreaterThan(start, play.flight)
+        let pivot = (start + play.flight) / 2
+        let load = FieldSpriteAnimation.runner(lead, play: play, time: pivot)
+        XCTAssertGreaterThan(load.motion.runnerCompression, 0.18)
+        XCTAssertEqual(load.point, DetailedFieldRules.bases[3])
+        XCTAssertEqual(FieldSpriteAnimation.runner(lead, play: play, time: start).motion.runnerPose, .accelerate)
+        for runner in play.runners where runner.from == 1 || runner.from == 2 {
+            XCTAssertEqual(runner.from, runner.destination)
+            for i in 0...Int(play.duration * 60) {
+                let time = Double(i) / 60
+                let read = FieldSpriteAnimation.runner(runner, play: play, time: time)
+                XCTAssertEqual(read.point, DetailedFieldRules.bases[runner.from])
+                XCTAssertNil(read.motion.runnerStride)
+                XCTAssertNil(read.motion.breakFrame)
+                XCTAssertEqual(read.motion.runnerPose, .settled)
+            }
+            let t = play.releaseAt + 0.02
+            let ready = FieldSpriteAnimation.runner(runner, play: play, time: t)
+            XCTAssertGreaterThan(ready.motion.runnerCompression, 0.10)
+            XCTAssertEqual(FieldSpriteAnimation.runner(runner, play: play, time: t, reduced: true).motion.runnerCompression, 0.04)
+            let exit = FieldSpriteAnimation.runner(runner, play: play, time: play.ballAt + 0.25)
+            XCTAssertEqual(exit.motion.runnerCompression, 0.04, accuracy: 0.001)
+            XCTAssertNotEqual(ready.motion.facing, exit.motion.facing)
+            XCTAssertEqual(FieldSpriteAnimation.runner(runner, play: play, time: t).motion.facing, ready.motion.facing)
+        }
+        XCTAssertEqual(play, original)
+    }
+
+    func testWaitingRunnersClearBothCornersAndRejoinTheRecordedPath() throws {
+        let play = try trafficPlay()
+        let sprites = FieldReplaySprites(appearance: .creationDefault, jerseyNumber: 24, ownPosition: nil,
+                                         throwingHand: "right", ownTeamFielding: false)
+        let at = play.pickupAt + 0.1
+        for reduced in [false, true] {
+            let actors = sprites.actors(play, time: at, reduced: reduced, finished: false)
+            for (index, runner) in play.runners.enumerated() {
+                let actor = actors[play.fielders.count + index]
+                guard runner.from == 1 || runner.from == 3 else {
+                    XCTAssertEqual(actor.motion.tagLane, .zero)
+                    continue
+                }
+                XCTAssertEqual(actor.point, DetailedFieldRules.bases[runner.from])
+                let fielder = actors[runner.from == 1 ? 2 : 4]
+                for size in [InplayFieldLayout.portrait.sceneSize, InplayFieldLayout.wide.sceneSize] {
+                    let offset = InplayFieldProjection.runnerOffset(actor, size: size)
+                    let runnerX = InplayFieldProjection.point(actor.point, size: size).x + offset.x
+                    let coverX = InplayFieldProjection.point(fielder.point, size: size).x
+                    XCTAssertGreaterThan((runnerX - coverX) * (runner.from == 1 ? 1 : -1),
+                                         6 * InplayFieldProjection.actorScale(actor.point, size: size))
+                }
+            }
+            let lead = try XCTUnwrap(play.runners.firstIndex { $0.from == 3 })
+            let run = sprites.actors(play, time: play.pickupAt + 1, reduced: reduced, finished: false)
+            XCTAssertEqual(run[play.fielders.count + lead].motion.tagLane, .zero)
+        }
+    }
+
+    func testMultipleRunnerReadsRespectActualManagerBreaksAfterReopen() throws {
+        var game = try game(recorded: true)
+        for _ in 0..<200 where !game.complete {
+            try ManagerMatchEngine.advancePlateAppearance(&game, capturePresentation: true)
+            guard let original = game.events.last?.presentation?.play, original.runners.count >= 3,
+                  (original.outsBefore ?? 2) < 2, original.special == nil, original.misplay == nil,
+                  original.appeal == nil, original.review?.ruling == nil,
+                  original.pitchEvent == nil, original.runningEvent == nil,
+                  let runner = original.runners.first(where: { $0.from > 0 && $0.destination > $0.from }) else { continue }
+            let reopened = try JSONDecoder().decode(ManagerMatchGame.self, from: JSONEncoder().encode(game))
+            try reopened.validate()
+            let play = try XCTUnwrap(reopened.events.last?.presentation?.play)
+            let move = try XCTUnwrap(zip(runner.nodes, runner.nodes.dropFirst()).first { $0.0.point != $0.1.point })
+            let start = max(play.fly?.caught == true ? play.flight : 0, move.0.at - 0.26)
+            guard start < move.0.at else { continue }
+            let time = (move.0.at + start) / 2
+            let frame = FieldSpriteAnimation.runner(runner, play: play, time: time)
+            XCTAssertEqual(frame.point, move.0.point)
+            XCTAssertGreaterThan(frame.motion.runnerCompression, 0.11)
+            XCTAssertEqual(FieldSpriteAnimation.runner(runner, play: play, time: move.0.at).point, move.0.point)
+            for other in play.runners {
+                let end = FieldSpriteAnimation.runner(other, play: play, time: other.arrival)
+                XCTAssertEqual(end.point, other.nodes.last?.point)
+            }
+            XCTAssertEqual(reopened, game)
+            XCTAssertEqual(original, play)
+            return
+        }
+        XCTFail("Expected an actual saved multi-runner play")
+    }
+}
