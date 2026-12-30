@@ -2164,6 +2164,31 @@ extension ManualMatchTests {
 }
 
 extension ManualMatchTests {
+    func testFoulTrackingRefreshesTheBoardAndMasksPreviousPitchUntilLanding() {
+        for role in PlayerRole.allCases {
+            var board = MatchBroadcastBoard(match: match(role: role), homeName: "홈", awayName: "원정",
+                                            date: "2026-04-01", pulse: nil, pulseAt: .distantPast)
+            XCTAssertEqual(board.pitchDisplay.name, "투구 대기")
+            let waiting = board
+            board.trackingFoul = true
+            XCTAssertNotEqual(board, waiting)
+            XCTAssertEqual(board.pitchDisplay.name, "타구 추적")
+
+            var game = board.match
+            game.lastManual = ManualMatchResult(action: "pitch", quality: 1, grade: "GOOD",
+                x: 0.5, y: 0.5, speed: 132, outcome: "볼", pitchCode: "slider")
+            var tracking = MatchBroadcastBoard(match: game, homeName: "홈", awayName: "원정",
+                                               date: "2026-04-01", pulse: nil, pulseAt: .distantPast,
+                                               trackingFoul: true)
+            XCTAssertEqual(tracking.pitchDisplay.name, "타구 추적")
+            XCTAssertEqual(tracking.pitchDisplay.speed, "–––")
+            tracking.trackingFoul = false
+            XCTAssertEqual(tracking.pitchDisplay.name, "슬라이더")
+            XCTAssertEqual(tracking.pitchDisplay.speed, "132")
+            XCTAssertEqual(tracking.match, game)
+        }
+    }
+
     func testV52NativeFourThemeBoardsAndBothCameraComponents() throws {
         let ids=(0..<4).map {StadiumIdentity(homeTeamID:"ground-\($0)")}
         XCTAssertEqual(Set(ids.map {$0.theme.rawValue}).count,4)

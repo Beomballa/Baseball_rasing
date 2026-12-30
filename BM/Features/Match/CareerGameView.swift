@@ -967,6 +967,7 @@ struct CareerGameView: View {
             GameContentLayer { AnyView(playerInputControls(match, compactPitcher: compactPitcher)) }
         }
     }
+    private var trackingFoul: Bool { foulFollow != nil && judgment == nil }
     private var showingFoulBall: Bool {
         if foulFollow != nil { return true }
         guard let judgment, replay == nil, homeRunReplay == nil else { return false }
@@ -982,9 +983,9 @@ struct CareerGameView: View {
                 layout {
                     CareerMatchClockGauge(clock: clock, center: ManualMatchRules.releaseCenter,
                                      good: match.releaseGoodWidth(mastery: mastery),
-                                     perfect: match.releasePerfectWidth(mastery: mastery), label: (replay != nil || homeRunReplay != nil) ? "수비·주루 진행 중" : presenting ? (judgment == nil ? (foulFollow != nil ? "타구 추적" : "릴리스 확정 · 공 비행 중") : showingFoulBall ? "파울 · 타구 확인" : "포구 완료 · 판정 확인") : clock.running ? "팔 준비 중 · 노란 구간에 릴리스" : "릴리스 · 숙련도 \(mastery.formatted(.number.precision(.fractionLength(1))))")
+                                     perfect: match.releasePerfectWidth(mastery: mastery), label: (replay != nil || homeRunReplay != nil) ? "수비·주루 진행 중" : presenting ? (judgment == nil ? (trackingFoul ? InplayFoulTrace.trackingLabel : "릴리스 확정 · 공 비행 중") : showingFoulBall ? "파울 · 타구 확인" : "포구 완료 · 판정 확인") : clock.running ? "팔 준비 중 · 노란 구간에 릴리스" : "릴리스 · 숙련도 \(mastery.formatted(.number.precision(.fractionLength(1))))")
                         .accessibilityIdentifier("releaseGauge")
-                    Button((replay != nil || homeRunReplay != nil) ? "수비·주루 진행 중…" : presenting ? (judgment == nil ? (foulFollow != nil ? "타구 추적 중…" : "공 비행·포구 중…") : "판정 확인 중…") : clock.running ? "지금 릴리스" : "투구 준비") {
+                    Button((replay != nil || homeRunReplay != nil) ? "수비·주루 진행 중…" : presenting ? (judgment == nil ? (trackingFoul ? InplayFoulTrace.trackingProgress : "공 비행·포구 중…") : "판정 확인 중…") : clock.running ? "지금 릴리스" : "투구 준비") {
                         if clock.running { resolve() } else { begin() }
                     }.buttonStyle(MatchPixelButtonStyle(primary: true))
                         .frame(width: compactPitcher ? 136 : nil)
@@ -995,10 +996,10 @@ struct CareerGameView: View {
             } else {
                 CareerMatchClockGauge(clock: clock, center: MatchDelivery.contactPhase,
                                  good: ManualMatchRules.timingWidth(contact: match.contact) * match.executionFactor,
-                                 perfect: 0.025, label: presenting ? "공·수비 진행 중" : clock.running ? (battingAction == .watch ? "공을 지켜보는 중" : "화면 탭 · 지금 " + battingAction.label) : typeSize.isAccessibilitySize ? "방향 버튼 조준 · 투구 요청" : battingGuideSeen ? "화면 탭 · 투구 요청" : "스와이프 조준 · 투구 후 탭하여 타격", batting: true)
+                                 perfect: 0.025, label: trackingFoul ? InplayFoulTrace.trackingLabel : presenting ? "공·수비 진행 중" : clock.running ? (battingAction == .watch ? "공을 지켜보는 중" : "화면 탭 · 지금 " + battingAction.label) : typeSize.isAccessibilitySize ? "방향 버튼 조준 · 투구 요청" : battingGuideSeen ? "화면 탭 · 투구 요청" : "스와이프 조준 · 투구 후 탭하여 타격", batting: true)
                     .accessibilityIdentifier("battingTimingGauge")
                 if typeSize.isAccessibilitySize {
-                    Button(clock.running ? (battingAction == .watch ? "공 지켜보기" : "지금 " + battingAction.label) : "투구 요청") {
+                    Button(trackingFoul ? InplayFoulTrace.trackingProgress : clock.running ? (battingAction == .watch ? "공 지켜보기" : "지금 " + battingAction.label) : "투구 요청") {
                         tapBattingField()
                     }.buttonStyle(MatchPixelButtonStyle(primary: true)).disabled(battingTouchLocked)
                         .accessibilityIdentifier("accessibleBattingInput")
@@ -1027,6 +1028,7 @@ struct CareerGameView: View {
         let (home, away) = teamNames(match, record: record)
         return MatchBroadcastBoard(match: match, homeName: home, awayName: away, date: record.gameDate, schools: schools,
                                    pulse: pulse, pulseAt: pulseAt, stadium: stadium, inplay: inplay,
+                                   trackingFoul: trackingFoul,
                                    onRunners: inplay == nil ? {
                                        guard (!inputLocked || match.weather?.pending != nil), !presenting, !weatherSaving, !fieldCoversArena else { return }
                                        runnerDetails = MatchRunnerDetails.current(match, careerName: player.name, homeName: home, awayName: away)
@@ -1067,7 +1069,7 @@ struct CareerGameView: View {
             }
         }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(clock.running ? (battingAction == .watch ? "공 지켜보기" : "지금 " + battingAction.label) : "경기장 · 투구 요청")
+            .accessibilityLabel(trackingFoul ? InplayFoulTrace.trackingLabel : clock.running ? (battingAction == .watch ? "공 지켜보기" : "지금 " + battingAction.label) : "경기장 · 투구 요청")
             .accessibilityValue("타격 포인트 가로 \(Int(aimX * 100)), 세로 \(Int(aimY * 100))")
             .accessibilityHint(typeSize.isAccessibilitySize ? "화면을 위아래로 쓸어 조작부로 이동합니다. 방향 버튼으로 조준하고 경기장이나 타격 버튼을 탭합니다." : "쓸어서 조준하고 탭하여 타격. 공 대기 중 탭하면 투구를 요청합니다.")
             .accessibilityAddTraits(.isButton)

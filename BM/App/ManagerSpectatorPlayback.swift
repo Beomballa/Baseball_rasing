@@ -124,7 +124,7 @@ enum ManagerSpectatorPlayback {
         case .flight:
             caption = "\(index + 1)구 투구"; progress = (within - readyDuration) / (pitchArrival - readyDuration)
         case .tracking:
-            caption = "타구 추적"
+            caption = InplayFoulTrace.trackingLabel
             progress = (within - pitchArrival) / InplayFoulTrace.duration
         case .call:
             switch event.pitches[index] {

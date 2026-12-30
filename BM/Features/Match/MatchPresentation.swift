@@ -3811,6 +3811,9 @@ struct PitcherChangePanel: View {
 /// Field-space projection for a foul without a recorded batted-ball path.
 /// All coordinates are screen-relative. This never generates a game event or changes a count.
 enum InplayFoulTrace {
+    static let trackingLabel = "타구 추적"
+    static let trackingProgress = trackingLabel + " 중…"
+
     // Test both presentation paths independently of the QA host's accessibility settings.
     static func reducedMotion(system: Bool) -> Bool {
         #if DEBUG
