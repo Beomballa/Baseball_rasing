@@ -3742,6 +3742,50 @@ import CryptoKit
         MatchHomeRun(half:0,order:0,seed:42,power:power,quality:quality,directionOffset:0,before:before,
             batter:FieldRunnerProfile(speed:60,own:true),defenderSpeeds:Array(repeating:60,count:9))
     }
+    func testHomeRunCatcherClearsEveryScorerWithoutMovingThePlate() async throws {
+        let runner = FieldRunnerProfile(speed: 95)
+        let event = homeRunSample(before: [runner, runner, runner])
+        let sprites = FieldReplaySprites(appearance: PlayerAppearance(), jerseyNumber: 8,
+                                         ownPosition: "C", throwingHand: "right", ownTeamFielding: true)
+        let replay = InplayReplay.homeRun(event)
+        let actors = sprites.actors(event, time: 0, reduced: false)
+        XCTAssertEqual(actors[1].motion.homeRunSidestep, 0)
+        for reduced in [false, true] {
+            var previous = 0.0
+            for tick in 0...60 {
+                let sample = sprites.actors(event, time: Double(tick) / 30, reduced: reduced)
+                let step = sample[1].motion.homeRunSidestep
+                XCTAssertGreaterThanOrEqual(step, previous)
+                if !reduced { XCTAssertLessThan(step - previous, 1.9) }
+                XCTAssertTrue(sample.enumerated().allSatisfy { $0.offset == 1 || $0.element.motion.homeRunSidestep == 0 })
+                previous = step
+            }
+            XCTAssertGreaterThan(previous, 20)
+        }
+        for layout in [InplayFieldLayout.portrait, .wide] {
+            let requests = await sprites.timelineRequests(for: replay, layout: layout, backupRoutes: [:])
+            let images = await FieldRasterArt.prepare(try XCTUnwrap(requests))
+            let scene = InplayFieldScene(replay: replay, sprites: sprites, prepared: try XCTUnwrap(images),
+                                         scoreText: "HOME RUN", stadium: .init(homeTeamID: "kbo-3"), layout: layout)
+            await scene.preload()
+            let plate = InplayFieldProjection.point(DetailedFieldRules.bases[0], size: scene.size)
+            for runner in event.runners {
+                for t in [runner.arrival - 0.2, runner.arrival, min(event.duration, runner.arrival + 0.2)] {
+                    scene.display(time: t, finished: t >= event.duration)
+                    let order = event.runners.filter { t <= $0.arrival + 0.6 || $0.from == 0 }
+                    let index = 9 + (try XCTUnwrap(order.firstIndex { $0.from == runner.from }))
+                    let frames = scene.actorFrames
+                    XCTAssertLessThan(frames[index].maxX, frames[1].minX)
+                    if t == runner.arrival {
+                        XCTAssertEqual(scene.actorPositions[index].x, plate.x, accuracy: 0.001)
+                        XCTAssertEqual(scene.size.height - scene.actorPositions[index].y, plate.y, accuracy: 0.001)
+                    }
+                }
+            }
+            XCTAssertEqual(scene.fallbackTextures, 0)
+        }
+    }
+
     func testHomeRunFrozenInputsDistanceFlightAndFenceProjection() throws {
         let event=homeRunSample(),copy=try JSONDecoder().decode(MatchHomeRun.self,from:JSONEncoder().encode(event))
         XCTAssertEqual(copy,event);XCTAssertEqual(copy.distance,event.distance);XCTAssertGreaterThan(Double(event.distance),event.fence)

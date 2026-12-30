@@ -695,6 +695,7 @@ private struct InplayDotPalette {
             kind:String,kit:Int,skin:Int,hair:Int,number:Int,left:Bool,selected:Bool,out:Bool,style:GameUniformStyle?=nil,prepared:Prepared?=nil,cut:Int?=nil) -> Bool {
         let frames=samples(motion,kind:kind,left:left);guard !frames.isEmpty else {return false}
         var c=context
+        c.translateBy(x: motion.homeRunSidestep * scale, y: 0)
         c.opacity *= motion.opacity(retired: out)
         c.fill(Path(ellipseIn:CGRect(x:point.x-7*scale,y:point.y-1*scale,width:14*scale,height:3*scale)),with:.color(.black.opacity(0.25)))
         if selected {c.stroke(Path(ellipseIn:CGRect(x:point.x-8*scale,y:point.y-2*scale,width:16*scale,height:4*scale)),with:.color(GameTheme.gold),lineWidth:1)}
@@ -1547,6 +1548,7 @@ struct FieldSpriteMotion {
     var platePose: FieldPlatePose?
     var usesFirstBaseLane = false
     var tagLane = CGPoint.zero
+    var homeRunSidestep = 0.0
     var plateApproach = 0.0
     var plateToeReach = 0.0
     var homeOpacity = 1.0
@@ -3104,6 +3106,18 @@ private struct InplayGraphicOverlay<Content:View>:View {
             if index < 2, !reduced, time >= 0, time < 0.64 {
                 motion.battery = BatteryTransition.pose(index, time: time, target: event.ball(at: event.flight),
                                                         brace: false, step: false)
+            }
+            // Once the batter clears the box, let the catcher step toward the
+            // first-base side. Move the artwork and shadow, never the recorded feet.
+            if index == 1, time > 1.1 {
+                let step = reduced ? 1 : min(1, (time - 1.1) / 0.8)
+                let distance = step * step * (3 - 2 * step)
+                motion.homeRunSidestep = 30 * distance
+                if step < 1 {
+                    motion.stage = .run
+                    motion.facing = .east
+                    motion.gait = distance * 2 * .pi
+                }
             }
             if !reduced, time < 0.57, index >= 2 {
                 motion.readiness = FielderReadiness.reaction(index, time: time, start: 0.35, end: event.flight,
@@ -5198,7 +5212,7 @@ enum InplayFairCamera {
             let motion=InplayFieldProjection.motion(actor.motion,at:actor.point,size:size)
             node.root.position=convertPoint(InplayFieldProjection.point(actor.point,size:size));node.root.zPosition=1000-FieldReplaySprites.depth(actor)+Double(index)*0.0001;node.root.alpha = motion.opacity(retired: actor.out)
             let lane = InplayFieldProjection.runnerOffset(actor, size: size)
-            node.artwork.position = CGPoint(x: lane.x, y: -lane.y)
+            node.artwork.position = CGPoint(x: lane.x + motion.homeRunSidestep * scale, y: -lane.y)
             node.shadow.setScale(scale);node.selection.setScale(scale);node.selection.isHidden = !actor.own
             let left=actor.own && sprites.throwingHand == "left"
             if let frame = motion.hitRun, let sprite = sprites.art(actor, frame: frame) {
