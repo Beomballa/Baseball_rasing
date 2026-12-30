@@ -5627,3 +5627,140 @@ extension ManagerBattingSidePresentationTests {
         XCTFail("Expected an actual saved multi-runner play")
     }
 }
+
+extension ManagerBattingSidePresentationTests {
+    func testOverrunPlantsAndSlideSettlesWithinSavedEndWithoutMovingTheBags() throws {
+        let one = try FieldVerificationScenario.single.make()
+        let first = try XCTUnwrap(one.runners.first)
+        XCTAssertEqual(first.destination, 1)
+        let before = one
+        let contact = FieldSpriteAnimation.runner(first, play: one, time: first.arrival)
+        XCTAssertEqual(contact.point, DetailedFieldRules.bases[1])
+        let mid = FieldSpriteAnimation.runner(first, play: one, time: first.arrival + 0.2)
+        XCTAssertEqual(mid.motion.runnerPose, .decelerate)
+        XCTAssertEqual(mid.motion.runnerCompression, 0.085, accuracy: 0.00001)
+        let stride = try XCTUnwrap(mid.motion.runnerStride)
+        XCTAssertNotEqual(stride.angle, mid.motion.gait)
+        XCTAssertLessThanOrEqual(mid.point.distance(to: contact.point), 1.8)
+        let quiet = FieldSpriteAnimation.runner(first, play: one, time: first.arrival + 0.2, reduced: true)
+        XCTAssertEqual(quiet.point, contact.point)
+        XCTAssertNil(quiet.motion.runnerStride)
+        let stop = FieldSpriteAnimation.runner(first, play: one, time: one.duration)
+        XCTAssertEqual(stop.motion.runnerPose, .settled)
+        XCTAssertNil(stop.motion.runnerStride)
+        XCTAssertEqual(one, before)
+
+        let two = try FieldVerificationScenario.doubleHit.make()
+        let runner = try XCTUnwrap(two.runners.first)
+        XCTAssertEqual(runner.destination, 2)
+        let turn = try XCTUnwrap(runner.arrival(at: 1))
+        XCTAssertEqual(FieldSpriteAnimation.runner(runner, play: two, time: turn).motion.tagLane, .zero)
+        let bag = DetailedFieldRules.bases[2]
+        for i in 0...40 {
+            let t = runner.arrival + Double(i) / 100
+            let frame = FieldSpriteAnimation.runner(runner, play: two, time: t)
+            XCTAssertEqual(frame.point, bag)
+            XCTAssertGreaterThan(frame.motion.tagLane.x, 6)
+            XCTAssertLessThan(frame.motion.tagLane.x, 8)
+            let receiver = FieldSpriteAnimation.motion(two, index: two.receiver, time: t)
+            XCTAssertEqual(receiver.tagLane, .zero)
+            if i < 24 {
+                XCTAssertEqual(frame.motion.runnerPose, .slide)
+                XCTAssertEqual(frame.motion.runnerCompression, 0)
+            } else {
+                XCTAssertTrue(frame.motion.plantedAfterSlide)
+                XCTAssertNil(frame.motion.slideFrame)
+                XCTAssertNil(frame.motion.runnerStride)
+                XCTAssertEqual(frame.motion.runnerCompression, 0.07 * pow(sin(.pi * Double(i - 24) / 16), 2), accuracy: 0.00001)
+            }
+        }
+        let saved = try JSONDecoder().decode(MatchDetailedPlay.self, from: JSONEncoder().encode(two))
+        try saved.validate()
+        XCTAssertEqual(two, saved)
+    }
+
+    func testThrowerRecoversOnlyAfterReleaseAndLeavesTheFinalCatchIntact() throws {
+        let sprites = FieldReplaySprites(appearance: .creationDefault, jerseyNumber: 24, ownPosition: nil,
+                                         throwingHand: "right", ownTeamFielding: false)
+        for scenario in [FieldVerificationScenario.doublePlay, .relay] {
+            let play = try scenario.make()
+            let passes = FieldSpriteAnimation.throwsIn(play)
+            let pass = try XCTUnwrap(passes.last)
+            XCTAssertEqual(passes.count, 2)
+            func pose(_ age: Double, reduced: Bool = false, finished: Bool = false) -> FieldSpriteMotion {
+                sprites.actors(play, time: pass.releaseAt + age, reduced: reduced, finished: finished)[pass.fielder].motion
+            }
+            for age in [-0.01, 0, 0.20, 0.38, 0.80] { XCTAssertNil(pose(age).supportLift) }
+            XCTAssertNil(pose(0.58, reduced: true).supportLift)
+            XCTAssertNil(pose(0.58, finished: true).supportLift)
+            let reset = try XCTUnwrap(pose(0.58).supportLift)
+            XCTAssertEqual(reset, 1.0 / 3 - 0.32, accuracy: 0.00001)
+            XCTAssertFalse(pose(0.58).ballInThrowingHand)
+            let at = sprites.actors(play, time: pass.receivedAt, reduced: false, finished: false)
+            XCTAssertNil(at[pass.receiver].motion.supportLift)
+            XCTAssertEqual(at[pass.receiver].point, FieldNode.sample(play.fielders[pass.receiver], at: pass.receivedAt))
+            XCTAssertEqual(pose(0.58).supportLift, reset)
+            let start = try XCTUnwrap(passes.first)
+            let last = sprites.actors(play, time: play.duration, reduced: false, finished: false)[start.fielder]
+            let final = sprites.actors(play, time: play.duration, reduced: false, finished: true)[start.fielder]
+            XCTAssertEqual(final.point, last.point)
+            XCTAssertEqual(final.motion.facing, last.motion.facing)
+            XCTAssertNil(final.motion.supportLift)
+            try play.validate()
+        }
+    }
+
+    func testActualManagerOverrunFinishesOnTheSameReopenedClock() throws {
+        var live = try game(recorded: true)
+        for _ in 0..<200 where !live.complete {
+            try ManagerMatchEngine.advancePlateAppearance(&live, capturePresentation: true)
+            guard let scene = live.events.last?.presentation, let play = scene.play, play.battedBall != nil,
+                  play.misplay == nil, play.special == nil, play.runningEvent == nil,
+                  let first = play.runners.first(where: { $0.from == 0 && $0.destination == 1 && !$0.out }),
+                  first.nodes.last?.point == DetailedFieldRules.bases[1], scene.stopAt > first.arrival + 0.2 else { continue }
+            let saved = try JSONDecoder().decode(ManagerMatchGame.self, from: JSONEncoder().encode(live))
+            try saved.validate()
+            let replay = try XCTUnwrap(saved.events.last?.presentation)
+            let restored = try XCTUnwrap(replay.play)
+            let time = first.arrival + 0.2
+            let a = FieldSpriteAnimation.runner(first, play: play, time: time)
+            let b = FieldSpriteAnimation.runner(first, play: restored, time: time)
+            XCTAssertEqual(a.point, b.point)
+            XCTAssertGreaterThan(a.motion.runnerCompression, 0.08)
+            XCTAssertEqual(a.motion.gait, b.motion.gait)
+            XCTAssertEqual(a.motion.runnerCompression, b.motion.runnerCompression)
+            XCTAssertEqual(replay.stopAt, scene.stopAt)
+            XCTAssertEqual(saved, live)
+            return
+        }
+        XCTFail("Expected an actual manager single with a visible overrun")
+    }
+}
+
+extension ManagerBattingSidePresentationTests {
+    func testLiveAndWideReplayPrepareTheGloveResetWithItsReducedPose() async throws {
+        for scenario in [FieldVerificationScenario.doublePlay, .relay] {
+            let play = try scenario.make()
+            let pass = try XCTUnwrap(FieldSpriteAnimation.throwsIn(play).last)
+            let replay = InplayReplay.field(play)
+            let sprites = FieldReplaySprites(appearance: .creationDefault, jerseyNumber: 27,
+                ownPosition: DetailedFieldRules.names[pass.fielder], throwingHand: "left", ownTeamFielding: true)
+            let sample = replay.actorSampler(sprites, backupRoutes: replay.backupRoutes)
+            for layout in [InplayFieldLayout.wide, .portrait] {
+                let requests = await sprites.timelineRequests(for: replay, layout: layout, backupRoutes: replay.backupRoutes)
+                let plan = try XCTUnwrap(requests)
+                for i in 1..<24 {
+                    let time = pass.releaseAt + 0.38 + Double(i) / 60
+                    guard time < play.duration else { break }
+                    for reduced in [false, true] {
+                        let actor = sample(time, reduced, false)[pass.fielder]
+                        let motion = InplayFieldProjection.motion(actor.motion, at: actor.point, size: layout.sceneSize)
+                        XCTAssertEqual(motion.supportLift != nil, !reduced)
+                        let pose = try XCTUnwrap(FieldRasterArt.samples(motion, kind: actor.kind, left: actor.own).first)
+                        XCTAssertTrue(plan.values.contains { $0.frame.file == pose.frame.file && $0.frame.rect == pose.frame.rect })
+                    }
+                }
+            }
+        }
+    }
+}

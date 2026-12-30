@@ -1889,7 +1889,12 @@ enum FieldSpriteAnimation {
             play.misplay == nil && play.special == nil && play.appeal == nil &&
             play.runningEvent == nil && play.pitchEvent == nil &&
             ((play.targetBase == 1 && play.targetRunner == 0 && play.force) || play.secondThrow != nil)
-        if runner.from > 0, runner.from == play.targetRunner, !play.force,
+        // The batter can beat a throw to an extra base even when there
+        // is no tag attempt. Keep his inside foot on the near corner.
+        let extraBase = runner.from == 0 && !runner.out && (2...3).contains(runner.destination) &&
+            runner.destination == play.targetBase && play.battedBall != nil &&
+            (play.targetRunner == 0 || play.targetRunner == nil) && play.review?.ruling == nil
+        if extraBase || (runner.from > 0 && runner.from == play.targetRunner), !play.force,
            (1...3).contains(play.targetBase), play.secondThrow == nil, play.releaseAt > play.pickupAt,
            play.special == nil, play.misplay == nil, play.pitchEvent == nil, play.appeal == nil,
            play.runningEvent?.walkOffAt == nil, let last = legs.last,
@@ -1903,7 +1908,12 @@ enum FieldSpriteAnimation {
             let weight = approach * approach * (3 - 2 * approach)
             let slide = min(1, remaining / 0.35)
             let stride = (play.targetBase == 2 ? 12.0 : play.targetBase == 3 ? 3.0 : 0) * slide * slide * (3 - 2 * slide)
-            let reach = play.targetBase == 2 ? 5.6 : play.targetBase == 3 ? 4.2 : 3.0
+            let reach: Double
+            switch play.targetBase {
+            case 2: reach = extraBase ? 7.6 : 5.6
+            case 3: reach = extraBase ? 7.6 : 4.2
+            default: reach = 3
+            }
             result.motion.tagLane = CGPoint(x: sign * (reach + stride) * weight, y: 1.6 * weight)
         }
         let reachesBase=runner.destination>0 && runner.destination<DetailedFieldRules.bases.count && runner.nodes.last?.point == DetailedFieldRules.bases[runner.destination]
@@ -1986,9 +1996,27 @@ enum FieldSpriteAnimation {
                     let stride=FieldRunnerStride(distance:distance,weight:1-p)
                     result.motion.runnerStride=stride;result.motion.gait=stride.angle
                 }
+                // Let the last overrun step end on a planted drawing. The toe
+                // still crosses first at exactly the recorded arrival time.
+                if let stride = result.motion.runnerStride, play.battedBall != nil,
+                   play.misplay == nil, play.runningEvent == nil, play.special == nil,
+                   play.appeal == nil, play.pitchEvent == nil, play.review?.ruling == nil {
+                    let plant = stride.turnAngle(at: stride.distance + 1.8 - overshoot, facing: .west)
+                    result.motion.gait += (plant - stride.angle) * min(1, p * 3)
+                    result.motion.runnerCompression = 0.085 * sin(.pi * p)
+                }
                 result.point=FieldPoint(x:result.point.x+(last.1.point.x-last.0.point.x)/length*overshoot,
                                        y:result.point.y+(last.1.point.y-last.0.point.y)/length*overshoot)
             }
+        }
+        // After the rise, absorb the last bit of weight over the planted foot.
+        // Leave tag, retirement and shortened paths to their own poses.
+        if result.motion.plantedAfterSlide, !reduced, !runner.out, runner.destination > runner.from,
+           play.battedBall != nil, play.misplay == nil, play.runningEvent == nil, play.special == nil,
+           play.appeal == nil, play.pitchEvent == nil, play.review?.ruling == nil,
+           result.motion.breakFrame == nil, time < arrival + 0.40 {
+            let settle = (time - arrival - 0.24) / 0.16
+            result.motion.runnerCompression = 0.07 * pow(sin(.pi * settle), 2)
         }
         if holdReturn {
             let rise = max(arrival, play.controlAt) + 0.05
@@ -2984,6 +3012,24 @@ private struct InplayGraphicOverlay<Content:View>:View {
                play.battedBall != nil, play.special == nil, play.pitchEvent == nil,
                play.runningEvent == nil, play.appeal == nil, play.review?.ruling?.kind != .foul {
                 backup.support(&motion, at: time)
+            }
+            // The throwing arm has already finished. Settle the glove and
+            // turn to the final receiver only after the next throw is underway.
+            if !reduced, index >= 2, backup == nil, motion.stage == .ready,
+               motion.defense == nil, motion.exchange == nil, motion.bagPose == nil,
+               motion.baseReceive == .none, !motion.awaitingTransfer, play.battedBall != nil,
+               play.runningEvent == nil, play.pitchEvent == nil, play.special == nil,
+               play.misplay == nil, play.appeal == nil, play.review?.ruling == nil,
+               let pass = throwsInPlay.last(where: { $0.fielder == index }), time > pass.releaseAt + 0.38 {
+                let age = time - pass.releaseAt - 0.38
+                if !finished, age < 0.40 {
+                    motion.supportLift = 1.0 / 3 - 0.32 * sin(.pi * age / 0.40)
+                }
+                if let next = throwsInPlay.last, next.releaseAt > pass.releaseAt, time > next.releaseAt {
+                    let base = FieldNode.sample(play.fielders[next.receiver], at: next.receivedAt)
+                    let look = FieldFacing.direction(dx: base.x - point.x, dy: base.y - point.y)
+                    motion.facing = .turn(from: motion.facing, to: look, fraction: (time - next.releaseAt) / 0.36)
+                }
             }
             motion.defenderStride = !reduced && !finished && motion.stage == .run
             let kit = uniforms?.defense[index] ?? defenderKit(index, own: own)
