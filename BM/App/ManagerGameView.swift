@@ -439,6 +439,25 @@ private enum ManagerFieldSubstitutionMode {
     }
 
     private func sceneFooter(_ official: ManagerMatchGame, shown: ManagerMatchGame) -> some View {
+        Group {
+            let labels = sceneLabels(official, shown: shown)
+            if !reduceMotion, !showsChangedLineup, !terminalStill || replaying,
+               let event = selectedEvent, let pitch = pitchFrame, pitch.phase == .call,
+               let preview = PlatePreview.spectator(official, event: event, pitch: pitch, receipt: sceneElapsed - sceneDuration) {
+                FoulReceiptRow(label: labels) {
+                    preview.card.frame(width: 116, height: 40)
+                }
+            } else {
+                labels
+            }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 6).frame(maxWidth: .infinity, alignment: .leading)
+        .background(GeometryReader { geometry in
+            Color.clear.preference(key: ManagerSpectatorFooterHeight.self, value: geometry.size.height)
+        })
+    }
+
+    private func sceneLabels(_ official: ManagerMatchGame, shown: ManagerMatchGame) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             if showsChangedLineup, let next = official.nextBatterID {
                 let pitcher = official.currentPitcherID(for: official.defendingTeam)
@@ -482,10 +501,6 @@ private enum ManagerFieldSubstitutionMode {
                     .foregroundStyle(ManagerInfoPalette.muted)
             }
         }.font(.caption).fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, 12).padding(.vertical, 6).frame(maxWidth: .infinity, alignment: .leading)
-            .background(GeometryReader { geometry in
-                Color.clear.preference(key: ManagerSpectatorFooterHeight.self, value: geometry.size.height)
-            })
     }
 
     private func dockButton(_ title: String, primary: Bool = false, action: @escaping () -> Void) -> some View {

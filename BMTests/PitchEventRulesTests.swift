@@ -611,6 +611,24 @@ import SpriteKit
         }
     }
 
+    func testFoulReceiptKeepsTheFieldHeightAndDropsOnlyTheInsetWhenNarrow() throws {
+        func size(_ view: some View, width: CGFloat) throws -> CGSize {
+            let renderer = ImageRenderer(content: view)
+            renderer.proposedSize = ProposedViewSize(width: width, height: nil)
+            return try XCTUnwrap(renderer.uiImage).size
+        }
+        let count = PitchJudgmentToast(title: "스트라이크 0 → 1", detail: "파울 · 같은 타자 · 타석 계속")
+        let row = FoulReceiptRow(label: count) { Color.blue.frame(width: 138, height: 54) }
+        for type in [DynamicTypeSize.large, .xxxLarge] {
+            let plain = try size(count.dynamicTypeSize(type), width: 390)
+            let narrow = try size(row.dynamicTypeSize(type), width: plain.width + 16)
+            XCTAssertEqual(narrow, plain)
+            let wide = try size(row.dynamicTypeSize(type), width: 540)
+            XCTAssertEqual(wide.height, plain.height)
+            XCTAssertEqual(wide.width, plain.width + 8 + 138, accuracy: 1)
+        }
+    }
+
     func testFoulFrameContainsBothSwingEdgesHomeAndTheBallThroughTheCall() throws {
         for layout in [InplayFieldLayout.portrait, .wide] {
             let field = layout.sceneSize

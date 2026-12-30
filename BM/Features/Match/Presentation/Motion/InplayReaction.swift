@@ -641,6 +641,22 @@ struct PlateChangeFrame: View {
     }
 }
 
+/// The optional animation must never displace the count, names or the field.
+struct FoulReceiptRow<Label: View, Preview: View>: View {
+    let label: Label
+    @ViewBuilder var preview: () -> Preview
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                label
+                preview().frame(height: 0)
+            }
+            label
+        }
+    }
+}
+
 /// A scorebug inset on the existing receipt. It never advances the lineup or the pitch clock.
 struct PlatePreview: View {
     enum Kind { case next, reset }
@@ -691,11 +707,22 @@ struct PlatePreview: View {
 
     var body: some View {
         GeometryReader { proxy in
+            let width = min(proxy.size.width * 0.61, 242)
+            let height = min(proxy.size.height * 0.24, width * 0.41)
+            card.frame(width: width, height: height)
+                .position(x: proxy.size.width - width / 2 - 6, y: height / 2 + 6)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    var card: some View {
+        GeometryReader { proxy in
             let time = kind == .next ? 0.60 : InplayFoulTrace.hold
             if !reduced, age >= 0, age < time, ReactionArt.turf.count == 5 {
                 let look = hitter.identity.appearance
-                let width = min(proxy.size.width * 0.61, 242)
-                let height = min(proxy.size.height * 0.24, width * 0.41)
+                let width = proxy.size.width
+                let height = proxy.size.height
                 if let art = HitRunArt.resolve(pose, colors: InplayColors(look), number: hitter.identity.number ?? -1,
                                                kit: look.uniformColor, style: look.uniformStyle)?.image {
                     HStack(spacing: 0) {
@@ -724,7 +751,6 @@ struct PlatePreview: View {
                     .background(Color(hex: 0x102a3f))
                     .overlay(Rectangle().strokeBorder(Color(hex: 0xe1bf74), lineWidth: 1))
                     .opacity(min(1, age * 18, (time - age) * 18))
-                    .position(x: proxy.size.width - width / 2 - 6, y: height / 2 + 6)
                 }
             }
         }

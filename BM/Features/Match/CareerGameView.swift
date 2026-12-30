@@ -1256,18 +1256,28 @@ struct CareerGameView: View {
         if assessmentID != nil { Text("평가전 · 공식 기록 제외").font(.caption).foregroundStyle(GameTheme.gold) }
     }
     private func liveInputPanel(_ match: CareerMatch, record: CareerMatchRecord, width: CGFloat, compactPitcher: Bool = false) -> some View {
-        VStack(spacing: 5) {
-            if player.role == .pitcher, record.appearance, match.ownPitcherChange == nil, retrySave == nil {
-                pitcherChoices(match, horizontalWidth: width - 24)
+        let foulCall = foulFollow != nil && judgment != nil && !fieldCoversArena
+        return VStack(spacing: 5) {
+            // Keep the locked controls in layout so the camera never resizes on landing.
+            VStack(spacing: 5) {
+                if player.role == .pitcher, record.appearance, match.ownPitcherChange == nil, retrySave == nil {
+                    pitcherChoices(match, horizontalWidth: width - 24)
+                }
+                controls(match, compactPitcher: compactPitcher)
             }
-            controls(match, compactPitcher: compactPitcher)
+            .opacity(foulCall ? 0 : 1)
+            .overlay {
+                if foulCall, let judgment, let flight = foulFollow {
+                    foulReceipt(judgment, flight: flight)
+                }
+            }
             lastPlayStrip(arrivedSnapshot ?? match)
             substitutionJournalButton(arrivedSnapshot ?? match, record: record)
         }.padding(.horizontal, 12).padding(.vertical, 8)
             .background(Color(hex: 0x102a3f))
     }
     @ViewBuilder private func liveCourseAndCall(_ match: CareerMatch, width: CGFloat, topPadding: CGFloat = 8) -> some View {
-        if !fieldCoversArena {
+        if !fieldCoversArena, foulFollow == nil {
             if player.role == .pitcher, match.ownPitcherActive, !match.completed {
                 let side = match.opponentBatterSide
                 let courseWidth = min(140, max(1, width - 16))
@@ -1289,18 +1299,31 @@ struct CareerGameView: View {
             }
         }
     }
-    // Follow the measured call height in either box, including wrapped strike counts.
-    @ViewBuilder private func afterCall(width: CGFloat) -> some View {
-        if judgment != nil, !reduced, !runningVoiceOver, let before = visualSnapshot {
-            Group {
-                if let flight = foulFollow, !flight.bunt, !flight.reduced {
-                    let field = foulField(flight, match: before)
-                    let hitter = PlateChange.Hitter(identity: field.batter, name: "", side: field.left ? .left : .right)
+    private func foulReceipt(_ result: ManualMatchResult, flight: InplayFoulTrace.Flight) -> some View {
+        Group {
+            if !reduced, !runningVoiceOver, !flight.bunt, !flight.reduced, let before = visualSnapshot {
+                let field = foulField(flight, match: before)
+                let hitter = PlateChange.Hitter(identity: field.batter, name: "", side: field.left ? .left : .right)
+                FoulReceiptRow(label: liveJudgment(result)) {
                     TimelineView(.animation(minimumInterval: 1.0 / 30)) { _ in
                         let age = ProcessInfo.processInfo.systemUptime - flight.startedAt
-                        PlatePreview(hitter: hitter, kind: .reset, age: age - InplayFoulTrace.duration)
+                        PlatePreview(hitter: hitter, kind: .reset, age: age - InplayFoulTrace.duration).card
                     }
-                } else if let inningTurn, let plateChange {
+                    .frame(width: 138, height: 54)
+                }
+            } else {
+                liveJudgment(result)
+            }
+        }
+        .padding(.bottom, 4)
+        .allowsHitTesting(false)
+    }
+
+    // Follow the measured call height in either box, including wrapped strike counts.
+    @ViewBuilder private func afterCall(width: CGFloat) -> some View {
+        if judgment != nil, !reduced, !runningVoiceOver, visualSnapshot != nil {
+            Group {
+                if let inningTurn, let plateChange {
                     TimelineView(.animation(minimumInterval: 1.0 / 30)) { _ in
                         let age = ProcessInfo.processInfo.systemUptime - plateChange.start
                         InningTurnFrame(turn: inningTurn, age: age - PlateChange.handoff)

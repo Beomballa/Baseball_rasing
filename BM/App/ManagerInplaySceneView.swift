@@ -283,7 +283,7 @@ import SwiftUI
                let turn = InningTurn.spectator(game, event: event) {
                 InningTurnFrame(turn: turn, age: callElapsed)
             } else if !reduceMotion, stillFrameTime == nil, let event, let pitch,
-               let preview = PlatePreview.spectator(game, event: event, pitch: pitch, receipt: callElapsed) {
+               pitch.phase == .finished, let preview = PlatePreview.spectator(game, event: event, pitch: pitch, receipt: callElapsed) {
                 preview
             }
         }
