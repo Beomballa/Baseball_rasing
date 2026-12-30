@@ -595,10 +595,66 @@ import SpriteKit
                             XCTAssertTrue(CGRect(origin: .zero, size: viewport).insetBy(dx: 6, dy: 6).contains(projected))
                             if tick == 36 {
                                 let fit = max(viewport.width / size.width, viewport.height / size.height)
-                                XCTAssertEqual(transform.a / fit, bunt ? 1.32 : 1.72, accuracy: 0.0001)
+                                if bunt || (layout == .wide && viewport == size) {
+                                    XCTAssertEqual(transform.a / fit, bunt ? 1.32 : 1.72, accuracy: 0.0001)
+                                } else {
+                                    XCTAssertGreaterThan(transform.a / fit, 1.5)
+                                    XCTAssertLessThanOrEqual(transform.a / fit, 1.72 + 0.0001)
+                                }
                                 XCTAssertLessThan(transform.ty, 0)
                             }
                             if tick == 56 && size == viewport { XCTAssertLessThan(transform.a, 1.03) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    func testFoulFrameContainsBothSwingEdgesHomeAndTheBallThroughTheCall() throws {
+        for layout in [InplayFieldLayout.portrait, .wide] {
+            let field = layout.sceneSize
+            let plate = InplayFieldProjection.point(DetailedFieldRules.bases[0], size: field)
+            for left in [false, true] {
+                let stance = ManagerBatterPresentation.stance(for: left ? .left : .right)
+                let foot = InplayFieldProjection.point(stance, size: field)
+                let scale = InplayFieldProjection.actorScale(stance, size: field)
+                let swing = HitRunArt.rect(foot: foot, scale: scale)
+                let bunt = CGRect(x: foot.x - 22 * scale, y: foot.y - 44 * scale * ManagerBatterPresentation.footY(frame: 5) / 512,
+                                  width: 44 * scale, height: 44 * scale)
+                let tip = HitRunArt.fieldContact(left: left, size: field)
+                let start = CGPoint(x: tip.x / field.width, y: tip.y / field.height)
+                for right in [false, true] {
+                    for reduced in [false, true] {
+                        for variant in 0...3 {
+                            for tick in 0..<114 {
+                                let sample = try XCTUnwrap(InplayFoulTrace.sample(at: Double(tick) / 60,
+                                    from: start, towardRight: right, bunt: variant == 3, reduced: reduced,
+                                    variant: variant, layout: layout))
+                                let ball = CGPoint(x: sample.ball.x * field.width, y: sample.ball.y * field.height)
+                                for viewport in [field, CGSize(width: 390, height: 325), CGSize(width: 320, height: 286),
+                                                 CGSize(width: 402, height: 376), CGSize(width: 435, height: 408)] {
+                                    let view = InplayFoulTrace.transform(sample, field: field, viewport: viewport)
+                                    let frame = CGRect(origin: .zero, size: viewport)
+                                    let safe = frame.insetBy(dx: 8, dy: 8)
+                                    XCTAssertTrue(safe.contains((sample.bunt ? bunt : swing).applying(view)))
+                                    XCTAssertTrue(safe.contains(plate.applying(view)))
+                                    XCTAssertTrue(safe.contains(ball.applying(view)))
+                                    if sample.landed {
+                                        let radius = max(3.2, field.width * 0.009)
+                                        let ring = CGRect(origin: ball, size: .zero)
+                                            .insetBy(dx: -(3.5 * radius + 0.8), dy: -(1.96 * radius + 0.8))
+                                        XCTAssertTrue(safe.contains(ring.applying(view)))
+                                    }
+                                    if viewport == field {
+                                        let floor = viewport.height - min(64, viewport.height * 0.15)
+                                        XCTAssertLessThanOrEqual(swing.applying(view).maxY, floor + 0.001)
+                                    }
+                                    XCTAssertTrue(CGRect(origin: .zero, size: field).applying(view)
+                                        .contains(frame.insetBy(dx: 0.01, dy: 0.01)))
+                                    if reduced && viewport == field { XCTAssertTrue(view.isIdentity) }
+                                }
+                            }
                         }
                     }
                 }

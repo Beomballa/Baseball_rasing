@@ -3897,7 +3897,8 @@ enum InplayFoulTrace {
         return camera(focus: point, field: size, viewport: size, zoom: 1 + 0.6 * weight)
     }
 
-    static func transform(_ sample: Sample, field: CGSize, viewport: CGSize) -> CGAffineTransform {
+    @MainActor static func transform(_ sample: Sample, field: CGSize, viewport: CGSize) -> CGAffineTransform {
+        guard field.width > 0, field.height > 0, viewport.width > 0, viewport.height > 0 else { return .identity }
         func smooth(_ value: Double) -> Double {
             let t = min(1, max(0, value))
             return t * t * (3 - 2 * t)
@@ -3906,7 +3907,45 @@ enum InplayFoulTrace {
         let reset = smooth((sample.elapsed - duration - 0.36) / 0.34)
         let zoom = sample.reduced ? 1 : 1 + (sample.bunt ? 0.32 : 0.72) * move * (1 - reset)
         let focus = CGPoint(x: sample.ball.x * field.width, y: sample.ball.y * field.height)
-        return camera(focus: focus, field: field, viewport: viewport, zoom: zoom)
+
+        // Hold both batter boxes in the frame. The swing sheet also covers the
+        // smaller bunt pose, so switching sides never changes the camera path.
+        func box(_ side: ManagerBattingSide) -> CGRect {
+            let stance = ManagerBatterPresentation.stance(for: side)
+            return HitRunArt.rect(foot: InplayFieldProjection.point(stance, size: field),
+                                  scale: InplayFieldProjection.actorScale(stance, size: field))
+        }
+        // Reserve the full ring from the start to avoid a jump on touchdown.
+        let radius = max(3.2, field.width * 0.009)
+        let marker = landingRing(at: focus, radius: radius, impact: 1).insetBy(dx: -0.8, dy: -0.8)
+        let action = box(.left).union(box(.right)).union(marker)
+        let margin = max(9, min(viewport.width, viewport.height) * 0.03)
+        let fit = max(viewport.width / field.width, viewport.height / field.height)
+        let limit = min((viewport.width - 2 * margin) / action.width,
+                        (viewport.height - 2 * margin) / action.height)
+        var view = camera(focus: focus, field: field, viewport: viewport, zoom: min(zoom, max(1, limit / fit)))
+        // Pan only until the trailing edge of the swing reaches the safe area.
+        // On very narrow crops keep the ball visible without exposing empty canvas.
+        let scale = view.a
+        func pan(_ proposed: CGFloat, _ start: CGFloat, _ end: CGFloat, _ length: CGFloat,
+                 footer: CGFloat = 0) -> CGFloat {
+            let spare = length - (end - start) * scale
+            guard spare >= 0 else { return proposed }
+            let inset = min(margin, spare / 2)
+            let trailing = min(spare - inset, max(inset, footer))
+            return min(length - trailing - end * scale, max(inset - start * scale, proposed))
+        }
+        view.tx = pan(view.tx, action.minX, action.maxX, viewport.width)
+        // Keep the batter above the pitch caption and skip button when space allows.
+        view.ty = pan(view.ty, action.minY, action.maxY, viewport.height,
+                      footer: min(64, viewport.height * 0.15))
+        return view
+    }
+
+    private static func landingRing(at point: CGPoint, radius: CGFloat, impact: CGFloat) -> CGRect {
+        let x = radius * (2.5 + impact)
+        let y = radius * (1.46 + impact * 0.5)
+        return CGRect(x: point.x - x, y: point.y - y, width: 2 * x, height: 2 * y)
     }
 
     @MainActor static func draw(_ sample: Sample, in context: GraphicsContext, field: CGSize) {
@@ -3914,14 +3953,12 @@ enum InplayFoulTrace {
         let ground = location(sample.ground)
         let ball = location(sample.ball)
         let radius = max(3.2, field.width * 0.009)
-        let shadow = CGRect(x: ground.x - radius * 1.4, y: ground.y - radius * 0.56,
-                            width: radius * 2.8, height: radius * 1.12)
         let path = sample.trail.map(location) + [ball]
         let look = InplayBallLook(size: field, ball: ball, ground: ground, path: path,
                                   remaining: duration - sample.elapsed, reduced: sample.reduced)
         if sample.landed {
             let impact = sample.reduced ? 1 : min(1, (sample.elapsed - duration) / 0.20)
-            let ring = shadow.insetBy(dx: -radius * (1.1 + impact), dy: -radius * (0.9 + impact * 0.5))
+            let ring = landingRing(at: ground, radius: radius, impact: impact)
             context.stroke(Path(ellipseIn: ring), with: .color(GameTheme.gold), lineWidth: 1.6)
         }
         look.draw(in: context, at: ball)
