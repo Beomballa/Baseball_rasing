@@ -128,8 +128,11 @@ import SwiftUI
 
     private func setFielders(windup: Double, flight: Double = 0) {
         guard livePitch, !readyFielders.isEmpty else { return }
-        let frame = pitchReduced ? 0 : FielderReadiness.pitchFrame(windup: windup, flight: flight)
-        for fielder in readyFielders where fielder.frames.indices.contains(frame) {
+        for fielder in readyFielders {
+            let covers = leads.contains { $0.cover === fielder.node }
+            let read = covers ? pitchSituation.fieldPhase(windup) : windup
+            let frame = pitchReduced ? 0 : FielderReadiness.pitchFrame(windup: read, flight: flight)
+            guard fielder.frames.indices.contains(frame) else { continue }
             let texture = fielder.frames[frame]
             if fielder.node.texture !== texture { fielder.node.texture = texture }
         }
@@ -143,12 +146,13 @@ import SwiftUI
         let reserved: Bool
     }
     private var leads: [LeadPair] = []
+    var pitchSituation = PitchSituation.empty
 
     private func setLeads(windup: Double, flight: Double = 0) {
         guard livePitch else { return }
         let camera = role == .batter ? 1.0 : -1.0
         for pair in leads {
-            let read = BaseLead(pair.base, windup: pitchReduced ? 0 : windup, flight: flight, reserved: pair.reserved)
+            let read = BaseLead(pair.base, windup: pitchReduced ? 0 : pitchSituation.leadPhase(windup), flight: flight, reserved: pair.reserved)
             let stride = size.width * (pair.base == 2 ? 0.012 : 0.017) * read.step * camera
             pair.node.position = CGPoint(x: pair.anchor.x + stride * read.advance.x,
                                          y: pair.anchor.y - stride * read.advance.y)
@@ -182,7 +186,9 @@ import SwiftUI
         updateStands(windup.progress)
         // Pitcher motion and the ball share the planted foot. End the small nod before release.
         let glance = windup.check(first: leads.contains { $0.base == 1 }, third: leads.contains { $0.base == 3 })
-        pitcher.zRotation = (role == .pitcher ? -1 : 1) * 0.045 * glance
+        // SpriteKit is y-up. Convert the screen-space look before mirroring the pitcher's camera.
+        let turn = pitchSituation.level > 0 ? -pitchSituation.glance(windup.progress, ordinary: glance) : glance
+        pitcher.zRotation = (role == .pitcher ? -1 : 1) * 0.045 * turn
         pitcher.yScale = 1 - 0.042 * windup.answer
         setFielders(windup: progress)
         setLeads(windup: progress)
@@ -539,6 +545,7 @@ import SwiftUI
         readyFielders.removeAll()
         infieldColors = ["1B", "2B", "3B"].map { InplayColors(cast.defense[$0]?.appearance) }
         leads.removeAll()
+        pitchSituation = .empty
         self.hand = hand
         self.role = role
         self.batterSide = batterSide

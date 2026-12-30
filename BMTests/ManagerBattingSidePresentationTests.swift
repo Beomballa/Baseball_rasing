@@ -5367,3 +5367,86 @@ extension ManagerBattingSidePresentationTests {
         }
     }
 }
+
+extension ManagerBattingSidePresentationTests {
+    func testPitchSituationVariesOnlyTheReadBeforeRelease() {
+        for mask in 0..<8 {
+            let first = mask & 1 != 0, second = mask & 2 != 0, third = mask & 4 != 0
+            for outs in 0...2 {
+                let situation = PitchSituation(first: first, second: second, third: third, outs: outs)
+                let ordinary = mask == 0 || (mask == 1 && outs < 2)
+                XCTAssertEqual(situation.level == 0, ordinary)
+                var lastLead = -1.0, lastCover = -1.0
+                for tick in 0...100 {
+                    let p = Double(tick) / 100
+                    let lead = situation.leadPhase(p), cover = situation.fieldPhase(p)
+                    XCTAssertGreaterThan(lead, lastLead)
+                    XCTAssertGreaterThan(cover, lastCover)
+                    lastLead = lead
+                    lastCover = cover
+                    let look = BallparkMotion(p).check(first: first, third: third)
+                    if ordinary || tick == 0 || tick == 100 {
+                        XCTAssertEqual(lead, p)
+                        XCTAssertEqual(cover, p)
+                    } else {
+                        XCTAssertGreaterThan(lead, p)
+                        XCTAssertGreaterThan(cover, lead)
+                    }
+                    if ordinary || tick == 0 || tick >= 43 {
+                        XCTAssertEqual(situation.glance(p, ordinary: look), look)
+                    }
+                }
+            }
+        }
+        let loaded = PitchSituation(first: true, second: true, third: true, outs: 0)
+        let scoring = PitchSituation(first: false, second: true, third: false, outs: 0)
+        let twoOut = PitchSituation(first: false, second: true, third: false, outs: 2)
+        XCTAssertGreaterThan(loaded.leadPhase(0.5), twoOut.leadPhase(0.5))
+        XCTAssertGreaterThan(twoOut.leadPhase(0.5), scoring.leadPhase(0.5))
+        // Second alone changes the lead, but neither corner has a runner to check.
+        XCTAssertEqual(scoring.glance(0.21, ordinary: 0), 0)
+        XCTAssertEqual(twoOut.glance(0.21, ordinary: 0), 0)
+        let windup = BallparkMotion(0.21)
+        let foot = CGPoint(x: 201, y: 308)
+        let transform = windup.pitcherResponse(at: foot, first: true, third: true, situation: loaded)
+        XCTAssertLessThan(transform.b, 0)
+        XCTAssertEqual(foot.applying(transform).x, foot.x, accuracy: 0.0001)
+        XCTAssertEqual(foot.applying(transform).y, foot.y, accuracy: 0.0001)
+        XCTAssertEqual(BallparkMotion(1).pitcherResponse(at: foot, first: true, third: true, situation: loaded), .identity)
+    }
+
+    func testLivePressureLeadCancelsAndResetsWithoutChangingThePlantedPositions() throws {
+        let look = PlayerAppearance.creationDefault.wearing(teamID: "pro-stars")
+        let scene = BallparkScene(size: CGSize(width: 320, height: 320))
+        scene.configure(hand: "right", kit: look.kit, role: .pitcher, appearance: look, jerseyNumber: 24)
+        scene.enableLivePitch(reduced: false)
+        for base in 1...3 {
+            scene.setLead(FieldRunnerProfile(speed: 70, own: false), base: base, battingOwn: false, appearance: look, number: 24)
+        }
+        let runner = try XCTUnwrap(scene.childNode(withName: "leadRunner-1"))
+        let fielder = try XCTUnwrap(scene.childNode(withName: "baseCover-1"))
+        let start = runner.position, bag = fielder.position
+        let phase = ManualMatchRules.releaseCenter * 0.38
+        scene.preparePitch(phase: phase, reduced: false)
+        let ordinary = runner.position
+        scene.cancelDelivery()
+        scene.pitchSituation = PitchSituation(first: true, second: true, third: true, outs: 2)
+        for _ in 0..<2 {
+            scene.preparePitch(phase: ManualMatchRules.releaseCenter * 0.21, reduced: false)
+            // From behind the pitcher, third base is on screen right.
+            XCTAssertLessThan(try XCTUnwrap(scene.childNode(withName: "animatedPitcher")).zRotation, 0)
+            scene.preparePitch(phase: phase, reduced: false)
+            XCTAssertGreaterThan(runner.position.x, ordinary.x)
+            scene.cancelDelivery()
+            XCTAssertEqual(runner.position, start)
+            XCTAssertEqual(fielder.position, bag)
+            scene.preparePitch(phase: phase, reduced: true)
+            XCTAssertEqual(runner.position, start)
+            XCTAssertEqual(fielder.position, bag)
+            scene.cancelDelivery()
+        }
+        scene.configure(hand: "left", kit: look.kit, role: .batter, appearance: look, jerseyNumber: 24)
+        XCTAssertEqual(scene.pitchSituation.level, 0)
+        XCTAssertNil(scene.childNode(withName: "leadRunner-1"))
+    }
+}

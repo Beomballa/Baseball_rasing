@@ -353,6 +353,8 @@ struct CareerGameView: View {
         scene.setOnDeck(.career(match, own: renderAppearance, number: player.jerseyNumber))
         let placement = match.extraInnings?.placements.first { $0.half == match.half }
         let automatic = !match.completed && placement != nil && placement?.token == match.playerRecords?.earned?.runners[1]?.token
+        scene.pitchSituation = match.completed ? .empty : PitchSituation(
+            first: match.bases[0], second: match.bases[1] || automatic, third: match.bases[2], outs: match.outs)
         for base in 1...3 {
             let occupied = !match.completed && (match.bases[base - 1] || (base == 2 && automatic))
             scene.setLead(occupied ? match.runnerProfiles?[base - 1] : nil, base: base,

@@ -1,6 +1,36 @@
 import SpriteKit
 import SwiftUI
 
+/// Visual anticipation uses only the bases and outs shown before this pitch.
+/// Each adjustment is zero at set, release and during flight.
+struct PitchSituation {
+    let level: Double
+    private let checkDirection: Double
+
+    init(first: Bool, second: Bool, third: Bool, outs: Int) {
+        if first && second && third { level = 1 }
+        else if second || third { level = outs == 2 ? 0.9 : 0.65 }
+        else { level = first && outs == 2 ? 0.5 : 0 }
+        checkDirection = third ? -1 : (first ? 1 : 0)
+    }
+
+    static let empty = Self(first: false, second: false, third: false, outs: 0)
+
+    func leadPhase(_ progress: Double) -> Double {
+        progress + 0.68 * level * progress * (1 - progress)
+    }
+
+    func fieldPhase(_ progress: Double) -> Double {
+        progress + 0.91 * level * progress * (1 - progress)
+    }
+
+    func glance(_ progress: Double, ordinary: Double) -> Double {
+        guard level > 0, progress > 0, progress < 0.43 else { return ordinary }
+        let p = sin(.pi * progress / 0.43)
+        return ordinary * (1 - level) + checkDirection * level * 1.25 * p * p
+    }
+}
+
 /// Normalized windup. The same sample works for both the live pitch and a scrubbed spectator frame.
 struct BallparkMotion {
     let progress: Double
@@ -24,8 +54,9 @@ struct BallparkMotion {
         return direction * beat(0, 0.32)
     }
 
-    func pitcherResponse(at foot: CGPoint, first: Bool, third: Bool) -> CGAffineTransform {
-        let turn = 0.06 * check(first: first, third: third)
+    func pitcherResponse(at foot: CGPoint, first: Bool, third: Bool,
+                         situation: PitchSituation = .empty) -> CGAffineTransform {
+        let turn = 0.06 * situation.glance(progress, ordinary: check(first: first, third: third))
         guard turn != 0 || answer != 0 else { return .identity }
         return CGAffineTransform(translationX: foot.x, y: foot.y)
             .rotated(by: turn)

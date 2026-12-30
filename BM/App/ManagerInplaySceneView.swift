@@ -374,9 +374,12 @@ import SwiftUI
             let positions = award?.fielders(fielderPositions, age: elapsed) ?? fielderPositions
             let bases = event.map { progress >= 1 && $0.presentation != nil ? $0.basesAfter : $0.basesBefore } ?? game.bases
             let flight = !reduceMotion && pitch?.phase == .flight ? pitch?.localProgress : nil
+            let before = event?.basesBefore ?? game.bases
+            let situation = PitchSituation(first: before[0] != nil, second: before[1] != nil,
+                                            third: before[2] != nil, outs: event?.outsBefore ?? game.outs)
             let leads = bases.enumerated().compactMap { index, id -> BaseLead? in
                 guard id != nil, award == nil else { return nil }
-                return BaseLead(index + 1, windup: flight == nil ? windup.progress : 1, flight: flight ?? 0)
+                return BaseLead(index + 1, windup: flight == nil ? situation.leadPhase(windup.progress) : 1, flight: flight ?? 0)
             }
             var releasePoint: CGPoint?
             for index in positions.indices {
@@ -384,16 +387,17 @@ import SwiftUI
                 let id = position == "P" ? (event?.pitcherID ?? game.currentPitcherID(for: defending)) : defending.lineup.defense[position]
                 let foot = InplayFieldProjection.point(positions[index], size: size)
                 var layer = context
+                var cover = false
                 if previewFieldingPositions == nil, (2...5).contains(index),
                    let lead = leads.first(where: { $0.coverIndex(in: positions) == index }) {
+                    cover = true
                     let offset = lead.coverOffset(in: positions, size: size)
                     layer.translateBy(x: offset.x, y: offset.y)
                 }
                 if index == 0 {
                     if follow == nil, windup.progress > 0 {
-                        let runners = event?.basesBefore ?? game.bases
-                        layer.concatenate(windup.pitcherResponse(at: foot, first: runners.first.flatMap { $0 } != nil,
-                                                                 third: runners.last.flatMap { $0 } != nil))
+                        layer.concatenate(windup.pitcherResponse(at: foot, first: before[0] != nil,
+                                                                 third: before[2] != nil, situation: situation))
                     }
                     if let pitch, preparingPitch, isPrepared, let preparedPitcher {
                         releasePoint = drawPitcher(layer, point: positions[index], size: size, pitch: pitch, art: preparedPitcher)
@@ -415,7 +419,7 @@ import SwiftUI
                     }
                 }
                 guard isPrepared else { continue }
-                drawPreparedActor(layer, point: positions[index], motion: preparationMotion(index),
+                drawPreparedActor(layer, point: positions[index], motion: preparationMotion(index, cover: cover ? situation : .empty),
                           size: size, teamOwn: ownFielding, own: ownFielding && index == 0,
                           number: id.flatMap { defending.player($0)?.number } ?? index + 1, kind: index == 1 ? "catcher" : "fielder",
                           colors: InplayColors(cast.defense[position]?.appearance))
@@ -541,7 +545,7 @@ import SwiftUI
         return pitch?.callAge(in: event)
     }
 
-    private func preparationMotion(_ index: Int) -> FieldSpriteMotion {
+    private func preparationMotion(_ index: Int, cover: PitchSituation) -> FieldSpriteMotion {
         if index == 0, let pitch {
             if pitch.phase == .ready { return .init(facing: .south, stage: .windup, progress: pitch.localProgress) }
             if pitch.phase == .flight { return .init(facing: .south, stage: .followThrough, progress: pitch.localProgress) }
@@ -557,7 +561,7 @@ import SwiftUI
             return .init(facing: .north, stage: .catchBall, progress: p)
         }
         if index > 1, !reduceMotion, let pitch, pitch.phase == .ready || pitch.phase == .flight {
-            let frame = FielderReadiness.pitchFrame(windup: pitch.phase == .ready ? pitch.localProgress : 1,
+            let frame = FielderReadiness.pitchFrame(windup: pitch.phase == .ready ? cover.fieldPhase(pitch.localProgress) : 1,
                                                     flight: pitch.phase == .flight ? pitch.localProgress : 0)
             return FielderReadiness.preparing(index, frame: frame)
         }
