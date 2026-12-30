@@ -32,6 +32,39 @@ struct MatchRunningPreparationBar: View {
     }
 }
 
+// Keep large replay values out of the view's inline storage. Each write still
+// replaces SwiftUI state, including writeback from a mutating snapshot refresh.
+@propertyWrapper
+private struct GameSnapshotState<Value>: DynamicProperty {
+    private indirect enum Snapshot {
+        case stored(Value)
+
+        var value: Value {
+            get { switch self { case .stored(let value): return value } }
+            set { self = .stored(newValue) }
+        }
+    }
+
+    @State private var snapshot: Snapshot
+
+    init(wrappedValue: Value) {
+        _snapshot = State(initialValue: .stored(wrappedValue))
+    }
+
+    var wrappedValue: Value {
+        get { snapshot.value }
+        nonmutating set { snapshot = .stored(newValue) }
+    }
+
+    var projectedValue: Binding<Value> { $snapshot.value }
+}
+
+// Let SwiftUI evaluate each layer after its parent's builder has returned.
+private struct GameContentLayer: View {
+    let render: @MainActor () -> AnyView
+    var body: some View { render() }
+}
+
 struct CareerGameView: View {
     let player: CareerPlayer
     let calendar: CareerCalendarState
@@ -50,7 +83,7 @@ struct CareerGameView: View {
         let id = UUID()
         let match: CareerMatch
     }
-    @State private var gameDetailsSnapshot: GameInformationSnapshot?
+    @GameSnapshotState private var gameDetailsSnapshot: GameInformationSnapshot? = nil
     @State private var qaLoadedReadState: [String: String] = [:]
     @State private var informationFixtureID: String?
     @State private var informationTab = MatchRecordTab.lineup
@@ -88,7 +121,7 @@ struct CareerGameView: View {
     @State private var runningSaving = false
     @State private var runningCountdown = 5
     @State private var runningVoiceOver = UIAccessibility.isVoiceOverRunning
-    @State private var activeRunningEvent: MatchRunningEvent?
+    @GameSnapshotState private var activeRunningEvent: MatchRunningEvent? = nil
     @State private var commitID:UUID?
     @State private var commitTask:Task<Void,Never>?
     private var committing:Bool {commitID != nil}
@@ -104,7 +137,7 @@ struct CareerGameView: View {
     @State private var aimY = 0.5
     @State private var pitchTarget: PitchTarget?
     @State private var record: CareerMatchRecord?
-    @State private var displaySnapshot = MatchDisplaySnapshot()
+    @GameSnapshotState private var displaySnapshot = MatchDisplaySnapshot()
     @State private var presentationTeamID:String?
     @AppStorage("bm.fieldPlaybackMode.v1") private var fieldPlaybackRaw = FieldPlaybackMode.system.rawValue
     private var fieldPlaybackMode: FieldPlaybackMode { FieldPlaybackMode(rawValue:fieldPlaybackRaw) ?? .system }
@@ -121,22 +154,22 @@ struct CareerGameView: View {
     @State private var automaticBoundary: String?
     @State private var scene = BallparkScene(size: CGSize(width: 320, height: 400))
 
-    @State private var visualSnapshot: CareerMatch?
+    @GameSnapshotState private var visualSnapshot: CareerMatch? = nil
     @State private var presenting = false
     @State private var plateChange: (change: PlateChange, start: TimeInterval)?
     @State private var walkPlayback: (advance: WalkAdvance, start: TimeInterval)?
     @State private var inningTurn: InningTurn?
     @State private var nextAtPlate: PlateChange.Hitter?
     @State private var foulFollow: InplayFoulTrace.Flight?
-    @State private var activePitchEvent: MatchPitchEvent?
-    @State private var catchComparison: MatchPitchEvent?
+    @GameSnapshotState private var activePitchEvent: MatchPitchEvent? = nil
+    @GameSnapshotState private var catchComparison: MatchPitchEvent? = nil
     @State private var pitchCameraTask: Task<Void, Never>?
     @State private var judgment: ManualMatchResult?
-    @State private var arrivedSnapshot: CareerMatch?
+    @GameSnapshotState private var arrivedSnapshot: CareerMatch? = nil
     @State private var activeHighlights: [BroadcastClip]?
     @AppStorage("bm.instantReplay.v1") private var automaticSlow = true
     @State private var liveCutEventID: String?
-    @State private var instant: BroadcastClip?
+    @GameSnapshotState private var instant: BroadcastClip? = nil
     @State private var liveReplayPass = 0
     @State private var fieldFrameReady = false
     @State private var fieldResolved = false
@@ -146,8 +179,8 @@ struct CareerGameView: View {
     @State private var fieldAssetsTask:Task<Void,Never>?
     @State private var fieldAssetsToken:UUID?
     @State private var arenaFrame:CGRect = .zero
-    @State private var replay: MatchDetailedPlay?
-    @State private var homeRunReplay:MatchHomeRun?
+    @GameSnapshotState private var replay: MatchDetailedPlay? = nil
+    @GameSnapshotState private var homeRunReplay: MatchHomeRun? = nil
     @State private var pulse: String?
     @State private var pulseAt = Date.distantPast
 
@@ -861,9 +894,9 @@ struct CareerGameView: View {
         // 실기기의 조작부 타입 생성 스택을 줄이되 기존 뷰 배치는 유지한다.
         if (match.weather?.pending != nil && match.weather?.needsCarry != true)
             || match.canContinueWeatherCPU || (match.continuation != nil && !match.continuationInputAllowed) {
-            AnyView(weatherInputControls(match))
+            GameContentLayer { AnyView(weatherInputControls(match)) }
         } else {
-            AnyView(activeInputControls(match,compactPitcher:compactPitcher))
+            GameContentLayer { AnyView(activeInputControls(match, compactPitcher: compactPitcher)) }
         }
     }
     @ViewBuilder private func weatherInputControls(_ match:CareerMatch) -> some View {
@@ -931,7 +964,7 @@ struct CareerGameView: View {
             Button("남은 경기 자동 진행") {advance(.automatic)}
                 .buttonStyle(MatchPixelButtonStyle(primary:true)).disabled(inputLocked).accessibilityIdentifier("finishAfterPitcherChange")
         } else if record?.appearance == true {
-            AnyView(playerInputControls(match,compactPitcher:compactPitcher))
+            GameContentLayer { AnyView(playerInputControls(match, compactPitcher: compactPitcher)) }
         }
     }
     private var showingFoulBall: Bool {
@@ -1192,7 +1225,7 @@ struct CareerGameView: View {
                     }.clipped()
                         .overlay { fieldExchange(match) }
                         .overlay(alignment: .top) { liveCourseAndCall(match, width: available.width, topPadding: compact ? 4 : 8) }
-                    liveInputPanel(match, record: record, width: available.width, compactPitcher: compact)
+                    GameContentLayer { AnyView(liveInputPanel(match, record: record, width: available.width, compactPitcher: compact)) }
                 }
             } else {
                 ZStack {
@@ -1209,7 +1242,7 @@ struct CareerGameView: View {
                         liveCourseAndCall(match, width: available.width)
                         Spacer(minLength: 0).frame(maxWidth: .infinity)
                             .overlay { fieldExchange(match) }
-                        liveInputPanel(match, record: record, width: available.width)
+                        GameContentLayer { AnyView(liveInputPanel(match, record: record, width: available.width)) }
                             .background { GeometryReader { g in Color.clear.preference(key: MatchControlsHeightKey.self, value: g.size.height) } }
                     }.allowsHitTesting(true)
                 }.clipped().onPreferenceChange(MatchControlsHeightKey.self) { liveControlsHeight = $0 }
@@ -2119,8 +2152,8 @@ struct CareerGameView: View {
                 }
         }.preferredColorScheme(.dark)
     }
-    private var gameSurface: some View {
-        GeometryReader { geometry in
+    private var gameSurface: AnyView {
+        AnyView(GeometryReader { geometry in
             if let record, let savedMatch = displaySnapshot.match {
                 let match = visualSnapshot ?? savedMatch
                 if historyRecordKey != nil {
@@ -2143,98 +2176,134 @@ struct CareerGameView: View {
                             }
                         }.padding(8)
                     }.accessibilityHidden(fieldCoversArena)
-                } else { liveGame(match, record: record, available: geometry.size) }
+                } else {
+                    let available = geometry.size
+                    GameContentLayer { AnyView(liveGame(match, record: record, available: available)) }
+                }
             } else {
                 VStack {
                     Text(error ?? "경기 불러오는 중")
                     Button("다시 확인") { load() }.buttonStyle(MatchPixelButtonStyle())
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-        }
-        .allowsHitTesting(activeHighlights == nil)
-        .accessibilityHidden(activeHighlights != nil)
-        .overlay {
-            if let replay,let saved=displaySnapshot.match {inplayStage(replay,match:visualSnapshot ?? saved)}
-            if let homeRunReplay,let saved=displaySnapshot.match {homeRunStage(homeRunReplay,match:visualSnapshot ?? saved)}
-            if let activeHighlights, let saved = displaySnapshot.match {
-                MatchHighlightsView(source: broadcastSource(saved), clips: activeHighlights, schools: schools) { self.activeHighlights = nil }
-            }
-        }
-        .allowsHitTesting(instant == nil)
-        .accessibilityHidden(instant != nil)
-        .overlay {
-            if let instant, let saved = displaySnapshot.match {
-                BroadcastViewer(source: broadcastSource(saved), clip: instant, slow: true) {
-                    self.instant = nil
-                    if case .field(let play) = instant.row.play,
-                       play.pitchEvent != nil || play.runningEvent != nil || play.review != nil { return }
-                    replay = nil; homeRunReplay = nil; fieldHandoff = nil; presenting = false
-                    visualSnapshot = nil; arrivedSnapshot = nil; fieldResolved = false
-                }
-            }
-        }
-        .toolbar((replay != nil || homeRunReplay != nil || activeHighlights != nil) ? .hidden:.visible,for:.navigationBar)
-        .background(Color(hex: 0x18334b)).foregroundStyle(Color(hex: 0xeee9cd))
-        .navigationTitle(historyRecordKey == nil ? player.role.label+(assessmentID == nil ? " 경기":" 평가전") : "경기 기록").navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(Color(hex: 0x18334b), for: .navigationBar).toolbarBackground(.visible, for: .navigationBar)
-        .toolbarColorScheme(.dark, for: .navigationBar)
-        .toolbar {
-            if historyRecordKey == nil {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        Button("경기 조작 안내") { showControlGuide = true }
-                        if assessmentID == nil {
-                            Button("벤치·불펜") {showingBench=true}.accessibilityIdentifier("openBench")
-                        }
-                        Button("경기 계획·출전 선수") { openGameInformation() }
-                            .accessibilityIdentifier("openGameDetails")
-                        if let saved = displaySnapshot.match {
-                            if let last = saved.running?.events.last {
-                                Button("직전 주루 다시 보기") { openRunningEvent(last, match: saved) }
-                                    .accessibilityIdentifier("replayLastRunningEvent")
-                            }
-                            if let sequence = saved.lastManual?.pitchEventSequence,
-                               let event = saved.pitchEvents?.events.first(where: { $0.sequence == sequence }), let play = event.play {
-                                Button("직전 투구 진루 다시 보기") { openSavedFieldPlay(play, match: saved) }
-                                    .accessibilityIdentifier("replayLastPitchEvent")
-                            }
-                            if let last = saved.fieldPlays?.last {
-                                Button("직전 수비·주루 다시 보기") {
-                                    openSavedFieldPlay(last, match: saved)
-                                }.accessibilityIdentifier("replayLastFieldPlay")
-                            }
-                            if let last = saved.homeRuns?.last {
-                                Button("최근 홈런 다시 보기") {
-                                    openSavedHomeRun(last, match: saved)
-                                }.accessibilityIdentifier("replayLastHomeRun")
-                            }
-                        }
-                        if let stop = displaySnapshot.match?.weather?.stops.last {
-                            Button("중단 안내 다시 보기") { weatherNoticeEvent = stop; weatherNotice = true }
-                                .accessibilityIdentifier("weatherNoticeReplay")
-                        }
-                        BroadcastSettings()
-                        Picker("인플레이 재생",selection:Binding(get:{fieldPlaybackMode.menuValue},set:{fieldPlaybackRaw=$0})) {
-                            ForEach(FieldPlaybackMode.allCases,id:\.rawValue) { mode in Text(mode.label).tag(mode.rawValue) }
-                        }
-                    } label: { Text("메뉴").font(.caption.bold()).frame(minWidth:44,minHeight:44) }
-                        .disabled(inputLocked).accessibilityIdentifier("gamePlaybackMenu").accessibilityValue(fieldPlaybackMode.label)
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    if let record, !record.completed {
-                        Button(record.appearance ? "자동" : "팀 진행") { confirmAutomatic = true }
-                            .font(.caption.bold()).frame(minWidth: 44, minHeight: 44)
-                            .disabled(inputLocked).accessibilityIdentifier("gameAutomatic")
+        })
+    }
+
+    private func gameReplayLayers(_ content: AnyView) -> AnyView {
+        AnyView(
+            content
+                .allowsHitTesting(activeHighlights == nil)
+                .accessibilityHidden(activeHighlights != nil)
+                .overlay {
+                    if let replay, let saved = displaySnapshot.match {
+                        GameContentLayer { AnyView(inplayStage(replay, match: visualSnapshot ?? saved)) }
+                    }
+                    if let homeRunReplay, let saved = displaySnapshot.match {
+                        GameContentLayer { AnyView(homeRunStage(homeRunReplay, match: visualSnapshot ?? saved)) }
+                    }
+                    if let activeHighlights, let saved = displaySnapshot.match {
+                        MatchHighlightsView(source: broadcastSource(saved), clips: activeHighlights, schools: schools) { self.activeHighlights = nil }
                     }
                 }
-            }
-        }
+        )
     }
+
+    private func gameBroadcastLayer(_ content: AnyView) -> AnyView {
+        AnyView(
+            content
+                .allowsHitTesting(instant == nil)
+                .accessibilityHidden(instant != nil)
+                .overlay {
+                    if let instant, let saved = displaySnapshot.match {
+                        BroadcastViewer(source: broadcastSource(saved), clip: instant, slow: true) {
+                            self.instant = nil
+                            if case .field(let play) = instant.row.play,
+                               play.pitchEvent != nil || play.runningEvent != nil || play.review != nil { return }
+                            replay = nil; homeRunReplay = nil; fieldHandoff = nil; presenting = false
+                            visualSnapshot = nil; arrivedSnapshot = nil; fieldResolved = false
+                        }
+                    }
+                }
+        )
+    }
+
+    private func gameNavigation(_ content: AnyView) -> AnyView {
+        AnyView(
+            content
+                .toolbar((replay != nil || homeRunReplay != nil || activeHighlights != nil) ? .hidden:.visible,for:.navigationBar)
+                .background(Color(hex: 0x18334b)).foregroundStyle(Color(hex: 0xeee9cd))
+                .navigationTitle(historyRecordKey == nil ? player.role.label+(assessmentID == nil ? " 경기":" 평가전") : "경기 기록").navigationBarTitleDisplayMode(.inline)
+                .toolbarBackground(Color(hex: 0x18334b), for: .navigationBar).toolbarBackground(.visible, for: .navigationBar)
+                .toolbarColorScheme(.dark, for: .navigationBar)
+                .toolbar {
+                    if historyRecordKey == nil {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Menu {
+                                Button("경기 조작 안내") { showControlGuide = true }
+                                if assessmentID == nil {
+                                    Button("벤치·불펜") {showingBench=true}.accessibilityIdentifier("openBench")
+                                }
+                                Button("경기 계획·출전 선수") { openGameInformation() }
+                                    .accessibilityIdentifier("openGameDetails")
+                                if let saved = displaySnapshot.match {
+                                    if let last = saved.running?.events.last {
+                                        Button("직전 주루 다시 보기") { openRunningEvent(last, match: saved) }
+                                            .accessibilityIdentifier("replayLastRunningEvent")
+                                    }
+                                    if let sequence = saved.lastManual?.pitchEventSequence,
+                                       let event = saved.pitchEvents?.events.first(where: { $0.sequence == sequence }), let play = event.play {
+                                        Button("직전 투구 진루 다시 보기") { openSavedFieldPlay(play, match: saved) }
+                                            .accessibilityIdentifier("replayLastPitchEvent")
+                                    }
+                                    if let last = saved.fieldPlays?.last {
+                                        Button("직전 수비·주루 다시 보기") {
+                                            openSavedFieldPlay(last, match: saved)
+                                        }.accessibilityIdentifier("replayLastFieldPlay")
+                                    }
+                                    if let last = saved.homeRuns?.last {
+                                        Button("최근 홈런 다시 보기") {
+                                            openSavedHomeRun(last, match: saved)
+                                        }.accessibilityIdentifier("replayLastHomeRun")
+                                    }
+                                }
+                                if let stop = displaySnapshot.match?.weather?.stops.last {
+                                    Button("중단 안내 다시 보기") { weatherNoticeEvent = stop; weatherNotice = true }
+                                        .accessibilityIdentifier("weatherNoticeReplay")
+                                }
+                                BroadcastSettings()
+                                Picker("인플레이 재생",selection:Binding(get:{fieldPlaybackMode.menuValue},set:{fieldPlaybackRaw=$0})) {
+                                    ForEach(FieldPlaybackMode.allCases,id:\.rawValue) { mode in Text(mode.label).tag(mode.rawValue) }
+                                }
+                            } label: { Text("메뉴").font(.caption.bold()).frame(minWidth:44,minHeight:44) }
+                                .disabled(inputLocked).accessibilityIdentifier("gamePlaybackMenu").accessibilityValue(fieldPlaybackMode.label)
+                        }
+                        ToolbarItem(placement: .topBarTrailing) {
+                            if let record, !record.completed {
+                                Button(record.appearance ? "자동" : "팀 진행") { confirmAutomatic = true }
+                                    .font(.caption.bold()).frame(minWidth: 44, minHeight: 44)
+                                    .disabled(inputLocked).accessibilityIdentifier("gameAutomatic")
+                            }
+                        }
+                    }
+                }
+        )
+    }
+
     var body: some View {
         #if DEBUG
         let _ = MatchRenderMetrics.bodyEvaluated("career")
         #endif
-        gameConfirmationSurface
+        // Compose in order so the device never retains every layer’s stack frame at once.
+        let replays = gameReplayLayers(gameSurface)
+        let broadcast = gameBroadcastLayer(replays)
+        let navigation = gameNavigation(broadcast)
+        let weather = gameWeatherSurface(navigation)
+        let input = gameInputSheets(weather)
+        let records = gameRecordSheets(input)
+        let running = gameRunningSurface(records)
+        let entry = gameEntryLifecycle(running)
+        let scene = gameSceneLifecycle(entry)
+        return gameConfirmationSurface(scene)
             .onChange(of: displaySnapshot.match?.completed) { prior, current in
                 guard prior == false, current == true, historyRecordKey == nil, !reduced,
                       let match = displaySnapshot.match else { liveEnding = nil; return }
@@ -2249,9 +2318,9 @@ struct CareerGameView: View {
             .onChange(of: showingBench) { _, open in if open { benchExchange = nil } }
     }
     // Bound each presentation type: one deeply nested modifier chain can exhaust a device's main-thread stack.
-    private var gameWeatherSurface: AnyView {
+    private func gameWeatherSurface(_ content: AnyView) -> AnyView {
         AnyView(
-            gameSurface
+            content
         .managementAlert("경기 공지", isPresented: $weatherNotice, identifier: "weatherNotice") {
             Button("확인") {
                 // 접근성 실행에서도 공지만 닫고, 경기 재개는 별도 입력으로 남긴다.
@@ -2288,9 +2357,9 @@ struct CareerGameView: View {
 
         )
     }
-    private var gameInputSheets: AnyView {
+    private func gameInputSheets(_ content: AnyView) -> AnyView {
         AnyView(
-            gameWeatherSurface
+            content
         .sheet(isPresented: Binding(get: { lastPitchReceipt != nil }, set: { if !$0 { lastPitchReceipt = nil } })) {
             NavigationStack {
                 ScrollView {
@@ -2342,9 +2411,9 @@ struct CareerGameView: View {
 
         )
     }
-    private var gameRecordSheets: AnyView {
+    private func gameRecordSheets(_ content: AnyView) -> AnyView {
         AnyView(
-            gameInputSheets
+            content
         .sheet(item: $gameDetailsSnapshot) { snapshot in gameInformation(snapshot.match) }
         .sheet(item: $gameHistory) { history in
             NavigationStack { MatchGameHistoryView(history: history, role: player.role, appearance: renderAppearance).id(history.id) }
@@ -2380,9 +2449,9 @@ struct CareerGameView: View {
 
         )
     }
-    private var gameRunningSurface: AnyView {
+    private func gameRunningSurface(_ content: AnyView) -> AnyView {
         AnyView(
-            gameRecordSheets
+            content
         .task(id: runningTimerToken) {
             recordRunningLifecycle("gate-changed")
             guard let token = runningTimerToken else { return }
@@ -2409,9 +2478,9 @@ struct CareerGameView: View {
 
         )
     }
-    private var gameEntryLifecycle: AnyView {
+    private func gameEntryLifecycle(_ content: AnyView) -> AnyView {
         AnyView(
-            gameRunningSurface
+            content
         .gameMusic(nil,priority:100)
         .onAppear {
             if historyRecordKey != nil {
@@ -2454,9 +2523,9 @@ struct CareerGameView: View {
 
         )
     }
-    private var gameSceneLifecycle: AnyView {
+    private func gameSceneLifecycle(_ content: AnyView) -> AnyView {
         AnyView(
-            gameEntryLifecycle
+            content
         .onChange(of: "\(opponentSide):\(displayedOpponentID ?? ""):\(teammateBatterID ?? "")") { _, _ in
             if historyRecordKey == nil { configureScene() }
         }
@@ -2512,9 +2581,9 @@ struct CareerGameView: View {
 
         )
     }
-    private var gameConfirmationSurface: AnyView {
+    private func gameConfirmationSurface(_ content: AnyView) -> AnyView {
         AnyView(
-            gameSceneLifecycle
+            content
         .managementConfirmationDialog(canAdvanceToNextAppearance ? "어디까지 자동으로 진행할까요?" : "남은 경기를 자동으로 진행할까요?",
                                       isPresented: $confirmAutomatic, titleVisibility: .visible) {
             if canAdvanceToNextAppearance {

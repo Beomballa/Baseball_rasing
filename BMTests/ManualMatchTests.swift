@@ -2480,9 +2480,12 @@ extension ManualMatchTests {
 
 @MainActor extension ManualMatchTests {
     func testCareerGameBodyKeepsPresentationStorageBounded() {
+        // The returned Body alone can be small while every closure still captures a large view.
+        let viewBytes = MemoryLayout<CareerGameView>.stride
+        XCTAssertLessThanOrEqual(viewBytes, 16 * 1024, "화면 값이 여러 경기 스냅샷을 직접 보관하지 않도록 제한한다")
         let bytes=MemoryLayout<CareerGameView.Body>.size
         XCTAssertLessThanOrEqual(bytes,256,"이벤트/시트를 한 body 타입에 누적해 실기기 스택 사용을 키우지 않는다")
-        let a=XCTAttachment(string:"CareerGameView.Body value storage: \(bytes) bytes");a.name="P15 body storage";a.lifetime = .keepAlways;add(a)
+        let a=XCTAttachment(string:"CareerGameView stride: \(viewBytes) bytes, CareerGameView.Body value storage: \(bytes) bytes");a.name="P15 body storage";a.lifetime = .keepAlways;add(a)
     }
 }
 
