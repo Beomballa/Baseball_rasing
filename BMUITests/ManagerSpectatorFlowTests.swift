@@ -1590,6 +1590,8 @@ final class ManagerSpectatorFlowTests: XCTestCase {
                 && preview["preparedKey"] == preview["preparationKey"]
         }
         reveal(element("managerBatterSpriteBounds", app), app)
+        XCTAssertFalse(app.buttons["managerSpectatorSkip"].exists)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label == %@", "교체 완료 · 다음 타석 준비")).firstMatch.exists)
         shot(app, "manager-pinch-hitter-preview-before-next-PA")
         XCTAssertEqual(official(app), saved)
         tap(app.buttons["managerSpectatorPlayPause"], app, content: false)

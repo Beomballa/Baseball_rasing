@@ -695,7 +695,7 @@ private struct InplayDotPalette {
             kind:String,kit:Int,skin:Int,hair:Int,number:Int,left:Bool,selected:Bool,out:Bool,style:GameUniformStyle?=nil,prepared:Prepared?=nil,cut:Int?=nil) -> Bool {
         let frames=samples(motion,kind:kind,left:left);guard !frames.isEmpty else {return false}
         var c=context
-        c.translateBy(x: motion.homeRunSidestep * scale, y: 0)
+        c.translateBy(x: motion.waitingOffset.x * scale, y: motion.waitingOffset.y * scale)
         c.opacity *= motion.opacity(retired: out)
         c.fill(Path(ellipseIn:CGRect(x:point.x-7*scale,y:point.y-1*scale,width:14*scale,height:3*scale)),with:.color(.black.opacity(0.25)))
         if selected {c.stroke(Path(ellipseIn:CGRect(x:point.x-8*scale,y:point.y-2*scale,width:16*scale,height:4*scale)),with:.color(GameTheme.gold),lineWidth:1)}
@@ -1009,6 +1009,15 @@ enum FieldReplayPresentation {
         let x = base == 1 ? point.x - width - 16 : point.x + 16
         let badge = CGRect(x: min(size.width - width - 4, max(4, x)), y: point.y - 32, width: width, height: 22)
         return (bag, badge)
+    }
+
+    static func resultFrame(_ play: MatchDetailedPlay, size: CGSize, detail: String?) -> CGRect {
+        // Keep the fielding catch visible above the call, including the saved final still.
+        let catchOnly = play.fly?.caught == true && play.targetRunner == nil && detail == nil &&
+            play.review?.ruling == nil && play.misplay == nil
+        let y = catchOnly ? size.height - 54 : size.height * (size.height > size.width ? 0.38 : 0.27)
+        return CGRect(x: size.width * (detail == nil ? 0.18 : 0.04), y: y,
+                      width: size.width * (detail == nil ? 0.64 : 0.92), height: detail == nil ? 32 : 78)
     }
 
     static func resultTitle(_ play:MatchDetailedPlay, officialRecordLabel:String? = nil) -> String {
@@ -1548,7 +1557,15 @@ struct FieldSpriteMotion {
     var platePose: FieldPlatePose?
     var usesFirstBaseLane = false
     var tagLane = CGPoint.zero
-    var homeRunSidestep = 0.0
+    var waitingOffset = CGPoint.zero
+
+    static func waitingOffset(for index: Int) -> CGPoint {
+        switch index {
+        case 2, 4: CGPoint(x: index == 2 ? 26 : -26, y: -23)
+        case 3, 5: CGPoint(x: 0, y: -44)
+        default: .zero
+        }
+    }
     var plateApproach = 0.0
     var plateToeReach = 0.0
     var homeOpacity = 1.0
@@ -3033,6 +3050,17 @@ private struct InplayGraphicOverlay<Content:View>:View {
                     motion.facing = .turn(from: motion.facing, to: look, fraction: (time - next.releaseAt) / 0.36)
                 }
             }
+            // A fly with no ensuing throw leaves runners at their original bases.
+            // Only an idle infielder may yield. Never move a glove making a play.
+            if (2...5).contains(index), index != play.fielder, backup == nil, nodes.count == 1,
+               play.fly?.caught == true, play.targetRunner == nil, play.misplay == nil,
+               play.review?.ruling == nil, play.special == nil, play.appeal == nil {
+                let bag = index == 2 ? 1 : index == 4 ? 3 : 2
+                if point.distance(to: DetailedFieldRules.bases[bag]) < 7,
+                   play.runners.contains(where: { $0.from == bag && $0.destination == bag }) {
+                    motion.waitingOffset = FieldSpriteMotion.waitingOffset(for: index)
+                }
+            }
             motion.defenderStride = !reduced && !finished && motion.stage == .run
             let kit = uniforms?.defense[index] ?? defenderKit(index, own: own)
             actors.append((point,motion,own,defenseOwn,kit.number,false,index == 1 ? "catcher":"fielder",kit.colors))
@@ -3112,13 +3140,16 @@ private struct InplayGraphicOverlay<Content:View>:View {
             if index == 1, time > 1.1 {
                 let step = reduced ? 1 : min(1, (time - 1.1) / 0.8)
                 let distance = step * step * (3 - 2 * step)
-                motion.homeRunSidestep = 30 * distance
+                motion.waitingOffset.x = 30 * distance
                 if step < 1 {
                     motion.stage = .run
                     motion.facing = .east
                     motion.gait = distance * 2 * .pi
                 }
             }
+            // A home-run lap has no play at a bag. Set the waiting infielders
+            // beyond the baseline for the entire shot, including seeks and stills.
+            if index >= 2 { motion.waitingOffset = FieldSpriteMotion.waitingOffset(for: index) }
             if !reduced, time < 0.57, index >= 2 {
                 motion.readiness = FielderReadiness.reaction(index, time: time, start: 0.35, end: event.flight,
                     from: DetailedFieldRules.positions[index], to: event.defender(index, at: event.flight))
@@ -3720,7 +3751,7 @@ struct DetailedFieldReplayBoard:View {
                     if finished && FieldReplayPresentation.confirmedHitLabel(play) == nil {
                         let label=FieldReplayPresentation.resultTitle(play,officialRecordLabel:officialRecordLabel)
                         let detail=FieldReplayPresentation.errorDetail(play,ownTeamFielding:defenseOwn,officialRecordLabel:officialRecordLabel)
-                        let frame=CGRect(x:size.width*(detail == nil ? 0.18:0.04),y:size.height*(size.height>size.width ? 0.38:0.27),width:size.width*(detail == nil ? 0.64:0.92),height:detail == nil ? 32:78)
+                        let frame = FieldReplayPresentation.resultFrame(play, size: size, detail: detail)
                         context.fill(Path(frame),with:.color(GameTheme.board.opacity(0.96)))
                         context.stroke(Path(frame),with:.color(GameTheme.gold),lineWidth:2)
                         context.draw(Text(label).font(.system(size:18,weight:.black,design:.monospaced)).foregroundStyle(GameTheme.paper),at:CGPoint(x:frame.midX,y:detail == nil ? frame.midY:frame.minY+16))
@@ -5036,7 +5067,7 @@ enum InplayFairCamera {
             guard FieldReplayPresentation.confirmedHitLabel(p) == nil else { return }
             let doublePlay=p.secondThrow?.out == true
             detail=doublePlay ? "2루 아웃 → 1루 아웃" : FieldReplayPresentation.errorDetail(p,ownTeamFielding:sprites.ownTeamFielding ?? !p.ownBatter,officialRecordLabel:officialRecordLabel)
-            frame=CGRect(x:size.width*(detail == nil ? 0.18:0.04),y:size.height*(size.height>size.width ? 0.38:0.27),width:size.width*(detail == nil ? 0.64:0.92),height:detail == nil ? 32:78)
+            frame = FieldReplayPresentation.resultFrame(p, size: size, detail: detail)
             title=doublePlay ? "DOUBLE PLAY · 병살" : FieldReplayPresentation.resultTitle(p,officialRecordLabel:officialRecordLabel);home=false
         case .homeRun(let h):
             frame = HomeRunPresentation.resultFrame(size: size)
@@ -5284,7 +5315,8 @@ enum InplayFairCamera {
             let motion=InplayFieldProjection.motion(actor.motion,at:actor.point,size:size)
             node.root.position=convertPoint(InplayFieldProjection.point(actor.point,size:size));node.root.zPosition=1000-FieldReplaySprites.depth(actor)+Double(index)*0.0001;node.root.alpha = motion.opacity(retired: actor.out)
             let lane = InplayFieldProjection.runnerOffset(actor, size: size)
-            node.artwork.position = CGPoint(x: lane.x + motion.homeRunSidestep * scale, y: -lane.y)
+            node.artwork.position = CGPoint(x: lane.x + motion.waitingOffset.x * scale,
+                                            y: -lane.y - motion.waitingOffset.y * scale)
             node.shadow.setScale(scale);node.selection.setScale(scale);node.selection.isHidden = !actor.own
             let left=actor.own && sprites.throwingHand == "left"
             if let frame = motion.hitRun, let sprite = sprites.art(actor, frame: frame) {

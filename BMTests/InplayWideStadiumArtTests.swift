@@ -296,7 +296,13 @@ import UIKit
             if case .field(let play)=replay,FieldReplayPresentation.confirmedHitLabel(play)==nil,
                let result=scene.childNode(withName:"//finalPlayResult"),let panel=result.children.first as? SKShapeNode {
                 let height:CGFloat=(play.secondThrow?.out == true || FieldReplayPresentation.errorDetail(play,ownTeamFielding:true) != nil) ? 78:32
-                XCTAssertEqual(panel.position.y,600-(600*0.38+height/2),accuracy:0.01,"판정 배너는 세로 원화의 전광판 아래에 둔다.")
+                let catchOnly = play.fly?.caught == true && play.targetRunner == nil && height == 32 &&
+                    play.review?.ruling == nil && play.misplay == nil
+                let top: CGFloat = catchOnly ? 546 : 600 * 0.38
+                XCTAssertEqual(panel.position.y, 600 - (top + height / 2), accuracy: 0.01)
+                if catchOnly {
+                    XCTAssertFalse(result.calculateAccumulatedFrame().intersects(scene.actorFrames[play.fielder]))
+                }
             }
             let frame=InplayFieldLayout.portrait.frame(in:view.bounds.size)
             XCTAssertGreaterThan(frame.height/view.bounds.height,0.9)

@@ -1480,6 +1480,61 @@ import CryptoKit
             runners:before ?? [nil,nil,FieldRunnerProfile(speed:speed,own:true)],batter:FieldRunnerProfile(speed:60),outs:outs,
             stats:MatchFieldStats(version:3,speed:60,defense:defense,arm:arm,position:"CF",activeTraits:[],positionMastery:100),defending:true,ownBatter:false)
     }
+    func testCaughtFlyShowsHeldRunnersAndTheFielderAboveTheCall() async throws {
+        let runner = FieldRunnerProfile(speed: 60)
+        let play = fly(outs: 2, before: [runner, runner, runner])
+        try play.validate()
+        XCTAssertTrue(play.fly?.caught == true)
+        XCTAssertNil(play.targetRunner)
+        XCTAssertEqual(play.outsAdded, 1)
+        XCTAssertTrue(play.afterRunners.allSatisfy { $0 == nil })
+        let original = try JSONDecoder().decode(MatchDetailedPlay.self, from: JSONEncoder().encode(play))
+        let sprites = FieldReplaySprites(appearance: .creationDefault, jerseyNumber: 24,
+                                         ownPosition: nil, throwingHand: "right", ownTeamFielding: false)
+        for layout in [InplayFieldLayout.portrait, .wide] {
+            let replay = InplayReplay.field(play)
+            let routes = replay.backupRoutes
+            let requests = await sprites.timelineRequests(for: replay, layout: layout, backupRoutes: routes)
+            let images = await FieldRasterArt.prepare(try XCTUnwrap(requests))
+            let scene = InplayFieldScene(replay: replay, sprites: sprites, prepared: try XCTUnwrap(images),
+                scoreText: "11 : 6", stadium: .init(homeTeamID: "pro-stars"), backupRoutes: routes,
+                layout: layout, hasInningBoard: true)
+            await scene.preload()
+            for reduced in [false, true] {
+                scene.setReduced(reduced)
+                scene.display(time: play.duration, finished: true)
+                XCTAssertTrue(scene.resultVisible)
+                let result = try XCTUnwrap(scene.childNode(withName: "//finalPlayResult"))
+                let panel = result.calculateAccumulatedFrame()
+                let frames = scene.actorFrames
+                XCTAssertEqual(frames.count, 13)
+                XCTAssertTrue(CGRect(origin: .zero, size: scene.size).contains(panel))
+                for sprite in frames {
+                    XCTAssertFalse(panel.intersects(sprite))
+                }
+                for (j, player) in play.runners.enumerated() where player.from > 0 {
+                    let base = DetailedFieldRules.bases[player.from]
+                    let foot = InplayFieldProjection.point(base, size: scene.size)
+                    // Compare at the precision of the SpriteKit node after projection.
+                    let actual = scene.actorPositions[j + 9]
+                    XCTAssertEqual(Float(actual.x), Float(foot.x))
+                    XCTAssertEqual(Float(actual.y), Float(scene.size.height - foot.y))
+                    for i in 2...5 {
+                        let defender = frames[i], held = frames[j + 9]
+                        // Texture frames include transparent padding. Check their central silhouettes.
+                        XCTAssertFalse(defender.insetBy(dx: defender.width * 0.24, dy: 0)
+                            .intersects(held.insetBy(dx: held.width * 0.24, dy: 0)), "\(layout) \(i) \(player.from)")
+                    }
+                }
+            }
+        }
+        let tag = fly(speed: 100)
+        XCTAssertNotNil(tag.targetRunner)
+        let actors = sprites.actors(tag, time: tag.controlAt, reduced: false, finished: true)
+        XCTAssertTrue(actors.prefix(9).allSatisfy { $0.motion.waitingOffset == .zero })
+        XCTAssertEqual(play, original)
+    }
+
     func testFlyCatchAndTagHomeUseIndependentArrivalTimes() throws {
         let p=fly(speed:100)
         XCTAssertEqual(p.fly?.caught,true);XCTAssertEqual(p.fielder,7);XCTAssertEqual(p.targetBase,4)
@@ -3742,6 +3797,83 @@ import CryptoKit
         MatchHomeRun(half:0,order:0,seed:42,power:power,quality:quality,directionOffset:0,before:before,
             batter:FieldRunnerProfile(speed:60,own:true),defenderSpeeds:Array(repeating:60,count:9))
     }
+    func testHomeRunLapClearsTheInfieldWithoutChangingAnyBaseTouch() throws {
+        let sprites = FieldReplaySprites(appearance: PlayerAppearance(), jerseyNumber: 8,
+                                         ownPosition: "C", throwingHand: "right", ownTeamFielding: true)
+        for mask in 0..<8 {
+            let occupied: [FieldRunnerProfile?] = (0..<3).map { index in
+                mask & (1 << index) == 0 ? nil : FieldRunnerProfile(speed: 30 + Double(index) * 32)
+            }
+            let event = homeRunSample(before: occupied)
+            let saved = try JSONEncoder().encode(event)
+            let runners = event.runners
+            let sample = InplayReplay.homeRun(event).actorSampler(sprites, backupRoutes: [:])
+            for runner in runners {
+                for node in runner.nodes.dropFirst(2) {
+                    XCTAssertEqual(FieldNode.sample(runner.nodes, at: node.at), node.point)
+                }
+            }
+            for tick in 0...Int(event.duration * 10) {
+                let time = Double(tick) / 10
+                let actors = sample(time, false, false)
+                let active = runners.filter { $0.from == 0 || time <= $0.arrival + 0.6 }
+                XCTAssertEqual(actors.count, 9 + active.count)
+                for (index, runner) in active.enumerated() {
+                    XCTAssertEqual(actors[9 + index].point, FieldNode.sample(runner.nodes, at: time))
+                    XCTAssertEqual(actors[9 + index].motion.waitingOffset, .zero)
+                }
+                for size in [InplayFieldLayout.portrait.sceneSize, InplayFieldLayout.wide.sceneSize] {
+                    for i in 2...5 {
+                        let infielder = actors[i]
+                        XCTAssertEqual(infielder.point, event.defender(i, at: time))
+                        let anchor = InplayFieldProjection.point(infielder.point, size: size)
+                        let step = infielder.motion.waitingOffset
+                        let scale = InplayFieldProjection.actorScale(infielder.point, size: size)
+                        let foot = CGPoint(x: anchor.x + step.x * scale, y: anchor.y + step.y * scale)
+                        XCTAssertTrue(CGRect(origin: .zero, size: size).insetBy(dx: 10 * scale, dy: 26 * scale).contains(foot))
+                        for other in actors.dropFirst(9) {
+                            let p = InplayFieldProjection.point(other.point, size: size)
+                            let unit = InplayFieldProjection.actorScale(other.point, size: size)
+                            XCTAssertTrue(abs(foot.x - p.x) > 20 * unit || abs(foot.y - p.y) > 36 * unit)
+                        }
+                    }
+                }
+            }
+            XCTAssertEqual(try JSONDecoder().decode(MatchHomeRun.self, from: saved), event)
+        }
+    }
+
+    func testManagerHomeRunBannerClearsTheTableToggleAndInfield() throws {
+        let ids = try XCTUnwrap(InplayWideStadiumArt.catalog).venues.keys.sorted()
+        for id in ids {
+            for width: CGFloat in [280, 320, 353, 400, 600] {
+                let stadium = StadiumIdentity(homeTeamID: id)
+                let size = CGSize(width: width, height: 1.5 * width)
+                let slot = InplayStadiumArt.scoreboard(stadium, in: size)?.frame
+                    ?? InplayStadiumArt.legacyScoreFrame(in: size, homeRun: true)
+                let field = CGRect(origin: .zero, size: size)
+                for large in [false, true] {
+                    let board = InplayScoreboardLayout(size: size, slot: slot, row: large ? 36 : 22, largeText: large)
+                    let expanded = board.managerHomeRunBanner(in: size, slot: slot, compactCamera: nil)
+                    XCTAssertTrue(field.contains(expanded))
+                    XCTAssertFalse(expanded.intersects(board.table))
+                    XCTAssertFalse(expanded.intersects(board.collapse))
+                    XCTAssertGreaterThanOrEqual(expanded.width, 180)
+                    for zoom in [1.0, 1.18, 1.38, 1.54] {
+                        for dy in [0, (1 - zoom) * size.height] {
+                            let transform = CGAffineTransform(a: zoom, b: 0, c: 0, d: zoom, tx: 0, ty: dy)
+                            let compact = board.managerHomeRunBanner(in: size, slot: slot, compactCamera: transform)
+                            let target = slot.insetBy(dx: 0, dy: min(0, slot.height / 2 - 22))
+                            XCTAssertTrue(field.contains(compact))
+                            XCTAssertFalse(compact.intersects(target.applying(transform)))
+                            XCTAssertLessThan(compact.maxY, size.height * 0.40)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     func testHomeRunCatcherClearsEveryScorerWithoutMovingThePlate() async throws {
         let runner = FieldRunnerProfile(speed: 95)
         let event = homeRunSample(before: [runner, runner, runner])
@@ -3749,15 +3881,19 @@ import CryptoKit
                                          ownPosition: "C", throwingHand: "right", ownTeamFielding: true)
         let replay = InplayReplay.homeRun(event)
         let actors = sprites.actors(event, time: 0, reduced: false)
-        XCTAssertEqual(actors[1].motion.homeRunSidestep, 0)
+        XCTAssertEqual(actors[1].motion.waitingOffset, .zero)
         for reduced in [false, true] {
             var previous = 0.0
             for tick in 0...60 {
                 let sample = sprites.actors(event, time: Double(tick) / 30, reduced: reduced)
-                let step = sample[1].motion.homeRunSidestep
+                let step = sample[1].motion.waitingOffset.x
                 XCTAssertGreaterThanOrEqual(step, previous)
                 if !reduced { XCTAssertLessThan(step - previous, 1.9) }
-                XCTAssertTrue(sample.enumerated().allSatisfy { $0.offset == 1 || $0.element.motion.homeRunSidestep == 0 })
+                XCTAssertEqual(sample[1].motion.waitingOffset.y, 0)
+                for i in sample.indices where i != 1 {
+                    XCTAssertEqual(sample[i].motion.waitingOffset, actors[i].motion.waitingOffset)
+                    if !(2...5).contains(i) { XCTAssertEqual(sample[i].motion.waitingOffset, .zero) }
+                }
                 previous = step
             }
             XCTAssertGreaterThan(previous, 20)

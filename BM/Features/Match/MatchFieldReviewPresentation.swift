@@ -502,6 +502,20 @@ struct InplayScoreboardLayout {
                       width: size.width * 0.52, height: height)
     }
 
+    // Keep the result on the stadium fascia and clear of both scoreboard controls.
+    func managerHomeRunBanner(in size: CGSize, slot: CGRect, compactCamera: CGAffineTransform?) -> CGRect {
+        let height: CGFloat = 40
+        if let compactCamera {
+            let toggle = slot.insetBy(dx: 0, dy: min(0, slot.height / 2 - 22)).applying(compactCamera)
+            let width = min(272, max(1, size.width - 12))
+            let y = toggle.minY >= height + 4 ? (toggle.minY - height) / 2 : max(2, toggle.maxY + 4)
+            return CGRect(x: (size.width - width) / 2, y: y, width: width, height: height)
+        }
+        let end = collapse.minX - 6
+        let width = min(272, max(1, end - 4), max(table.width - 50, 206))
+        return CGRect(x: end - width, y: (table.minY - height) / 2, width: width, height: height)
+    }
+
     init(size: CGSize, slot: CGRect, row: CGFloat, largeText: Bool) {
         let width = min(320, max(1, size.width - 16) * (largeText ? 1 : 0.82))
         let height = row * 3 + 8

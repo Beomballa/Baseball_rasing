@@ -409,9 +409,11 @@ private enum ManagerFieldSubstitutionMode {
 
     private func spectatorScene(_ official: ManagerMatchGame, shown: ManagerMatchGame, width: CGFloat) -> some View {
         VStack(spacing: 0) {
-            let field = ManagerInplaySceneView(game: official, event: showsChangedLineup ? nil : selectedEvent, elapsed: min(sceneElapsed, sceneDuration),
+            let displayedEvent = showsChangedLineup ? nil : selectedEvent
+            let field = ManagerInplaySceneView(game: official, event: displayedEvent, elapsed: min(sceneElapsed, sceneDuration),
                                    width: width, managedTeamID: world.controlledClubID,
-                                   stadiumOverlay: AnyView(stadiumScoreboard(shown, fieldWidth: width)), pitch: showsChangedLineup ? nil : pitchFrame,
+                                   stadiumOverlay: AnyView(stadiumScoreboard(shown, fieldWidth: width)),
+                                   boardExpanded: scoreboardExpanded, pitch: showsChangedLineup ? nil : pitchFrame,
                                    onPitchPreparationCompleted: { preparedPitchEvent = $0 },
                                    onFieldPrepared: { preparedFieldEvent = $0 },
                                    stillFrameTime: terminalStill && !replaying ? min(sceneElapsed, sceneDuration) : nil,
@@ -429,7 +431,7 @@ private enum ManagerFieldSubstitutionMode {
                     }
                 }
                 .overlay(alignment: .bottomTrailing) {
-                    if selectedEvent != nil {
+                    if displayedEvent != nil {
                         compactNavigation("스킵", action: skipScene).disabled(sceneFinished)
                             .accessibilityIdentifier("managerSpectatorSkip").padding(6)
                     }

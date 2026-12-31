@@ -80,6 +80,7 @@ import SwiftUI
     let width: CGFloat
     let managedTeamID: String
     var stadiumOverlay: AnyView? = nil
+    var boardExpanded = false
     var pitch: ManagerSpectatorPlayback.PitchFrame? = nil
     var onPitchPreparationCompleted: (Int) -> Void = { _ in }
     var onFieldPrepared: (Int) -> Void = { _ in }
@@ -109,6 +110,7 @@ import SwiftUI
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityDimFlashingLights) private var dimFlashingLights
     @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .caption2) private var boardRow: CGFloat = 22
 
     private var half: Int { event?.half ?? game.half }
     private var batting: ManagerMatchTeam {
@@ -314,7 +316,8 @@ import SwiftUI
                         .fontWeight(.bold).foregroundStyle(ManagerInfoPalette.gold)
                 }
             } else {
-                Text(game.complete ? "경기 종료" : "공수교대 · 관전을 시작하면 다음 타석을 진행합니다")
+                let changed = ManagerSpectatorPlayback.showsChangedLineup(game, atLatestBoundary: true)
+                Text(game.complete ? "경기 종료" : changed ? "교체 완료 · 다음 타석 준비" : "공수교대 · 관전을 시작하면 다음 타석을 진행합니다")
                     .foregroundStyle(ManagerInfoPalette.ink)
             }
         }
@@ -860,38 +863,47 @@ import SwiftUI
             .frame(height: max(1, width) / fieldLayout.aspectRatio)
             .accessibilityLabel(time < visual.flight ? "인플레이 · 타구 비행" : "홈런 · 저장된 득점 주자 베이스 일주")
             .accessibilityIdentifier("managerSpectatorCanvas")
+            .overlay { stadiumOverlay.environment(camera) }
             .overlay {
                 if let stage = ManagerSpectatorPlayback.homeRunStage(in: game, event: event, elapsed: elapsed), stage != .flight {
-                    homeRunEvent(event, stage: stage)
+                    homeRunEvent(event, stage: stage, transform: transform)
                 }
             }
-            .overlay { stadiumOverlay.environment(camera) }
     }
 
-    private func homeRunEvent(_ event: ManagerMatchEvent, stage: HomeRunPresentation.Stage) -> some View {
+    private func homeRunEvent(_ event: ManagerMatchEvent, stage: HomeRunPresentation.Stage,
+                              transform: CGAffineTransform) -> some View {
         GeometryReader { geometry in
-            let frame = HomeRunPresentation.resultFrame(size: geometry.size)
+            let size = geometry.size
+            let slot = InplayStadiumArt.scoreboard(stadium, in: size)?.frame
+                ?? CGRect(x: size.width * 0.3, y: 12, width: size.width * 0.4, height: 40)
+            let board = InplayScoreboardLayout(size: size, slot: slot, row: min(boardRow, 36), largeText: typeSize.isAccessibilitySize)
+            let frame = board.managerHomeRunBanner(in: size, slot: slot, compactCamera: boardExpanded ? nil : transform)
             let scored = ManagerSpectatorPlayback.visibleRuns(in: game, event: event, elapsed: elapsed)
-            VStack(spacing: 4) {
-                Text("HOME RUN").font(.system(size: max(18, min(30, width * 0.075)), weight: .black, design: .monospaced))
+            HStack(spacing: 6) {
+                Text("HOME RUN").font(.system(size: min(19, frame.width * 0.078), weight: .black, design: .monospaced))
                     .foregroundStyle(GameTheme.gold)
-                HStack(spacing: 6) {
-                    if let club = ClubIdentity.resolve(teamID: batting.teamID) {
-                        Image(club.asset).resizable().interpolation(.none).scaledToFit()
-                            .frame(width: 20, height: 20).accessibilityHidden(true)
-                    }
-                    Text(batting.player(event.batterID).map { "#\($0.number) \($0.name)" } ?? "타자")
-                        .font(.caption.bold()).foregroundStyle(GameTheme.paper)
+                if let club = ClubIdentity.resolve(teamID: batting.teamID) {
+                    Image(club.asset).resizable().interpolation(.none).scaledToFit()
+                        .frame(width: 18, height: 18).accessibilityHidden(true)
                 }
-                Text(scored > 0 ? "홈인 \(scored)점 · " + stage.title : stage.title)
-                    .font(.caption2.bold()).foregroundStyle(GameTheme.paper)
-            }.padding(8).frame(width: min(max(1, width - 24), max(240, frame.width)))
-                .background(GameTheme.navy, in: ManagementStepFrame())
-                .overlay { ManagementStepFrame().strokeBorder(GameTheme.gold, lineWidth: 2) }
-                .position(x: frame.midX, y: frame.midY)
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("managerHomeRunEvent")
-                .accessibilityValue(homeRunMetadata(event, stage: stage, scored: scored))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(batting.player(event.batterID).map { "#\($0.number) \($0.name)" } ?? "타자")
+                        .font(.caption.bold())
+                    Text(scored > 0 ? "홈인 \(scored)점 · " + stage.title : stage.title)
+                        .font(.caption2.bold())
+                }
+                .foregroundStyle(GameTheme.paper)
+                .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+            }
+            .lineLimit(1).minimumScaleFactor(0.72)
+            .padding(.horizontal, 6).frame(width: frame.width, height: frame.height)
+            .background(GameTheme.navy, in: ManagementStepFrame())
+            .overlay { ManagementStepFrame().strokeBorder(GameTheme.gold, lineWidth: 2) }
+            .position(x: frame.midX, y: frame.midY)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("managerHomeRunEvent")
+            .accessibilityValue(homeRunMetadata(event, stage: stage, scored: scored))
         }.allowsHitTesting(false)
     }
 
