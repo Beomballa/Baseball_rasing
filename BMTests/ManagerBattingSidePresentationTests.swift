@@ -4761,6 +4761,42 @@ extension ManagerBattingSidePresentationTests {
 }
 
 extension ManagerBattingSidePresentationTests {
+    func testFlyClearsTheDisplayedCapOfNonReceivingInfieldersInLiveAndReplay() throws {
+        let sprites = FieldReplaySprites(appearance: .creationDefault, jerseyNumber: 27,
+                                         ownPosition: "P", throwingHand: "right", ownTeamFielding: true)
+        for scenario in [FieldVerificationScenario.firstBasePopup, .thirdBasePopup, .relay] {
+            let play = try scenario.make(ownBatter: false)
+            let replay = InplayReplay.field(play)
+            let sample = replay.actorSampler(sprites, backupRoutes: replay.backupRoutes)
+            let t = (play.flight + 0.44) / 2
+            for size in [InplayFieldLayout.portrait.sceneSize, InplayFieldLayout.wide.sceneSize] {
+                for reduced in [false, true] {
+                    let actors = sample(t, reduced, false)
+                    for i in 0...5 where i != play.fielder {
+                        let actor = actors[i]
+                        let unit = InplayFieldProjection.actorScale(actor.point, size: size)
+                        let foot = InplayFieldProjection.point(actor.point, size: size)
+                        let offset = actor.motion.waitingOffset
+                        let cap = CGPoint(x: foot.x + offset.x * unit, y: foot.y + (offset.y - 19) * unit)
+                        let look = InplayBallLook.frame(replay, at: t, size: size, ball: cap,
+                            actors: actors, leftIndex: nil, swingLeft: nil, reduced: reduced)
+                        XCTAssertEqual(look.ground, InplayFieldProjection.point(FieldNode.sample(play.ball, at: t), size: size))
+                        XCTAssertEqual(look.arc, 0)
+                        XCTAssertTrue(look.strokes.isEmpty)
+                        XCTAssertGreaterThan(look.diameter, 1)
+                        XCTAssertLessThan(look.diameter, 2)
+                        XCTAssertGreaterThan(look.ballOpacity, 0.9)
+                    }
+                    let clear = InplayBallLook.frame(replay, at: t, size: size,
+                        ball: CGPoint(x: size.width / 2, y: 10), actors: actors,
+                        leftIndex: nil, swingLeft: nil, reduced: reduced)
+                    XCTAssertGreaterThan(clear.diameter, 7)
+                    if !reduced { XCTAssertGreaterThan(clear.arc, 0) }
+                }
+            }
+        }
+    }
+
     func testFlyMarkerClearsEveryOutfielderAndPreservesTheBallOnSeek() async throws {
         let play = try FieldVerificationScenario.catchBoundary.make()
         let replay = InplayReplay.field(play)

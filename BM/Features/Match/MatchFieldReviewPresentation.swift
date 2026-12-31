@@ -95,16 +95,17 @@ import SwiftUI
         switch replay {
         case .field(let play):
             shadowEnd = .infinity
-            // Protect the infielder handling a popup and every outfielder. Feather
-            // over the projected cap-to-cleat span, including a catch with no throw.
+            // A fly can pass in front of an idle infielder, even when the
+            // catch belongs to a teammate. Protect caps at their drawn positions.
             if play.battedBall?.kind.airborne == true || play.fly != nil {
-                for index in 2...8 where actors.indices.contains(index) && (index >= 6 || index == play.fielder) {
-                    let point = actors[index].point
-                    let foot = InplayFieldProjection.point(point, size: size)
-                    let unit = InplayFieldProjection.actorScale(point, size: size)
-                    let height = (foot.y - ball.y) / unit
-                    let across = (foot.x - ball.x) / unit
-                    let distance = hypot(across, height - min(25, max(2, height)))
+                for (index, actor) in actors.prefix(9).enumerated() {
+                    let foot = InplayFieldProjection.point(actor.point, size: size)
+                    let unit = InplayFieldProjection.actorScale(actor.point, size: size)
+                    let offset = actor.motion.waitingOffset
+                    let height = (foot.y - ball.y) / unit + offset.y
+                    let across = (foot.x - ball.x) / unit + offset.x
+                    let body = index >= 6 || index == play.fielder
+                    let distance = hypot(across, height - (body ? min(25, max(2, height)) : 19))
                     // Let the eyes show through only while the ball crosses the cap and face.
                     let face = min(1, max(0, (9 - hypot(across, height - 19)) / 5))
                     faceOverlap = max(faceOverlap, face * face * (3 - 2 * face))
