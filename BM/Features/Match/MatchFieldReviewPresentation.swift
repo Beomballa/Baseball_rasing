@@ -138,6 +138,9 @@ import SwiftUI
                     let distance = hypot(x, y - min(24, max(3, y)))
                     let near = min(1, max(0, (21 - distance) / 11))
                     markerOverlap = max(markerOverlap, 0.91 * near * near * (3 - 2 * near))
+                    let cap = min(1, max(0, (10 - hypot(x, y - 19)) / 5))
+                    faceOverlap = max(faceOverlap, cap * cap * (3 - 2 * cap))
+                    markerOverlap = max(markerOverlap, faceOverlap)
                 }
             }
             // Let the ball settle inside the receiving mitt only on the final throw.
@@ -174,7 +177,8 @@ import SwiftUI
 
     init(size: CGSize, ball: CGPoint, ground: CGPoint, path: [CGPoint], overlap: Double = 0,
          remaining: Double, reduced: Bool, shadowTime: Double = .infinity, pocket: Double = 0,
-         outfieldOverlap: Double = 0, markerOverlap: Double = 0, faceOverlap: Double = 0) {
+         outfieldOverlap: Double = 0, markerOverlap: Double = 0, faceOverlap: Double = 0,
+         trailOverlap: Double = 0) {
         self.ground = ground
         func unit(_ value: Double) -> Double { min(1, max(0, value)) }
         let scale = max(0.8, min(size.width, size.height) / 400)
@@ -188,17 +192,18 @@ import SwiftUI
         let marker = (7.6 + 1.3 * unit((0.64 - depth) / 0.28) + lift)
             * scale * (1 - 0.38 * pocket) * (1 - 0.64 * outfieldOverlap)
         // Preserve a small, bright core when the ring fades against a cap.
-        let dot = (1.45 + 0.30 * faceOverlap) * scale
+        let dot = (1.45 + 0.50 * faceOverlap) * scale
         diameter = marker + (dot - marker) * markerOverlap
-        ballOpacity = 1 - 0.18 * faceOverlap
-        rimRadius = diameter / 2 + 0.65 - 0.40 * markerOverlap
+        ballOpacity = 1 - 0.06 * faceOverlap
+        rimRadius = diameter / 2 + 0.65 - 0.40 * markerOverlap + 0.24 * faceOverlap
         shadow = (0.56 - 0.30 * lift) * unit(min(shadowTime, remaining) / 0.12)
-        guard emphasis > 0, let past = path.first else { strokes = []; return }
+        let tail = emphasis * (1 - trailOverlap)
+        guard tail > 0, let past = path.first else { strokes = []; return }
         let speed = unit((hypot(ball.x - past.x, ball.y - past.y) / scale - 5) / 7)
         guard speed > 0 else { strokes = []; return }
         strokes = zip(path.reversed(), path.reversed().dropFirst()).enumerated().map { index, pair in
             let taper = 1 - Double(index) / 4
-            return Stroke(from: pair.0, to: pair.1, width: 4.4 * scale * taper, opacity: 0.91 * emphasis * speed * taper)
+            return Stroke(from: pair.0, to: pair.1, width: 4.4 * scale * taper, opacity: 0.91 * tail * speed * taper)
         }
     }
 

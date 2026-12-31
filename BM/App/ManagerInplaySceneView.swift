@@ -382,17 +382,19 @@ import SwiftUI
                 return BaseLead(index + 1, windup: flight == nil ? situation.leadPhase(windup.progress) : 1, flight: flight ?? 0)
             }
             var releasePoint: CGPoint?
+            var heads: [InplayFoulTrace.Head] = []
             for index in positions.indices {
                 let position = DetailedFieldRules.names[index]
                 let id = position == "P" ? (event?.pitcherID ?? game.currentPitcherID(for: defending)) : defending.lineup.defense[position]
                 let foot = InplayFieldProjection.point(positions[index], size: size)
                 var layer = context
                 var cover = false
+                var shift = CGPoint.zero
                 if previewFieldingPositions == nil, (2...5).contains(index),
                    let lead = leads.first(where: { $0.coverIndex(in: positions) == index }) {
                     cover = true
-                    let offset = lead.coverOffset(in: positions, size: size)
-                    layer.translateBy(x: offset.x, y: offset.y)
+                    shift = lead.coverOffset(in: positions, size: size)
+                    layer.translateBy(x: shift.x, y: shift.y)
                 }
                 if index == 0 {
                     if follow == nil, windup.progress > 0 {
@@ -419,6 +421,7 @@ import SwiftUI
                     }
                 }
                 guard isPrepared else { continue }
+                if follow != nil { heads.append(.init(positions[index], in: size, offset: shift)) }
                 drawPreparedActor(layer, point: positions[index], motion: preparationMotion(index, cover: cover ? situation : .empty),
                           size: size, teamOwn: ownFielding, own: ownFielding && index == 0,
                           number: id.flatMap { defending.player($0)?.number } ?? index + 1, kind: index == 1 ? "catcher" : "fielder",
@@ -437,6 +440,7 @@ import SwiftUI
                     let index = lead.base - 1
                     let id = bases[index]
                     let offset = lead.fieldOffset(in: positions, size: size)
+                    if follow != nil { heads.append(.init(DetailedFieldRules.bases[lead.base], in: size, offset: offset)) }
                     var runner = context
                     runner.translateBy(x: offset.x, y: offset.y)
                     drawPreparedActor(runner, point: DetailedFieldRules.bases[lead.base], motion: lead.stance,
@@ -473,7 +477,7 @@ import SwiftUI
                     PixelBaseball.draw(in: context, at: point, diameter: max(5, size.width * 0.015))
                 }
             }
-            if let follow { InplayFoulTrace.draw(follow, in: context, field: size) }
+            if let follow { InplayFoulTrace.draw(follow, in: context, field: size, heads: heads) }
         }
         .frame(height: max(1, width) / fieldLayout.aspectRatio)
         .clipped()

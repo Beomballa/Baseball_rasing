@@ -5764,3 +5764,27 @@ extension ManagerBattingSidePresentationTests {
         }
     }
 }
+
+extension ManagerBattingSidePresentationTests {
+    func testRelayCapKeepsAContrastingCoreDuringTheTransfer() throws {
+        let play = try FieldVerificationScenario.relay.make()
+        let relay = try XCTUnwrap(play.relay)
+        let sprites = FieldReplaySprites(appearance: .creationDefault, jerseyNumber: 24, ownPosition: nil,
+                                         throwingHand: "right", ownTeamFielding: true)
+        let t = relay.receiveAt
+        let actors = sprites.actors(play, time: t, reduced: false, finished: false)
+        let fielder = actors[relay.fielder]
+        for size in [InplayFieldLayout.portrait.sceneSize, InplayFieldLayout.wide.sceneSize] {
+            let foot = InplayFieldProjection.point(fielder.point, size: size)
+            let head = CGPoint(x: foot.x, y: foot.y - 19 * InplayFieldProjection.actorScale(fielder.point, size: size))
+            let look = InplayBallLook.frame(.field(play), at: t, size: size, ball: head,
+                actors: actors, leftIndex: nil, swingLeft: nil, reduced: false)
+            XCTAssertEqual(look.diameter, 1.95, accuracy: 0.001)
+            XCTAssertLessThan(look.diameter, 2)
+            XCTAssertGreaterThan(look.rimRadius - look.diameter / 2, 0.45)
+            XCTAssertGreaterThan(look.ballOpacity, 0.9)
+            XCTAssertEqual(look.arc, 0)
+            XCTAssertTrue(look.strokes.isEmpty)
+        }
+    }
+}

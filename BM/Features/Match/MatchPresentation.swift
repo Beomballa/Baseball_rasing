@@ -3948,15 +3948,47 @@ enum InplayFoulTrace {
         return CGRect(x: point.x - x, y: point.y - y, width: 2 * x, height: 2 * y)
     }
 
-    @MainActor static func draw(_ sample: Sample, in context: GraphicsContext, field: CGSize) {
+    // Work in the same field coordinates as the ball, before camera zoom and pan.
+    struct Head {
+        let center: CGPoint
+        let scale: CGFloat
+
+        init(_ point: FieldPoint, in size: CGSize, offset: CGPoint = .zero) {
+            let foot = InplayFieldProjection.point(point, size: size)
+            scale = InplayFieldProjection.actorScale(point, size: size)
+            center = CGPoint(x: foot.x + offset.x, y: foot.y + offset.y - 19 * scale)
+        }
+
+        func overlap(at point: CGPoint) -> Double {
+            let distance = hypot(point.x - center.x, point.y - center.y)
+            let t = min(1, max(0, (21 - distance / scale) / 10))
+            return Double(t * t * (3 - 2 * t))
+        }
+    }
+
+    @MainActor static func marker(_ sample: Sample, field: CGSize, heads: [Head]) -> InplayBallLook {
         func location(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x * field.width, y: p.y * field.height) }
         let ground = location(sample.ground)
         let ball = location(sample.ball)
-        let radius = max(3.2, field.width * 0.009)
         let path = sample.trail.map(location) + [ball]
-        let look = InplayBallLook(size: field, ball: ball, ground: ground, path: path,
-                                  remaining: duration - sample.elapsed, reduced: sample.reduced)
+        let flying = !sample.landed && !sample.reduced
+        let overlap = flying ? heads.reduce(0.0) { max($0, $1.overlap(at: ball)) } : 0
+        // The tail crosses a cap later than the ball. Fade it independently so
+        // the ball can return to full size as soon as it clears the player.
+        let wake = flying ? path.dropLast().reduce(0.0) { prior, p in
+            heads.reduce(prior) { max($0, $1.overlap(at: p)) }
+        } : 0
+        return InplayBallLook(size: field, ball: ball, ground: ground, path: path,
+                              remaining: duration - sample.elapsed, reduced: sample.reduced,
+                              markerOverlap: overlap, faceOverlap: overlap, trailOverlap: wake)
+    }
+
+    @MainActor static func draw(_ sample: Sample, in context: GraphicsContext, field: CGSize, heads: [Head]) {
+        let ball = CGPoint(x: sample.ball.x * field.width, y: sample.ball.y * field.height)
+        let look = marker(sample, field: field, heads: heads)
         if sample.landed {
+            let radius = max(3.2, field.width * 0.009)
+            let ground = look.ground
             let impact = sample.reduced ? 1 : min(1, (sample.elapsed - duration) / 0.20)
             let ring = landingRing(at: ground, radius: radius, impact: impact)
             context.stroke(Path(ellipseIn: ring), with: .color(GameTheme.gold), lineWidth: 1.6)

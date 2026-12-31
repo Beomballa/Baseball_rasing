@@ -805,3 +805,75 @@ import SpriteKit
     }
 
 }
+
+extension PitchEventRulesTests {
+    func testFoulMarkerProtectsShiftedCapsAndLeadingRunnersThroughTheWholeTrail() throws {
+        for size in [CGSize(width: 320, height: 480), InplayFieldLayout.portrait.sceneSize, InplayFieldLayout.wide.sceneSize] {
+            var positions = DetailedFieldRules.positions
+            positions[2] = FieldPoint(x: 17, y: 24)
+            for base in 1...3 {
+                let lead = BaseLead(base, windup: 1)
+                let cover = positions[lead.coverIndex(in: positions)]
+                for (point, offset) in [(cover, lead.coverOffset(in: positions, size: size)),
+                                        (DetailedFieldRules.bases[base], lead.fieldOffset(in: positions, size: size))] {
+                    let head = InplayFoulTrace.Head(point, in: size, offset: offset)
+                    let foot = InplayFieldProjection.point(point, size: size)
+                    let unit = InplayFieldProjection.actorScale(point, size: size)
+                    let center = CGPoint(x: foot.x + offset.x, y: foot.y + offset.y - 19 * unit)
+                    XCTAssertEqual(head.center, center)
+                    func sample(_ distance: Double, _ tail: Double, reduced: Bool = false, time: Double = 0.65) -> InplayFoulTrace.Sample {
+                        func at(_ x: Double) -> CGPoint {
+                            CGPoint(x: (center.x + x * unit) / size.width, y: center.y / size.height)
+                        }
+                        return .init(ball: at(distance), ground: .init(x: 0.5, y: 0.95), trail: [at(tail)],
+                                     elapsed: time, reduced: reduced, bunt: false)
+                    }
+                    func look(_ value: InplayFoulTrace.Sample) -> InplayBallLook {
+                        InplayFoulTrace.marker(value, field: size, heads: [head])
+                    }
+                    let covered = look(sample(0, -22))
+                    XCTAssertEqual(covered.arc, 0)
+                    XCTAssertTrue(covered.strokes.isEmpty)
+                    XCTAssertGreaterThan(covered.diameter, 1.5)
+                    XCTAssertGreaterThan(covered.rimRadius - covered.diameter / 2, 0.45)
+                    XCTAssertGreaterThan(covered.ballOpacity, 0.9)
+                    let near = look(sample(16, -8)), clear = look(sample(30, 0))
+                    XCTAssertGreaterThan(near.diameter, covered.diameter)
+                    XCTAssertLessThan(near.diameter, clear.diameter)
+                    XCTAssertTrue(clear.strokes.isEmpty)
+                    let far = sample(54, 30)
+                    let normal = InplayFoulTrace.marker(far, field: size, heads: [])
+                    XCTAssertEqual(look(far).diameter, normal.diameter)
+                    XCTAssertFalse(look(far).strokes.isEmpty)
+                    for still in [sample(0, -25, reduced: true), sample(0, -25, time: InplayFoulTrace.duration)] {
+                        XCTAssertEqual(look(still).diameter, InplayFoulTrace.marker(still, field: size, heads: []).diameter)
+                        XCTAssertTrue(look(still).strokes.isEmpty)
+                    }
+                }
+            }
+        }
+    }
+
+    func testOrdinaryFoulCrossesBothCornersWithoutMovingBallGroundOrCamera() throws {
+        let size = InplayFieldLayout.portrait.sceneSize
+        for right in [true, false] {
+            let contact = HitRunArt.fieldContact(left: right, size: size)
+            let start = CGPoint(x: contact.x / size.width, y: contact.y / size.height)
+            let corner = InplayFoulTrace.Head(DetailedFieldRules.positions[right ? 2 : 4], in: size)
+            var protected = 0
+            for frame in 5...72 {
+                let sample = try XCTUnwrap(InplayFoulTrace.sample(at: Double(frame) / 60, from: start, towardRight: right))
+                let camera = InplayFoulTrace.transform(sample, field: size, viewport: size)
+                let normal = InplayFoulTrace.marker(sample, field: size, heads: [])
+                let adjusted = InplayFoulTrace.marker(sample, field: size, heads: [corner])
+                XCTAssertEqual(adjusted.ground, normal.ground)
+                XCTAssertEqual(camera, InplayFoulTrace.transform(sample, field: size, viewport: size))
+                if adjusted.diameter < normal.diameter / 2 {
+                    protected += 1
+                    XCTAssertLessThan(adjusted.arc, 0.6)
+                }
+            }
+            XCTAssertGreaterThan(protected, 0)
+        }
+    }
+}

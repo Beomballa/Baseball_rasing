@@ -3647,8 +3647,8 @@ private struct CareerFoulField: View {
                     context.concatenate(InplayFoulTrace.transform(sample, field: field, viewport: viewport))
                     let board = InplayStadiumArt.draw(in: context, size: field, stadium: stadium)
                     InplayStadiumArt.drawScore("IN PLAY", in: context, size: field, board: board, homeRun: false)
-                    drawCast(in: context, size: field, sample: sample)
-                    InplayFoulTrace.draw(sample, in: context, field: field)
+                    let heads = drawCast(in: context, size: field, sample: sample)
+                    InplayFoulTrace.draw(sample, in: context, field: field, heads: heads)
                 }
                 .clipped()
                 .overlay(alignment: .topLeading) {
@@ -3672,8 +3672,10 @@ private struct CareerFoulField: View {
     }
     #endif
 
-    private func drawCast(in context: GraphicsContext, size: CGSize, sample: InplayFoulTrace.Sample) {
+    private func drawCast(in context: GraphicsContext, size: CGSize, sample: InplayFoulTrace.Sample) -> [InplayFoulTrace.Head] {
+        var heads: [InplayFoulTrace.Head] = []
         func actor(_ id: InplayIdentity?, at point: FieldPoint, kind: String, own: Bool) {
+            heads.append(.init(point, in: size))
             let colors = InplayColors(id?.appearance)
             let motion = FieldSpriteMotion(facing: kind == "fielder" ? .south : .north, stage: .ready)
             FieldRasterArt.draw(in: context, at: InplayFieldProjection.point(point, size: size),
@@ -3709,5 +3711,6 @@ private struct CareerFoulField: View {
                 art.pixels.draw(in: context, rect: HitRunArt.rect(foot: foot, scale: scale))
             }
         }
+        return heads
     }
 }
