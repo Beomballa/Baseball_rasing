@@ -684,6 +684,126 @@ import CryptoKit
         }
     }
 
+    func testCornerPopupCoverPassesBehindTheCatchAndReturnsToTheBag() throws {
+        let sprites = FieldReplaySprites(appearance: .creationDefault, jerseyNumber: 24,
+                                         ownPosition: nil, throwingHand: "right", ownTeamFielding: false)
+        for scenario in [FieldVerificationScenario.firstBasePopup, .thirdBasePopup] {
+            let play = try scenario.make(ownBatter: true)
+            let replay = InplayReplay.field(play)
+            let routes = replay.backupRoutes
+            let cover = play.fielder == 2 ? 3 : 5
+            let route = try XCTUnwrap(routes[cover])
+            XCTAssertTrue(route.coversBag)
+            let sample = replay.actorSampler(sprites, backupRoutes: routes)
+            let end = try XCTUnwrap(route.nodes.last).at
+            XCTAssertEqual(sample(0, false, false)[cover].motion.waitingOffset, .zero)
+            XCTAssertEqual(sample(end, false, false)[cover].motion.waitingOffset, .zero)
+            for size in [CGSize(width: 400, height: 600), CGSize(width: 600, height: 400)] {
+                var crossings = 0
+                for t in stride(from: 0.0, through: end, by: 1.0 / 60) {
+                    let actors = sample(t, false, false)
+                    let helper = actors[cover], catcher = actors[play.fielder]
+                    XCTAssertEqual(helper.point, FieldNode.sample(route.nodes, at: t))
+                    XCTAssertEqual(catcher.motion.waitingOffset, .zero)
+                    let a = InplayFieldProjection.point(helper.point, size: size)
+                    let b = InplayFieldProjection.point(catcher.point, size: size)
+                    let unit = InplayFieldProjection.actorScale(helper.point, size: size)
+                    if abs(a.x - b.x) < 7 * unit {
+                        let y = a.y + helper.motion.waitingOffset.y * unit
+                        XCTAssertGreaterThan(b.y - y, 30 * unit, "\(scenario) \(size) \(t)")
+                        crossings += 1
+                    }
+                }
+                XCTAssertGreaterThan(crossings, 0)
+            }
+            let middle = (route.nodes[1].at + end) / 2
+            let offset = sample(middle, false, false)[cover].motion.waitingOffset
+            XCTAssertLessThan(offset.y, -35)
+            XCTAssertEqual(sample(middle, true, false)[cover].motion.waitingOffset, offset)
+        }
+    }
+
+    func testRelayHomeBackupStaysInsideTheRailsAndLeavesThirdClearForTagUp() throws {
+        let play = try FieldVerificationScenario.relay.make()
+        let relay = try XCTUnwrap(play.relay)
+        let sprites = FieldReplaySprites(appearance: .creationDefault, jerseyNumber: 24,
+                                         ownPosition: nil, throwingHand: "right", ownTeamFielding: false)
+        let replay = InplayReplay.field(play)
+        let routes = replay.backupRoutes
+        let behind = try XCTUnwrap(routes[0]?.nodes.last).point
+        let sample = replay.actorSampler(sprites, backupRoutes: routes)
+        let runner = try XCTUnwrap(play.runners.firstIndex { $0.from == 3 })
+        XCTAssertLessThan(behind.y, 0)
+        XCTAssertGreaterThan(behind.distance(to: DetailedFieldRules.bases[4]), 3)
+        for layout in [InplayFieldLayout.portrait, .wide] {
+            let size = layout.sceneSize
+            let backup = InplayFieldProjection.point(behind, size: size)
+            // The rails start beyond the central half of the artwork behind home.
+            XCTAssertGreaterThan(backup.x, size.width * 0.25)
+            XCTAssertLessThan(backup.x, size.width * 0.75)
+            XCTAssertLessThan(backup.y, size.height * 0.87)
+            for t in [0.0, play.flight, relay.receiveAt, relay.releaseAt, play.ballAt] {
+                let actors = sample(t, false, false)
+                let third = actors[4], scoring = actors[9 + runner]
+                let unit = InplayFieldProjection.actorScale(third.point, size: size)
+                let defender = InplayFieldProjection.point(third.point, size: size)
+                let runnerFoot = InplayFieldProjection.point(scoring.point, size: size)
+                XCTAssertGreaterThan(runnerFoot.y - (defender.y + third.motion.waitingOffset.y * unit), 33 * unit)
+                XCTAssertEqual(scoring.point, FieldSpriteAnimation.runner(play.runners[runner], play: play, time: t).point)
+                for i in [play.fielder, relay.fielder, play.receiver] {
+                    XCTAssertEqual(actors[i].motion.waitingOffset, .zero)
+                    XCTAssertEqual(actors[i].point, FieldNode.sample(play.fielders[i], at: t))
+                }
+            }
+        }
+    }
+
+    func testLiveRelayIncludesBackupAndPlateThroughTheThrowAndOnSeek() async throws {
+        let play = try FieldVerificationScenario.relay.make()
+        let relay = try XCTUnwrap(play.relay)
+        let replay = InplayReplay.field(play)
+        let sprites = FieldReplaySprites(appearance: .creationDefault, jerseyNumber: 24,
+                                         ownPosition: nil, throwingHand: "right", ownTeamFielding: false)
+        for layout in [InplayFieldLayout.portrait, .wide] {
+            let routes = replay.backupRoutes
+            let requests = await sprites.timelineRequests(for: replay, layout: layout, backupRoutes: routes)
+            let images = await FieldRasterArt.prepare(try XCTUnwrap(requests))
+            let scene = InplayFieldScene(replay: replay, sprites: sprites, prepared: try XCTUnwrap(images),
+                scoreText: "0 : 0", stadium: .init(homeTeamID: "kbo-3"), backupRoutes: routes,
+                layout: layout, hasInningBoard: true)
+            await scene.preload()
+            let size = scene.size
+            scene.setCamera(.live)
+            let start = play.pickupAt - 0.64
+            for t in stride(from: start, through: relay.releaseAt, by: 1.0 / 30) {
+                scene.display(time: t, finished: false)
+                let camera = scene.fieldTransform
+                XCTAssertGreaterThan(camera.a, 1)
+                let field = CGRect(origin: .zero, size: size).insetBy(dx: -0.01, dy: -0.01)
+                for foot in scene.actorPositions.prefix(9) {
+                    let player = CGRect(x: foot.x - 18, y: size.height - foot.y - 43, width: 36, height: 54)
+                    XCTAssertTrue(field.contains(player.applying(camera)), "\(layout) \(t) \(foot)")
+                }
+                let ball = CGPoint(x: scene.ballPosition.x, y: size.height - scene.ballPosition.y)
+                XCTAssertTrue(field.contains(ball.applying(camera)))
+            }
+            scene.setPreviewTime(play.pickupAt)
+            let live = scene.fieldTransform, actors = scene.actorPositions, ball = scene.ballPosition
+            scene.setCamera(.replay)
+            XCTAssertGreaterThan(scene.fieldTransform.a, live.a)
+            XCTAssertEqual(actors, scene.actorPositions)
+            XCTAssertEqual(ball, scene.ballPosition)
+            scene.setPreviewTime(relay.releaseAt)
+            scene.setCamera(.live)
+            scene.setPreviewTime(play.pickupAt)
+            XCTAssertEqual(scene.fieldTransform, live)
+            XCTAssertEqual(scene.actorPositions, actors)
+            XCTAssertEqual(scene.ballPosition, ball)
+            scene.setReduced(true)
+            XCTAssertTrue(scene.fieldTransform.isIdentity)
+        }
+    }
+
     func testFairCameraSceneSeekReduceAndResetLeaveLocalBallAndActorsUnchanged() async throws {
         let play = try cameraTagPlay()
         let sprites = FieldReplaySprites(appearance: PlayerAppearance(), jerseyNumber: 27,
@@ -723,6 +843,46 @@ import CryptoKit
         XCTAssertTrue(scene.fieldTransform.isIdentity)
         scene.setPreviewTime(0)
         XCTAssertTrue(scene.fieldTransform.isIdentity)
+    }
+
+    func testFenceRingPreservesTheCrossingAndClearsTheOutfielder() {
+        let crossing = CGPoint(x: 100, y: 110)
+        let cap = CGRect(x: 93, y: 112, width: 14, height: 14)
+        let edge = CGPoint(x: 100, y: 118)
+        let top = CGPoint(x: 100, y: 102)
+        let plain = MatchHomeRunRulingOverlay.fenceRing(at: crossing, avoiding: [])
+        XCTAssertTrue(plain.contains(edge))
+        let arc = MatchHomeRunRulingOverlay.fenceRing(at: crossing, avoiding: [cap])
+        XCTAssertFalse(arc.contains(edge))
+        XCTAssertTrue(arc.contains(top))
+        XCTAssertFalse(arc.contains(crossing))
+        let covered = MatchHomeRunRulingOverlay.fenceRing(at: crossing,
+            avoiding: [CGRect(x: 88, y: 98, width: 24, height: 24)])
+        XCTAssertTrue(covered.contains(CGPoint(x: 100, y: 124)))
+        XCTAssertFalse(covered.contains(crossing))
+    }
+
+    func testHomeRunTracksBothCornersWithRoomForTheWaitingInfielders() {
+        for layout in [InplayFieldLayout.portrait, .wide] {
+            let size = layout.sceneSize
+            for mode in [InplayFairCamera.live, .replay] {
+                for x in stride(from: CGFloat(20), through: size.width - 20, by: 12) {
+                    let ball = CGPoint(x: x, y: 0.28 * size.height)
+                    let camera = mode.homeRun(time: 2.4, flight: 4, size: size, ball: ball)
+                    XCTAssertTrue(CGRect(origin: .zero, size: size).contains(ball.applying(camera)))
+                    for i in [2, 4] {
+                        let p = DetailedFieldRules.positions[i]
+                        let foot = InplayFieldProjection.point(p, size: size)
+                        let unit = InplayFieldProjection.actorScale(p, size: size)
+                        let x = foot.x + FieldSpriteMotion.waitingOffset(for: i).x * unit
+                        let left = (x - 12 * unit) * camera.a + camera.tx
+                        let right = (x + 12 * unit) * camera.a + camera.tx
+                        XCTAssertGreaterThan(left, 1)
+                        XCTAssertLessThan(right, size.width - 1)
+                    }
+                }
+            }
+        }
     }
 
     func testFairCameraTracksHomeRunThroughTheFenceThenRestoresTheBaseRun() throws {

@@ -1191,6 +1191,15 @@ enum FieldBackupRoutes {
             let travel = FieldFacing.direction(dx: last.point.x - first.point.x, dy: last.point.y - first.point.y)
             let point = FieldNode.sample(nodes, at: time)
             let watch = FieldFacing.direction(dx: focus.x - point.x, dy: focus.y - point.y)
+            // Pass behind the corner infielder, easing back onto the recorded bag approach.
+            // Keep the sampled feet, glove and ball anchors unchanged for both renderers.
+            if coversBag, time > start, time < last.at,
+               first.point.towards(last.point, fraction: 0.5).distance(to: focus) < 6 {
+                let length = first.point.distance(to: last.point)
+                let fraction = first.point.distance(to: point) / max(1, length)
+                let arch = 4 * fraction * (1 - fraction)
+                motion.waitingOffset.y = -38 * arch * arch * (3 - 2 * arch)
+            }
             // Read the ball, break toward the cover lane, then face the play before stopping.
             motion.facing = watch
             guard !reduced else {
@@ -1308,7 +1317,9 @@ enum FieldBackupRoutes {
             func backUpThrow(to base: Int, by arrival: Double) {
                 if base == 4 {
                     let home=DetailedFieldRules.bases[4]
-                    add(0,toward:FieldPoint(x:play.landing.x<0 ? 6:-6,y:home.y-7),focus:home,
+                    // Stay behind the catcher in foul territory, inside the dugout rails.
+                    let side = play.landing.x < 0 ? 3.8 : -3.8
+                    add(0,toward:FieldPoint(x:side,y:home.y-3.6),focus:home,
                         reaction:0.42,deadline:min(play.duration,arrival+0.12))
                     return
                 }
@@ -3050,15 +3061,20 @@ private struct InplayGraphicOverlay<Content:View>:View {
                     motion.facing = .turn(from: motion.facing, to: look, fraction: (time - next.releaseAt) / 0.36)
                 }
             }
-            // A fly with no ensuing throw leaves runners at their original bases.
             // Only an idle infielder may yield. Never move a glove making a play.
             if (2...5).contains(index), index != play.fielder, backup == nil, nodes.count == 1,
-               play.fly?.caught == true, play.targetRunner == nil, play.misplay == nil,
-               play.review?.ruling == nil, play.special == nil, play.appeal == nil {
+               play.fly?.caught == true, play.misplay == nil, play.review?.ruling == nil,
+               play.special == nil, play.appeal == nil {
                 let bag = index == 2 ? 1 : index == 4 ? 3 : 2
-                if point.distance(to: DetailedFieldRules.bases[bag]) < 7,
-                   play.runners.contains(where: { $0.from == bag && $0.destination == bag }) {
-                    motion.waitingOffset = FieldSpriteMotion.waitingOffset(for: index)
+                if point.distance(to: DetailedFieldRules.bases[bag]) < 7 {
+                    if play.targetRunner == nil,
+                       play.runners.contains(where: { $0.from == bag && $0.destination == bag }) {
+                        motion.waitingOffset = FieldSpriteMotion.waitingOffset(for: index)
+                    } else if index == 4, play.targetRunner == 3, play.targetBase == 4,
+                              play.receiver != index, let relay = play.relay, relay.fielder != index {
+                        // Leave the tag-up runner's side of third clear until the play at home ends.
+                        motion.waitingOffset.y = -38
+                    }
                 }
             }
             motion.defenderStride = !reduced && !finished && motion.stage == .run
@@ -4682,7 +4698,7 @@ enum InplayFairCamera {
             ty: pan(size.height, focus.y, keep.minY, keep.maxY))
     }
 
-    private static func playerBounds(_ foot: CGPoint) -> CGRect {
+    fileprivate static func playerBounds(_ foot: CGPoint) -> CGRect {
         CGRect(x: foot.x - 18, y: foot.y - 43, width: 36, height: 54)
     }
 
@@ -4701,11 +4717,21 @@ enum InplayFairCamera {
             let foot = InplayFieldProjection.point(base, size: size)
             keep = keep.union(Self.playerBounds(foot))
         }
+        // The waiting corner fielders stand outside the bases during a lap.
+        // Reserve the cap and glove before panning toward either foul pole.
+        for index in [2, 4] {
+            let start = DetailedFieldRules.positions[index]
+            let foot = InplayFieldProjection.point(start, size: size)
+            let step = FieldSpriteMotion.waitingOffset(for: index)
+            let scale = InplayFieldProjection.actorScale(start, size: size)
+            let anchor = CGPoint(x: foot.x + step.x * scale, y: foot.y + step.y * scale)
+            keep = keep.union(CGRect(origin: anchor, size: .zero).insetBy(dx: -14 * scale, dy: -4 * scale))
+        }
         return Self.frame(size: size, focus: ball, zoom: 1 + 0.54 * tracking, keep: keep)
     }
 
     func field(_ play: MatchDetailedPlay, time: Double, end: Double, size: CGSize,
-               ball: CGPoint, ground: CGPoint) -> CGAffineTransform {
+               ball: CGPoint, ground: CGPoint, relayCoverage: CGRect = .null) -> CGAffineTransform {
         guard self != .fixed, time > 0.52, time < end,
               play.pitchEvent == nil, play.runningEvent == nil, play.special == nil,
               play.review?.ruling == nil, play.appeal == nil else { return .identity }
@@ -4774,6 +4800,7 @@ enum InplayFairCamera {
             focus.y += (foot.y - 16 - focus.y) * handoff
             amount += 0.14 * handoff
             if let relay = play.relay {
+                keep = keep.union(relayCoverage)
                 let transfer = Self.hold(time, from: relay.receiveAt, through: relay.releaseAt, lead: 0.75, tail: 0.74)
                 let cutoff = InplayFieldProjection.point(relay.point, size: size)
                 focus.x += (cutoff.x - focus.x) * transfer
@@ -5249,19 +5276,29 @@ enum InplayFairCamera {
                                         reduced: effectsReduced || reduced || finished || !ballVisible,
                                         homeRunFenceTime: homeRunFenceTime)
         updateBall(look)
-        updateCamera(at: time, ball: point, finished: finished)
+        updateCamera(at: time, ball: point, actors: samples, finished: finished)
         updateActors(samples)
         result.isHidden = !finished || result.children.isEmpty
         if finished, case .field(let play) = replay, play.secondThrow?.out == true {
             stadiumDress?.celebrate(.doublePlay, reduced: effectsReduced)
         }
     }
-    private func updateCamera(at time: Double, ball: CGPoint, finished: Bool) {
+    private func updateCamera(at time: Double, ball: CGPoint, actors: [FieldReplaySprites.Actor], finished: Bool) {
         let mode: InplayFairCamera = finished || reduced || effectsReduced ? .fixed : cameraMode
         switch replay {
         case .field(let play):
+            // The live throw includes the pitcher backing up home. Reuse the
+            // displayed defensive routes, even when seeking past the catch.
+            var coverage = CGRect.null
+            if mode == .live, play.relay != nil {
+                for fielder in actors.prefix(9) {
+                    let foot = InplayFieldProjection.point(fielder.point, size: size)
+                    coverage = coverage.union(InplayFairCamera.playerBounds(foot))
+                }
+            }
             fieldTransform = mode.field(play, time: time, end: cameraStop ?? play.duration,
-                                        size: size, ball: ball, ground: convertPoint(ballShadow.position))
+                                        size: size, ball: ball, ground: convertPoint(ballShadow.position),
+                                        relayCoverage: coverage)
         case .homeRun(let event):
             fieldTransform = mode.homeRun(time: time, flight: event.flight, size: size, ball: ball)
         }

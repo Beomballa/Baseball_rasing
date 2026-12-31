@@ -387,13 +387,37 @@ struct MatchHomeRunRulingOverlay:View {
     let time: Double
     let camera: CGAffineTransform
     let fieldSize: CGSize
+
+    // Keep the exact crossing point. Cut only the arcs that would paint over a cap.
+    static func fenceRing(at point: CGPoint, avoiding caps: [CGRect]) -> Path {
+        var radius: CGFloat = 9
+        for cap in caps {
+            let distance = hypot(point.x - cap.midX, point.y - cap.midY)
+            radius = max(radius, cap.width / 2 + 3 - distance)
+        }
+        let bounds = CGRect(origin: point, size: .zero).insetBy(dx: -radius, dy: -radius)
+        var ring = Path(ellipseIn: bounds.insetBy(dx: 1, dy: 1)).strokedPath(.init(lineWidth: 2))
+        for cap in caps where bounds.intersects(cap) {
+            ring = ring.subtracting(Path(ellipseIn: cap))
+        }
+        return ring
+    }
+
     var body: some View {
         if event.review != nil,time >= event.fenceCrossedAt {
             GeometryReader {geometry in
                 let fieldPoint = InplayFieldProjection.point(event.ball(at: event.fenceCrossedAt), size: fieldSize).applying(camera)
                 let point = CGPoint(x: fieldPoint.x * geometry.size.width / fieldSize.width,
                                     y: fieldPoint.y * geometry.size.height / fieldSize.height)
-                Circle().strokeBorder(GameTheme.gold,lineWidth:2).frame(width:18,height:18).position(point)
+                let scale = geometry.size.width / fieldSize.width
+                let caps = (6...8).map { index in
+                    let head = InplayFoulTrace.Head(event.defender(index, at: time), in: fieldSize)
+                    let center = head.center.applying(camera)
+                    let screen = CGPoint(x: center.x * scale, y: center.y * geometry.size.height / fieldSize.height)
+                    let radius = 11 * head.scale * scale * camera.a + 1
+                    return CGRect(origin: screen, size: .zero).insetBy(dx: -radius, dy: -radius)
+                }
+                Self.fenceRing(at: point, avoiding: caps).fill(GameTheme.gold)
                 Text("직접 장외").font(.caption.bold()).foregroundStyle(GameTheme.paper)
                     .padding(.horizontal,4).padding(.vertical,2).background(GameTheme.navy).fixedSize()
                     .position(x:min(geometry.size.width-36,max(36,point.x)),y:max(12,point.y-24))
