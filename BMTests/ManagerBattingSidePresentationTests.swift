@@ -5938,3 +5938,85 @@ extension ManagerBattingSidePresentationTests {
         }
     }
 }
+
+extension ManagerBattingSidePresentationTests {
+    func testRoundingFirstOpensTheIdleFieldersLaneWithoutChangingThePlay() throws {
+        let play = try doubleForCorner()
+        let original = try JSONDecoder().decode(MatchDetailedPlay.self, from: JSONEncoder().encode(play))
+        let index = try XCTUnwrap(play.runners.firstIndex { $0.from == 0 })
+        let first = try XCTUnwrap(play.runners[index].arrival(at: 1))
+        for left in [false, true] {
+            let sprites = FieldReplaySprites(appearance: .creationDefault, jerseyNumber: 24, ownPosition: nil,
+                throwingHand: "right", ownTeamFielding: false, cast: InplayCast(batterLeft: left, battingFinish: .basic))
+            var previous = 0.0
+            for tick in 0...240 {
+                let time = first + Double(tick - 120) / 40
+                let actors = sprites.actors(play, time: time, reduced: false, finished: false)
+                let cover = actors[2], hitter = actors[play.fielders.count + index]
+                XCTAssertEqual(cover.point, FieldNode.sample(play.fielders[2], at: time))
+                let offset = cover.motion.waitingOffset
+                XCTAssertEqual(offset.x, 0)
+                XCTAssertLessThan(abs(offset.y - previous), 2)
+                previous = offset.y
+                if tick == 0 || tick == 240 { XCTAssertEqual(offset, .zero) }
+                guard abs(time - first) <= 0.70 else { continue }
+                XCTAssertEqual(hitter.motion.waitingOffset, .zero)
+                let frame = try XCTUnwrap(hitter.motion.hitRun)
+                for size in [InplayFieldLayout.portrait.sceneSize, InplayFieldLayout.wide.sceneSize] {
+                    let foot = frame.foot(at: hitter.point, size: size)
+                    let defense = InplayFieldProjection.point(cover.point, size: size)
+                    let unit = InplayFieldProjection.actorScale(cover.point, size: size)
+                    let runnerScale = InplayFieldProjection.actorScale(hitter.point, size: size)
+                    XCTAssertGreaterThan(foot.y - (defense.y + offset.y * unit), 36 * runnerScale)
+                    if tick == 120 {
+                        let bag = InplayFieldProjection.point(DetailedFieldRules.bases[1], size: size)
+                        XCTAssertEqual(foot.x, bag.x, accuracy: 0.00001)
+                        XCTAssertEqual(foot.y, bag.y, accuracy: 0.00001)
+                    }
+                }
+            }
+            let seek = sprites.actors(play, time: first, reduced: true, finished: false)
+            XCTAssertLessThan(seek[2].motion.waitingOffset.y, 0)
+        }
+        XCTAssertEqual(play, original)
+        try play.validate()
+    }
+
+    func testFirstBaseGloveKeepsItsRecordedLaneForThrowsAndTags() throws {
+        let sprites = FieldReplaySprites(appearance: .creationDefault, jerseyNumber: 4, ownPosition: nil,
+            throwingHand: "right", ownTeamFielding: true)
+        let plays = try [FieldVerificationScenario.single.make(), FieldVerificationScenario.groundOut.make(),
+                         FieldVerificationScenario.doublePlay.make(), runningPlay(.pickoff), runningPlay(.rundown), clubTag()]
+        for play in plays {
+            for t in [play.pickupAt, play.releaseAt, play.ballAt, play.controlAt] {
+                let cover = sprites.actors(play, time: t, reduced: false, finished: false)[2]
+                XCTAssertEqual(cover.motion.waitingOffset, .zero)
+            }
+        }
+    }
+
+    func testSideStrideRevealsTheRecoveringCleatPastThePlantedShin() throws {
+        // Check the exposed toe outside the near leg in the 160 × 144 run tiles.
+        for cut in [0, 4] {
+            var look = PlayerAppearance.creationDefault.wearing(teamID: "pro-stars")
+            look.hairStyle = cut
+            for left in [false, true] {
+                for index in [46, 62, 93] {
+                    let pose = HitRunFrame(left: left, index: index)
+                    let art = try XCTUnwrap(HitRunArt.resolve(pose, appearance: look, number: 24))
+                    let image = try XCTUnwrap(art.image.cgImage)
+                    let data = try XCTUnwrap(image.dataProvider?.data)
+                    let bytes = try XCTUnwrap(CFDataGetBytePtr(data))
+                    let toe = index == 93 ? 62...70 : 91...99
+                    var visible = 0
+                    for y in 118...125 {
+                        for x in toe where bytes[y * image.bytesPerRow + x * 4 + 3] > 127 {
+                            visible += 1
+                        }
+                    }
+                    XCTAssertGreaterThanOrEqual(visible, 24, "stride \(index)")
+                }
+            }
+        }
+    }
+}

@@ -3083,6 +3083,19 @@ private struct InplayGraphicOverlay<Content:View>:View {
         }
         for (index, runner) in play.runners.enumerated() {
             var display=FieldSpriteAnimation.runner(runner,play:play,time:time,reduced:reduced)
+            // A runner rounding first crosses the idle first baseman in projection.
+            // Move only the artwork and shadow. The bag, glove contacts and route stay fixed.
+            if runner.from == 0, runner.destination > 1, play.hitBases >= 2,
+               play.fielder != 2, play.receiver != 2, play.relay?.fielder != 2,
+               play.secondThrow == nil, play.targetBase != 1, routes[2] == nil,
+               play.misplay == nil, play.special == nil, play.appeal == nil,
+               actors.indices.contains(2) {
+                let bag = DetailedFieldRules.bases[1]
+                let approach = (18 - display.point.distance(to: bag)) / 10
+                let nearby = (22 - actors[2].point.distance(to: bag)) / 10
+                let step = max(0, min(1, approach, nearby))
+                actors[2].motion.waitingOffset.y = -38 * step * step * (3 - 2 * step)
+            }
             // Draw the runner on the outside corner while a nearby infielder
             // covers the bag. Fade the offset over the recorded first strides.
             if play.runners.count >= 3, play.fly?.caught == true, play.targetRunner != nil,
