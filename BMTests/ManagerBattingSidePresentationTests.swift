@@ -6203,3 +6203,138 @@ extension ManagerBattingSidePresentationTests {
         }
     }
 }
+
+extension ManagerBattingSidePresentationTests {
+    func testRelayLeadKeepsTheNextGloveAndBallInBothLayouts() throws {
+        for scenario in [FieldVerificationScenario.deepGap, .relay, .tagUp, .doublePlay] {
+            let play = try scenario.make()
+            let original = play
+            for layout in [InplayFieldLayout.portrait, .wide] {
+                let size = layout.sceneSize
+                let view = CGRect(origin: .zero, size: size).insetBy(dx: -0.01, dy: -0.01)
+                for pass in FieldSpriteAnimation.throwsIn(play) {
+                    let target = InplayFieldProjection.point(FieldNode.sample(play.ball, at: pass.receivedAt), size: size)
+                    var last: CGPoint?
+                    for i in 0...60 {
+                        let t = pass.releaseAt + (pass.receivedAt - pass.releaseAt) * Double(i) / 60
+                        let ground = InplayFieldProjection.point(FieldNode.sample(play.ball, at: t), size: size)
+                        let ball = FieldBallPresentation.point(play, time: t, size: size, leftIndex: nil)
+                        let transform = InplayFairCamera.live.field(play, time: t, end: play.duration,
+                                                                    size: size, ball: ball, ground: ground)
+                        if play.secondThrow != nil { XCTAssertTrue(transform.isIdentity) }
+                        let glove = CGPoint(x: target.x, y: target.y - 16).applying(transform)
+                        XCTAssertTrue(view.contains(glove))
+                        XCTAssertTrue(view.contains(ball.applying(transform)))
+                        if let last {
+                            XCTAssertLessThan(hypot(glove.x - last.x, glove.y - last.y), size.height * 0.05)
+                        }
+                        last = glove
+                    }
+                }
+            }
+            XCTAssertEqual(play, original)
+        }
+    }
+
+    func testTagUpReadsCatchBeforeTheBreakAndHeldRunnersStayOnBase() throws {
+        for play in [try trafficPlay(), try FieldVerificationScenario.relay.make()] {
+            let lead = try XCTUnwrap(play.runners.first { $0.from == 3 })
+            let t = play.flight - 0.25
+            let read = FieldSpriteAnimation.runner(lead, play: play, time: t)
+            XCTAssertGreaterThan(read.motion.runnerCompression, 0.15)
+            XCTAssertEqual(read.point, DetailedFieldRules.bases[3])
+            XCTAssertNil(read.motion.runnerStride)
+            let still = FieldSpriteAnimation.runner(lead, play: play, time: t, reduced: true)
+            XCTAssertEqual(still.motion.runnerCompression, 0.10, accuracy: 0.0001)
+            let start = try XCTUnwrap(lead.nodes.dropLast().last?.at)
+            XCTAssertGreaterThanOrEqual(start, play.flight)
+            XCTAssertEqual(FieldSpriteAnimation.runner(lead, play: play, time: start).motion.runnerPose, .accelerate)
+            for held in play.runners where held.from > 0 && held.from == held.destination {
+                let frame = FieldSpriteAnimation.runner(held, play: play, time: t)
+                XCTAssertLessThan(frame.motion.runnerCompression, read.motion.runnerCompression)
+                XCTAssertEqual(frame.point, DetailedFieldRules.bases[held.from])
+                XCTAssertNil(frame.motion.breakFrame)
+            }
+        }
+    }
+
+    func testOffBallFieldersTrackBothThrowsWithoutTakingPossession() throws {
+        let play = try FieldVerificationScenario.relay.make()
+        let sprites = FieldReplaySprites(appearance: .creationDefault, jerseyNumber: 24,
+                                         ownPosition: nil, throwingHand: "right", ownTeamFielding: false)
+        let passes = FieldSpriteAnimation.throwsIn(play)
+        XCTAssertEqual(passes.count, 2)
+        let replay = InplayReplay.field(play)
+        let actors = replay.actorSampler(sprites, backupRoutes: replay.backupRoutes)
+        for pass in passes {
+            let t = pass.releaseAt + 0.21
+            let cast = actors(t, false, false)
+            let watch = cast[2]
+            XCTAssertNotNil(watch.motion.supportLift)
+            XCTAssertNil(actors(t, true, false)[2].motion.supportLift)
+            XCTAssertNil(actors(t, false, true)[2].motion.supportLift)
+            XCTAssertFalse(watch.motion.willThrow)
+            XCTAssertFalse(watch.motion.ballInThrowingHand)
+            XCTAssertEqual(watch.motion.baseReceive, .none)
+            XCTAssertEqual(watch.point, FieldNode.sample(play.fielders[2], at: t))
+            let end = actors(pass.receivedAt, false, false)
+            let target = FieldNode.sample(play.ball, at: pass.receivedAt)
+            XCTAssertEqual(end[2].motion.facing, FieldFacing.direction(dx: target.x - watch.point.x,
+                                                                       dy: target.y - watch.point.y))
+            XCTAssertEqual(FieldSpriteAnimation.ballContact(play, time: pass.receivedAt, leftIndex: nil)?.index,
+                           pass.receiver)
+            XCTAssertEqual(actors(t, false, false)[2].motion.facing, watch.motion.facing)
+        }
+    }
+}
+
+extension ManagerBattingSidePresentationTests {
+    func testStraightThrowPastSecondBasemanProtectsHisFaceAfterCleanAndMissedGrounders() throws {
+        let sprites = FieldReplaySprites(appearance: .creationDefault, jerseyNumber: 27, ownPosition: "SS",
+                                         throwingHand: "right", ownTeamFielding: true)
+        for scenario in [FieldVerificationScenario.groundOut, .fieldError] {
+            let play = try scenario.make()
+            let original = play
+            XCTAssertEqual(play.receiver, 2)
+            let replay = InplayReplay.field(play)
+            let sample = replay.actorSampler(sprites, backupRoutes: replay.backupRoutes)
+            for size in [InplayFieldLayout.portrait.sceneSize, InplayFieldLayout.wide.sceneSize] {
+                for reduced in [false, true] {
+                    var crossings = 0
+                    for i in 0...150 {
+                        let t = play.releaseAt + (play.ballAt - play.releaseAt) * Double(i) / 150
+                        let cast = sample(t, reduced, false)
+                        let ball = replay.ballPoint(time: t, size: size, leftIndex: nil, swingLeft: nil)
+                        let second = cast[3]
+                        let foot = InplayFieldProjection.point(second.point, size: size)
+                        let unit = InplayFieldProjection.actorScale(second.point, size: size)
+                        let x = (foot.x - ball.x) / unit + second.motion.waitingOffset.x
+                        let y = (foot.y - ball.y) / unit + second.motion.waitingOffset.y
+                        if i == 75 {
+                            let face = CGPoint(x: foot.x + second.motion.waitingOffset.x * unit,
+                                               y: foot.y + (second.motion.waitingOffset.y - 16) * unit)
+                            let look = InplayBallLook.frame(replay, at: t, size: size, ball: face,
+                                actors: cast, leftIndex: nil, swingLeft: nil, reduced: reduced)
+                            XCTAssertEqual(look.arc, 0)
+                            XCTAssertLessThan(look.diameter, 2 * max(0.8, min(size.width, size.height) / 400))
+                        }
+                        guard abs(x) < 5, (8...21).contains(y) else { continue }
+                        crossings += 1
+                        let look = InplayBallLook.frame(replay, at: t, size: size, ball: ball,
+                            actors: cast, leftIndex: nil, swingLeft: nil, reduced: reduced)
+                        XCTAssertEqual(look.ground, InplayFieldProjection.point(FieldNode.sample(play.ball, at: t), size: size))
+                        XCTAssertEqual(look.arc, 0)
+                        XCTAssertTrue(look.strokes.isEmpty)
+                        let scale = max(0.8, min(size.width, size.height) / 400)
+                        XCTAssertEqual(look.diameter, 1.95 * scale, accuracy: 0.001)
+                        let away = InplayBallLook.frame(replay, at: t, size: size, ball: .zero,
+                            actors: cast, leftIndex: nil, swingLeft: nil, reduced: reduced)
+                        XCTAssertGreaterThan(away.diameter, 7 * scale)
+                    }
+                    if size.height > size.width { XCTAssertGreaterThan(crossings, 0) }
+                }
+            }
+            XCTAssertEqual(play, original)
+        }
+    }
+}

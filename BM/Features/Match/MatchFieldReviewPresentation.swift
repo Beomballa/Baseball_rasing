@@ -187,9 +187,37 @@ import SwiftUI
                 overlap = max(overlap, 1 - distance / (28 * scale + 9))
             }
         }
+        // A straight throw to first can pass in front of a bystander even
+        // after a bobble. Dim the wake separately as it follows the ball.
+        var trailOverlap = 0.0
+        if case .field(let play) = replay, play.targetBase == 1,
+           play.battedBall?.kind == .ground, play.secondThrow == nil, play.relay == nil,
+           play.runningEvent == nil, play.pitchEvent == nil, play.special == nil, play.appeal == nil,
+           time >= play.releaseAt, time < play.ballAt {
+            let thrower = play.misplay?.recoverer ?? play.fielder
+            for (index, actor) in actors.prefix(9).enumerated() where index != thrower && index != play.receiver {
+                let foot = InplayFieldProjection.point(actor.point, size: size)
+                let unit = InplayFieldProjection.actorScale(actor.point, size: size)
+                let shift = actor.motion.waitingOffset
+                func cover(_ center: CGPoint) -> Double {
+                    let x = (foot.x - center.x) / unit + shift.x
+                    let y = (foot.y - center.y) / unit + shift.y
+                    // The cap drops with the knees as a supporting fielder leans in.
+                    let distance = hypot(x, y - min(19, max(12, y)))
+                    let near = min(1, max(0, (17 - distance) / 9))
+                    return near * near * (3 - 2 * near)
+                }
+                faceOverlap = max(faceOverlap, cover(ball))
+                for point in path.dropLast() {
+                    trailOverlap = max(trailOverlap, cover(point))
+                }
+            }
+            markerOverlap = max(markerOverlap, faceOverlap)
+        }
         return Self(size: size, ball: ball, ground: ground, path: path, overlap: overlap,
                     remaining: (span?.upperBound ?? time) - time, reduced: reduced, shadowTime: shadowEnd - time,
-                    pocket: pocket, outfieldOverlap: outfieldOverlap, markerOverlap: markerOverlap, faceOverlap: faceOverlap)
+                    pocket: pocket, outfieldOverlap: outfieldOverlap, markerOverlap: markerOverlap,
+                    faceOverlap: faceOverlap, trailOverlap: trailOverlap)
     }
 
     init(size: CGSize, ball: CGPoint, ground: CGPoint, path: [CGPoint], overlap: Double = 0,

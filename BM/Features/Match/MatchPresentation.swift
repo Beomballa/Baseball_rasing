@@ -1714,6 +1714,26 @@ enum FieldSpriteAnimation {
         if let second=play.secondThrow {events.append(.init(fielder:play.receiver,caughtAt:play.ballAt,releaseAt:second.releaseAt,receivedAt:second.ballAt,receiver:second.receiver))}
         return events
     }
+    // Only off-ball defenders use this turn. Keep the planted feet and the
+    // glove of the actual receiver on their original animation tracks.
+    static func followThrow(_ motion: inout FieldSpriteMotion, from stop: FieldNode, at time: Double,
+                            play: MatchDetailedPlay, throwsInPlay: [ThrowEvent]) {
+        guard time > stop.at else { return }
+        for pass in throwsInPlay {
+            guard stop.at < pass.receivedAt else { continue }
+            let start = max(stop.at, pass.releaseAt)
+            guard time > start else { break }
+            let target = FieldNode.sample(play.ball, at: pass.receivedAt)
+            let heading = FieldFacing.direction(dx: target.x - stop.point.x, dy: target.y - stop.point.y)
+            let age = time - start
+            let duration = min(0.42, max(0.20, pass.receivedAt - start))
+            motion.facing = .turn(from: motion.facing, to: heading, fraction: age / duration)
+            if age < duration, motion.supportLift == nil {
+                motion.supportLift = 1.0 / 3 - 0.30 * sin(.pi * age / duration)
+            }
+        }
+    }
+
     static func travel(_ nodes:[FieldNode],time:Double) -> FieldSpriteMotion {
         var last:FieldFacing = .south
         for index in nodes.indices.dropFirst() {
@@ -1845,9 +1865,16 @@ enum FieldSpriteAnimation {
     // planted while the lead runner loads for the break and the throw comes in.
     private static func readPlay(_ play: MatchDetailedPlay, runner: DetailedRunner, time: Double,
                                  first: RunnerLeg?, stance: inout FieldSpriteMotion) {
-        guard play.runners.count >= 3, play.runningEvent == nil, play.misplay == nil,
-              play.special == nil, play.appeal == nil, play.pitchEvent == nil,
-              play.review?.ruling == nil, (play.outsBefore ?? 2) < 2 else { return }
+        guard play.runningEvent == nil, play.misplay == nil, play.special == nil,
+              play.appeal == nil, play.pitchEvent == nil, play.review?.ruling == nil,
+              (play.outsBefore ?? 2) < 2 else { return }
+        // Read the catch over the planted foot. A held runner stays shallower
+        // and never acquires a stride or a departure that was not recorded.
+        if play.fly?.caught == true, play.targetRunner != nil, play.flight > 0,
+           time < play.flight, time > play.flight - 0.50 {
+            let load = sin(.pi * (play.flight - time) / min(play.flight, 0.50))
+            stance.runnerCompression += (first == nil ? 0.04 : 0.08) * load * load
+        }
         let bag = DetailedFieldRules.bases[runner.from]
         if let first {
             let start = max(play.fly?.caught == true ? play.flight : 0, first.0.at - 0.26)
@@ -1859,9 +1886,17 @@ enum FieldSpriteAnimation {
             stance.runnerCompression += 0.08 * sin(.pi * p)
         } else if runner.destination == runner.from, !runner.out,
                   play.targetRunner != nil, play.releaseAt > play.pickupAt, time >= play.pickupAt {
-            let from = FieldNode.sample(play.ball, at: play.pickupAt)
-            let to = FieldNode.sample(play.ball, at: play.ballAt)
-            let p = min(1, max(0, (time - play.releaseAt) / max(0.01, play.ballAt - play.releaseAt)))
+            let release: Double, arrival: Double
+            if let relay = play.relay, time >= relay.receiveAt {
+                release = relay.releaseAt
+                arrival = play.ballAt
+            } else {
+                release = play.releaseAt
+                arrival = play.relay?.receiveAt ?? play.ballAt
+            }
+            let from = FieldNode.sample(play.ball, at: release)
+            let to = FieldNode.sample(play.ball, at: arrival)
+            let p = min(1, max(0, (time - release) / max(0.01, arrival - release)))
             let watch = FieldFacing.direction(dx: from.x - bag.x, dy: from.y - bag.y)
             let receive = FieldFacing.direction(dx: to.x - bag.x, dy: to.y - bag.y)
             stance.facing = .turn(from: watch, to: receive, fraction: p)
@@ -3055,6 +3090,17 @@ private struct InplayGraphicOverlay<Content:View>:View {
                play.battedBall != nil, play.special == nil, play.pitchEvent == nil,
                play.runningEvent == nil, play.appeal == nil, play.review?.ruling?.kind != .foul {
                 backup.support(&motion, at: time)
+            }
+            if !reduced, !finished, index >= 2, play.battedBall != nil,
+               play.misplay == nil, play.special == nil, play.appeal == nil,
+               play.runningEvent == nil, play.pitchEvent == nil, play.review?.ruling == nil,
+               time > play.releaseAt, motion.stage == .ready, let stop = nodes.last,
+               motion.defense == nil, motion.exchange == nil, motion.bagPose == nil,
+               motion.baseReceive == .none, !motion.awaitingTransfer,
+               backup?.coversBag != true, index != play.fielder, index != play.receiver,
+               index != play.relay?.fielder, index != play.secondThrow?.receiver {
+                FieldSpriteAnimation.followThrow(&motion, from: stop, at: time,
+                                                 play: play, throwsInPlay: throwsInPlay)
             }
             // The throwing arm has already finished. Settle the glove and
             // turn to the final receiver only after the next throw is underway.
@@ -4780,6 +4826,39 @@ enum InplayFairCamera {
         ease(1 + (time - start) / lead) * ease(1 + (end - time) / tail)
     }
 
+    // Frame the receiving glove before the ball reaches it. Use only the
+    // current leg, so the cutoff never pans straight through to home.
+    private static func leadThrow(_ play: MatchDetailedPlay, time: Double, size: CGSize,
+                                  focus: inout CGPoint, keep: inout CGRect) {
+        guard play.misplay == nil, play.releaseAt > play.pickupAt,
+              play.ballAt > play.releaseAt, time < play.ballAt + 0.26 else { return }
+        let release: Double, receive: Double, start: Double, target: FieldPoint
+        if let relay = play.relay, time < relay.receiveAt {
+            start = play.pickupAt
+            release = play.releaseAt
+            receive = relay.receiveAt
+            target = relay.point
+        } else {
+            start = play.relay?.receiveAt ?? play.pickupAt
+            release = play.relay?.releaseAt ?? play.releaseAt
+            receive = play.ballAt
+            target = FieldNode.sample(play.ball, at: receive)
+        }
+        guard time > start, receive > release else { return }
+        let foot = InplayFieldProjection.point(target, size: size)
+        let next = CGPoint(x: foot.x, y: foot.y - 16)
+        let open = ease((time - start) / max(0.24, release - start))
+        let progress = ease((time - release) / (receive - release))
+        let lead = open * (1 - progress) * 0.48
+        let reserve = open * (1 - ease((time - receive) / 0.26))
+        let window = playerBounds(foot)
+        keep = keep.union(CGRect(x: focus.x + (window.minX - focus.x) * reserve,
+                                 y: focus.y + (window.minY - focus.y) * reserve,
+                                 width: window.width * reserve, height: window.height * reserve))
+        focus.x += (next.x - focus.x) * lead
+        focus.y += (next.y - focus.y) * lead
+    }
+
     func homeRun(time: Double, flight: Double, size: CGSize, ball: CGPoint) -> CGAffineTransform {
         guard self != .fixed, time > 0.52, time < flight + 0.85 else { return .identity }
         let tracking = Self.ease((time - 0.52) / 1.05) * Self.ease((flight + 0.85 - time) / 0.85)
@@ -4815,7 +4894,9 @@ enum InplayFairCamera {
             let weight = Self.hold(time, from: play.ballAt, through: second.controlAt, lead: 0.72, tail: 0.50)
             let pivot = InplayFieldProjection.point(DetailedFieldRules.bases[2], size: size)
             let first = InplayFieldProjection.point(DetailedFieldRules.bases[1], size: size)
-            let move = Self.ease((time - second.releaseAt) / max(0.01, second.ballAt - second.releaseAt))
+            // Only the replay pans during a pivot. The live shot keeps the entire infield.
+            let start = max(play.ballAt, second.releaseAt - 0.23)
+            let move = Self.ease((time - start) / max(0.01, second.ballAt - start))
             let center = CGPoint(x: pivot.x + (first.x - pivot.x) * move, y: pivot.y + (first.y - pivot.y) * move)
             let keep = Self.playerBounds(pivot).union(Self.playerBounds(first))
                 .union(CGRect(origin: ball, size: .zero).insetBy(dx: -10, dy: -10))
@@ -4871,6 +4952,7 @@ enum InplayFairCamera {
             focus.x += (foot.x - focus.x) * handoff
             focus.y += (foot.y - 16 - focus.y) * handoff
             amount += 0.14 * handoff
+            Self.leadThrow(play, time: time, size: size, focus: &focus, keep: &keep)
             keep = keep.union(defenseCoverage)
             if let relay = play.relay {
                 let transfer = Self.hold(time, from: relay.receiveAt, through: relay.releaseAt, lead: 0.75, tail: 0.74)
