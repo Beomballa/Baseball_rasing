@@ -6127,3 +6127,79 @@ extension ManagerBattingSidePresentationTests {
         }
     }
 }
+
+extension ManagerBattingSidePresentationTests {
+    func testLoadedFlyHoldsThePlateBackupAndBothCornersThroughTheDirectThrow() async throws {
+        let play = try trafficPlay()
+        XCTAssertNil(play.relay)
+        let replay = InplayReplay.field(play)
+        let routes = replay.backupRoutes
+        XCTAssertNotNil(routes[0])
+        let sprites = FieldReplaySprites(appearance: .creationDefault, jerseyNumber: 24,
+                                         ownPosition: nil, throwingHand: "right", ownTeamFielding: false)
+        for layout in [InplayFieldLayout.portrait, .wide] {
+            let requests = await sprites.timelineRequests(for: replay, layout: layout, backupRoutes: routes)
+            let art = await FieldRasterArt.prepare(try XCTUnwrap(requests))
+            let scene = InplayFieldScene(replay: replay, sprites: sprites, prepared: try XCTUnwrap(art),
+                scoreText: "0 : 0", stadium: .init(homeTeamID: "kbo-3"), backupRoutes: routes,
+                layout: layout, hasInningBoard: true)
+            await scene.preload()
+            scene.setCamera(.live)
+            let field = CGRect(origin: .zero, size: scene.size).insetBy(dx: -0.01, dy: -0.01)
+            for t in stride(from: 0.0, through: play.controlAt, by: 1.0 / 30) {
+                scene.display(time: t, finished: false)
+                for foot in scene.actorPositions.prefix(2) {
+                    let rect = CGRect(x: foot.x - 18, y: scene.size.height - foot.y - 43, width: 36, height: 54)
+                    XCTAssertTrue(field.contains(rect.applying(scene.fieldTransform)), "time \(t)")
+                }
+            }
+            let actors = sprites.actors(play, time: play.flight, reduced: false, finished: false)
+            for corner in [2, 4] {
+                XCTAssertEqual(actors[corner].point, FieldNode.sample(play.fielders[corner], at: play.flight))
+                XCTAssertLessThan(actors[corner].motion.waitingOffset.y, 0)
+            }
+            XCTAssertEqual(actors[play.receiver].motion.waitingOffset, .zero)
+            XCTAssertEqual(actors[play.fielder].motion.waitingOffset, .zero)
+        }
+    }
+
+    func testTripleAndRecoveredGrounderKeepBothPlayersReadableOnTheSavedBag() throws {
+        let triple = DetailedFieldRules.resolve(half: 0, order: 0, landing: .init(x: -63, y: 88), flight: 4,
+            runners: [nil, nil, nil], batter: .init(speed: 100), outs: 0, stats: nil,
+            defending: false, ownBatter: true, doublePlayEnabled: true, relayEnabled: true, continuationEnabled: true)
+        try triple.validate()
+        XCTAssertEqual(triple.hitBases, 3)
+        let sprites = FieldReplaySprites(appearance: .creationDefault, jerseyNumber: 24,
+                                         ownPosition: nil, throwingHand: "right", ownTeamFielding: false)
+        for play in [triple, try FieldVerificationScenario.fieldError.make()] {
+            let runner = try XCTUnwrap(play.runners.first)
+            for reduced in [false, true] {
+                for time in [runner.arrival, play.controlAt, play.duration] {
+                    let cast = sprites.actors(play, time: time, reduced: reduced, finished: time == play.duration)
+                    let batter = try XCTUnwrap(cast.last)
+                    XCTAssertEqual(cast[play.receiver].motion.waitingOffset, .zero)
+                    XCTAssertEqual(cast[play.receiver].point, FieldNode.sample(play.fielders[play.receiver], at: time))
+                    if time == runner.arrival { XCTAssertEqual(batter.point, DetailedFieldRules.bases[runner.destination]) }
+                    for layout in [InplayFieldLayout.wide, .portrait] {
+                        let size = layout.sceneSize
+                        let offset = InplayFieldProjection.runnerOffset(batter, size: size)
+                        XCTAssertGreaterThan(offset.x, 8 * InplayFieldProjection.actorScale(batter.point, size: size))
+                        if runner.destination == 3 {
+                            let badge = FieldReplayPresentation.hitSafeLayout(base: 3, size: size).badge
+                            let foot = InplayFieldProjection.point(batter.point, size: size)
+                            XCTAssertLessThan(badge.maxY, foot.y - 25 * InplayFieldProjection.actorScale(batter.point, size: size))
+                            XCTAssertTrue(CGRect(origin: .zero, size: size).contains(badge))
+                            for defender in cast.prefix(9) {
+                                let root = InplayFieldProjection.point(defender.point, size: size)
+                                let scale = InplayFieldProjection.actorScale(defender.point, size: size)
+                                let body = CGRect(x: root.x - 7 * scale, y: root.y - 24 * scale,
+                                                  width: 14 * scale, height: 24 * scale)
+                                XCTAssertFalse(badge.intersects(body))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
