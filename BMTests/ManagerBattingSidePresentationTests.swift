@@ -6098,3 +6098,32 @@ extension ManagerBattingSidePresentationTests {
         }
     }
 }
+
+extension ManagerBattingSidePresentationTests {
+    func testInlineFoulReceiptRendersBothModeSizesInItsOwnEnvironment() throws {
+        let identity = InplayIdentity(id: "foul-card", appearance: .creationDefault.wearing(teamID: "pro-stars"), number: 24)
+        let hitter = PlateChange.Hitter(identity: identity, name: "", side: .right)
+        // Exercise the inline card itself, not the next-batter overlay that wraps it.
+        for size in [CGSize(width: 116, height: 40), CGSize(width: 138, height: 54)] {
+            func render(_ age: Double) throws -> UIImage {
+                let card = PlatePreview(hitter: hitter, kind: .reset, age: age).card
+                return try replayBitmap(card.frame(width: size.width, height: size.height), scale: 2)
+            }
+            let visible = try render(InplayFoulTrace.hold / 2)
+            let expired = try render(InplayFoulTrace.hold)
+            let image = try XCTUnwrap(visible.cgImage)
+            XCTAssertEqual(image.width, Int(size.width * 2))
+            XCTAssertEqual(image.height, Int(size.height * 2))
+            let pixels = try XCTUnwrap(image.dataProvider?.data)
+            let cleared = try XCTUnwrap(expired.cgImage?.dataProvider?.data)
+            // The CPU target is premultiplied BGRA. Check the interior and its removal.
+            let center = image.bytesPerRow * (image.height / 2) + (image.width / 2) * 4 + 3
+            XCTAssertEqual(CFDataGetBytePtr(pixels)[center], 255)
+            XCTAssertEqual(CFDataGetBytePtr(cleared)[center], 0)
+            let shot = XCTAttachment(image: visible)
+            shot.name = "inline-foul-\(Int(size.width))"
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+    }
+}

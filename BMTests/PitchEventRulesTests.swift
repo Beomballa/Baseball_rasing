@@ -615,7 +615,10 @@ import SpriteKit
         func size(_ view: some View, width: CGFloat) throws -> CGSize {
             let renderer = ImageRenderer(content: view)
             renderer.proposedSize = ProposedViewSize(width: width, height: nil)
-            return try XCTUnwrap(renderer.uiImage).size
+            // This assertion needs the proposed view's layout, not a shared image surface.
+            var measured: CGSize?
+            renderer.render(rasterizationScale: 1) { size, _ in measured = size }
+            return try XCTUnwrap(measured)
         }
         let count = PitchJudgmentToast(title: "스트라이크 0 → 1", detail: "파울 · 같은 타자 · 타석 계속")
         let row = FoulReceiptRow(label: count) { Color.blue.frame(width: 138, height: 54) }

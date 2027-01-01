@@ -663,7 +663,6 @@ struct PlatePreview: View {
     let hitter: PlateChange.Hitter
     let kind: Kind
     let age: Double
-    @Environment(\.accessibilityReduceMotion) private var reduced
 
     init(hitter: PlateChange.Hitter, kind: Kind, age: Double) {
         self.hitter = hitter
@@ -716,7 +715,19 @@ struct PlatePreview: View {
         .accessibilityHidden(true)
     }
 
-    var card: some View {
+    // Both foul footers mount the card directly, without mounting the overlay.
+    var card: some View { Card(preview: self) }
+
+    private struct Card: View {
+        let preview: PlatePreview
+        @Environment(\.accessibilityReduceMotion) private var reduced
+
+        var body: some View {
+            preview.content(reduced: reduced)
+        }
+    }
+
+    private func content(reduced: Bool) -> some View {
         GeometryReader { proxy in
             let time = kind == .next ? 0.60 : InplayFoulTrace.hold
             if !reduced, age >= 0, age < time, ReactionArt.turf.count == 5 {
