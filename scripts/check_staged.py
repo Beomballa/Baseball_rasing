@@ -41,7 +41,7 @@ ART_HASHES.update({
     'BM/Resources/MatchArt/ballpark-v1.png': '10a752368797b8b1c5ee975508ab6a7c9a0f23d23c87866d02eca6be28f1675b',
     'BM/Resources/MatchArt/reaction-poses-v1.png': '96c663733c2b8fe905a8ccfbd4dfee8b4a60161da508e492ebddae4896108df6',
     'BM/Resources/MatchArt/reaction-turf-v1.png': '41a9fa2ec33367790ee85553102fff2b4bd303efa5a368b8f4cddb4dd448479c',
-    'BM/Resources/MatchArt/batter-inplay-v09.png': 'ed5b017fee2a40d60496174d1acaed060382c69307314a25fbc09af78d395b06',
+    'BM/Resources/MatchArt/batter-inplay-v09.png': '88d1ce7bcf96ebf6efa15298847b6e5589b14d178558c1d793c42c7b85300f61',
     'BM/Resources/MatchArt/batter-bunt-exit.png': '720301b9644c8c387daa830af95c7efec333086d1887e479d7876a1b9e8bc714',
     'BM/Resources/MatchArt/opponent-batter-turn.png': '4858ea81b9e1daf20f2530a32968e62c4950c51da002d6ef4d59e5ce5fa416d4',
     'BM/Resources/MatchArt/batter-finish-a.png': 'ffd903f572fac646c78ffa66e28eaa7afbf13998eeb298cb3cefc661f52f3c10',
@@ -74,7 +74,7 @@ ART_HASHES.update({
     'BM/Resources/MatchArt/runner-duels-v1.json': 'f4ee4e04b01a7682c63ce4922dcc4379b3eecdfb652b1d833ac042a2eb9bba65',
     'BM/Resources/MatchArt/defense-battery-v1.json': '83b0727f3ef0143e0ef3fe734813c1448f8f2f4e7795647e11da59e330146a23',
     'BM/Resources/MatchArt/defense-ready-v1.json': '85bdefa5ee14e1b7c5f3c4845355201c3fdf0ede1363c9b8a91ee87474426ae8',
-    'BM/Resources/MatchArt/defense-five-v1.json': 'd7811631f64be5522b3cbd003e3d39aa61dee6d1dd51aaabab4ad633c870ce89',
+    'BM/Resources/MatchArt/defense-five-v1.json': '22ac7e5a71ea9c5f57cdff1d6a1d5923d1172e2f03d57d23f1a1ce3203dbd323',
     'BM/Resources/MatchArt/defense-pursuit-v1.png': '6a2256fafc3972885cf3424bf7442ad221666948b5f057e34929a8b0fd44c55c',
     'BM/Resources/MatchArt/fielder-plant-v1.png': '683269c698c438069ab1a356ef3a2d1a674efa53f30ae3a3d1569c79de2c3395',
     'BM/Resources/MatchArt/runner-stride-v1.png': '1870a227bf90ffd86278ac34a81d24773ed89c779f6c7aee1d4022a30ca120df',
@@ -82,7 +82,7 @@ ART_HASHES.update({
     'BM/Resources/MatchArt/runner-duels-v1.png': 'ae86f35106e8bc92ea8cca65eae1647d9ebb1935f7bd1c4088da08beef75593e',
     'BM/Resources/MatchArt/defense-battery-v1.png': '3082b449ed1b0e67d352367c46c654d5c35f45ea73c084f05d7b6805423c42d1',
     'BM/Resources/MatchArt/defense-ready-v1.png': '44f6974628bfa394939a0629389be946a3dd48ee7127e8a96d590084b25c8972',
-    'BM/Resources/MatchArt/defense-five-v1.png': 'dc93b26cf1395e742bea3e960ddd3aae92cd367663b77c0ac5223243335c2f8a',
+    'BM/Resources/MatchArt/defense-five-v1.png': '3a135ea027d9944a9e590c7050948f2ff9e1eb1e178aac1d4d1588881887b3da',
     'BM/Resources/MatchArt/pitcher-inplay-v7-back.png': 'd9967950dba56affbac8662e218a4983ee39709cfc329682bf932b3ab132c2f4',
     'BM/Resources/MatchArt/pitcher-inplay-v7-front.png': 'ccc558aa1453b89e8a06a88d86c4d76a0376c7be0745ca4623e66fcbe9163d8c',
     'BM/Resources/MatchArt/pitcher-inplay-v7.json': '410a9b46a20b0281f6121ac3e0f0e16ce1e9d3519324f4e4f3cfafeada5a6344',
@@ -786,8 +786,8 @@ ART_HASHES.update({
 
 # Art and contact coordinates for the shared defensive motion sheets.
 ART_HASHES.update({
-    "BM/Resources/MatchArt/defense-motion-v3.json": "4609ecd06a83438166e7b3c84701860ca87544052c65390e01a997dca90af74f",
-    "BM/Resources/MatchArt/defense-transfer-v3.png": "f3b30b774a4d3bea0363dc22b39b41dd7232444010df6ef4b5ebfe51c6ac8411",
+    "BM/Resources/MatchArt/defense-motion-v3.json": "e9a0e16d9afc7d21e6865aacfc75832e88ee223fc4cf381fce5d59f66708bd68",
+    "BM/Resources/MatchArt/defense-transfer-v3.png": "a98528805258feccce09c8ca273966bf5cd0a4388acddb61b97833c3bff3b705",
     "BM/Resources/MatchArt/fielder-core-v3.png": "cd673d733732c47e2a1f491fba42f45ce832ce382db94d16f777948d492f4d8a"
 })
 

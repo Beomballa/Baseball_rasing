@@ -267,29 +267,41 @@ struct HitRunFrame: Equatable {
         }
         // Land on a planted sample at first. Never restart the gait at a corner.
         let strideRate = homeRun || watching ? 1.53 : 2.06
-        let cycles = max(1, ((touch - drop - launch) * strideRate).rounded())
+        let runTime = touch - drop - launch
+        let cycles = max(1, (runTime * strideRate).rounded())
+        let stride = runTime / cycles
         let delta = time - touch
-        // Match the cubic overrun of the foot. Slow to zero without a second push off the bag.
-        let p = motion.arrivalProgress
-        let elapsed = motion.runnerPose == .decelerate ? delta * (1 - p + p * p / 3) : delta
-        // Ease the inside foot through the bag and recover the same cadence on the exit.
-        // The phase at contact and the clock on either side of this step are unchanged.
-        let stepTime = (touch - drop - launch) / (2 * cycles)
-        // Open the torso on the approach step, not after the foot has landed.
-        let approach = min(0.42, 1.6 * stepTime)
-        let window = delta < 0 ? approach : stepTime
-        let corner = runner.destination > 1 ? max(0, 1 - abs(delta) / window) : 0
-        let cadence = elapsed * (1 - 0.42 * corner * corner)
-        // Use the existing inside-foot plant (frame 56) at first. Distribute
-        // the quarter stride across the run, keeping the launch and touch times.
-        let inside = motion.usesFirstBaseLane && !runner.out ? 0.25 : 0.0
-        let phase = cadence * (cycles - inside) / (touch - drop - launch) + 0.09 - inside
-        let step = Int((phase - floor(phase)) * 16)
-        let startFrame: Int
-        let turn = min(0.24, stepTime)
-        if runner.destination > 1 && delta >= -approach { startFrame = delta < turn ? 75 : 91 }
-        else { startFrame = (homeRun || watching) && age > launch + 2 * stepTime ? 59 : 43 }
-        return Self(left: left, index: startFrame + min(15, step), leavingBox: 1, batAge: age < 1.4 ? age : nil)
+        let straight = (homeRun || watching) && age > launch + stride ? 59 : 43
+        func step(_ phase: Double) -> Int {
+            min(15, Int((phase - floor(phase)) * 16))
+        }
+        let frame: Int
+        if runner.destination > 1 {
+            // This strip spans 0.8 of a stride before the plant and half a stride after it.
+            // Fit the straight sections to those two poses even when a slow lap hits the time caps.
+            let approach = min(0.42, 0.8 * stride)
+            let turn = min(0.24, 0.5 * stride)
+            if delta < -approach {
+                let phase = 0.09 + (age - launch) * (cycles - 0.8) / (runTime - approach)
+                frame = straight + step(phase)
+            } else if delta < 0 {
+                frame = 75 + min(9, Int((1 + delta / approach) * 10))
+            } else if delta < turn {
+                // Frame 85 is the inside foot on the recorded first-base touch.
+                frame = 85 + min(5, Int(delta / turn * 6))
+            } else {
+                let phase = 0.09 + 0.5 + (delta - turn) / stride
+                frame = 91 + step(phase)
+            }
+        } else {
+            // Preserve the cubic overrun and inside-foot plant for a run through first.
+            let p = motion.arrivalProgress
+            let elapsed = motion.runnerPose == .decelerate ? delta * (1 - p + p * p / 3) : delta
+            let inside = motion.usesFirstBaseLane && !runner.out ? 0.25 : 0.0
+            let phase = elapsed * (cycles - inside) / runTime + 0.09 - inside
+            frame = straight + step(phase)
+        }
+        return Self(left: left, index: frame, leavingBox: 1, batAge: age < 1.4 ? age : nil)
     }
 
     // Keep both camera paths aligned to the same pivot. Only the rendered foot moves out of the box.

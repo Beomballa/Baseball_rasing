@@ -1116,7 +1116,12 @@ extension ManagerBattingSidePresentationTests {
                             XCTAssertEqual(Set(pixels).count, 3)
                         }
                     } else {
-                        XCTAssertTrue(sprites.allSatisfy { $0 === sprites[0] })
+                        // NSCache may evict the shared pose between forms. Compare what the player sees.
+                        let original = try XCTUnwrap(sprites[0].image.pngData())
+                        for sprite in sprites.dropFirst() {
+                            XCTAssertEqual(try XCTUnwrap(sprite.image.pngData()), original,
+                                           "cut \(cut) left \(left) index \(index)")
+                        }
                     }
                 }
             }
@@ -5821,6 +5826,52 @@ extension ManagerBattingSidePresentationTests {
             XCTAssertGreaterThan(look.ballOpacity, 0.9)
             XCTAssertEqual(look.arc, 0)
             XCTAssertTrue(look.strokes.isEmpty)
+        }
+    }
+}
+
+extension ManagerBattingSidePresentationTests {
+    func testHomeRunJogMeetsTheCornerOnTheSameFeetAtBothSpeedLimits() throws {
+        for speed in [0.0, 60.0, 100.0] {
+            let play = MatchHomeRun(half: 0, order: 0, seed: 42, power: 72, quality: 0.9, directionOffset: 0,
+                                    before: [nil, nil, nil], batter: FieldRunnerProfile(speed: speed, own: true),
+                                    defenderSpeeds: Array(repeating: 60, count: 9))
+            let runner = try XCTUnwrap(play.runners.first { $0.from == 0 })
+            let touch = try XCTUnwrap(runner.arrival(at: 1))
+            for left in [false, true] {
+                for (offset, index) in [(-0.421, 59 + 4), (-0.419, 75), (0, 85), (0.239, 90), (0.241, 91 + 9)] {
+                    let time = touch + offset
+                    let sample = FieldSpriteAnimation.homeRunRunner(runner, time: time, reduced: false)
+                    XCTAssertEqual(sample.point, FieldNode.sample(runner.nodes, at: time))
+                    let frame = HitRunFrame.field(runner, left: left, homeRun: true, time: time,
+                                                  motion: sample.motion, reduced: false)
+                    XCTAssertEqual(frame?.index, index, "speed \(speed) left \(left) offset \(offset)")
+                }
+            }
+        }
+    }
+
+    func testCornerClipPlantsOnceAtRecordedFirstAndSeeksInEitherBox() throws {
+        let play = try doubleForCorner()
+        let runner = try XCTUnwrap(play.runners.first { $0.from == 0 })
+        let touch = try XCTUnwrap(runner.arrival(at: 1))
+        for left in [false, true] {
+            func frame(_ offset: Int) throws -> Int {
+                let time = touch + Double(offset) / 120
+                let motion = FieldSpriteAnimation.runner(runner, play: play, time: time).motion
+                return try XCTUnwrap(HitRunFrame.contactExit(runner, play: play, left: left,
+                    time: time, motion: motion, reduced: false)).index
+            }
+            let offsets = -60...48
+            let frames = try offsets.map(frame)
+            let corner = frames.filter { (75...90).contains($0) }
+            XCTAssertEqual(corner.reduce(into: [Int]()) { if $0.last != $1 { $0.append($1) } }, Array(75...90))
+            XCTAssertEqual(try frame(-1), 84)
+            XCTAssertEqual(try frame(0), 85)
+            XCTAssertEqual(try offsets.reversed().map(frame), Array(frames.reversed()))
+            let motion = FieldSpriteAnimation.runner(runner, play: play, time: touch, reduced: true).motion
+            XCTAssertNil(HitRunFrame.contactExit(runner, play: play, left: left,
+                time: touch, motion: motion, reduced: true))
         }
     }
 }
