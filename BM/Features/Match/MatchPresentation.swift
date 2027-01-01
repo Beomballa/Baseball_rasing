@@ -3081,6 +3081,22 @@ private struct InplayGraphicOverlay<Content:View>:View {
             let kit = uniforms?.defense[index] ?? defenderKit(index, own: own)
             actors.append((point,motion,own,defenseOwn,kit.number,false,index == 1 ? "catcher":"fielder",kit.colors))
         }
+        // A middle infielder can cross behind his partner on the way to a cutoff.
+        // Only the unassigned partner yields. Keep the relay glove on the recorded ball.
+        if let relay = play.relay, relay.fielder == 3 || relay.fielder == 5,
+           actors.indices.contains(5), play.secondThrow == nil, play.misplay == nil,
+           play.special == nil, play.appeal == nil {
+            let partner = relay.fielder == 5 ? 3 : 5
+            if partner != play.fielder, partner != play.receiver, routes[partner] == nil,
+               let stop = play.fielders[partner].last {
+                let gap = actors[partner].point.distance(to: actors[relay.fielder].point)
+                let phase = max(0, min(1, (10 - gap) / 5.5))
+                let step = phase * phase * (3 - 2 * phase)
+                // Choose the side once from the two destinations, even when their paths cross.
+                let depth = relay.point.y >= stop.point.y ? 22.0 : -22.0
+                actors[partner].motion.waitingOffset = CGPoint(x: (partner == 3 ? 7 : -7) * step, y: depth * step)
+            }
+        }
         for (index, runner) in play.runners.enumerated() {
             var display=FieldSpriteAnimation.runner(runner,play:play,time:time,reduced:reduced)
             // A runner rounding first crosses the idle first baseman in projection.

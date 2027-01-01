@@ -407,9 +407,7 @@ extension ManagerBattingSidePresentationTests {
                 context.translateBy(x: 90 - point.x, y: 108 - point.y)
                 _ = sprites.drawHitRun(actor, in: context, size: size)
             }.frame(width: 172, height: 132).background(Color(red: 0.35, green: 0.53, blue: 0.49))
-            let renderer = ImageRenderer(content: canvas)
-            renderer.scale = 3
-            frames.append(try XCTUnwrap(renderer.uiImage))
+            frames.append(try replayBitmap(canvas, scale: 3))
         }
         let format = UIGraphicsImageRendererFormat()
         format.scale = 3
@@ -457,6 +455,23 @@ extension ManagerBattingSidePresentationTests {
         play.version = 5
         play.ball = shot.nodes + play.ball.filter { $0.at > shot.flight }
         return play
+    }
+
+    // Draw the same SwiftUI test frames into CPU memory. The simulator's shared
+    // surface notification path is unsupported during repeated Canvas captures.
+    private func replayBitmap<Content: View>(_ content: Content, scale: CGFloat) throws -> UIImage {
+        let renderer = ImageRenderer(content: content)
+        renderer.scale = scale
+        var output: UIImage?
+        renderer.render(rasterizationScale: scale) { size, draw in
+            let info = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+            guard let bitmap = CGContext(data: nil, width: Int(size.width * scale), height: Int(size.height * scale),
+                bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: info) else { return }
+            bitmap.scaleBy(x: scale, y: scale)
+            draw(bitmap)
+            output = bitmap.makeImage().map { UIImage(cgImage: $0, scale: scale, orientation: .up) }
+        }
+        return try XCTUnwrap(output)
     }
 
     func testFiveDefensiveClipsUseSavedClockAndProjectedContacts() async throws {
@@ -552,9 +567,7 @@ extension ManagerBattingSidePresentationTests {
                     let ballRect = CGRect(x: projected.x - 5, y: projected.y - 5, width: 10, height: 10)
                     context.fill(Path(ellipseIn: ballRect), with: .color(.white))
                 }.frame(width: 192, height: 156).background(Color(red: 0.23, green: 0.49, blue: 0.35))
-                let renderer = ImageRenderer(content: canvas)
-                renderer.scale = 2
-                frames.append(try XCTUnwrap(renderer.uiImage))
+                frames.append(try replayBitmap(canvas, scale: 2))
             }
             let format = UIGraphicsImageRendererFormat()
             format.scale = 2
@@ -6017,6 +6030,71 @@ extension ManagerBattingSidePresentationTests {
                     XCTAssertGreaterThanOrEqual(visible, 24, "stride \(index)")
                 }
             }
+        }
+    }
+}
+
+extension ManagerBattingSidePresentationTests {
+    func testMiddleInfieldYieldsToTheCutoffWithoutMovingTheRelay() throws {
+        let play = try doubleForCorner()
+        let saved = try JSONDecoder().decode(MatchDetailedPlay.self, from: JSONEncoder().encode(play))
+        let relay = try XCTUnwrap(play.relay)
+        XCTAssertEqual(relay.fielder, 5)
+        let hitter = try XCTUnwrap(play.runners.first { $0.from == 0 })
+        let first = try XCTUnwrap(hitter.arrival(at: 1))
+        let replay = InplayReplay.field(play)
+        let routes = replay.backupRoutes
+        XCTAssertNil(routes[3])
+        for fielding in [true, false] {
+            let sprites = FieldReplaySprites(appearance: .creationDefault, jerseyNumber: 24,
+                ownPosition: fielding ? "2B" : nil, throwingHand: "right", ownTeamFielding: fielding)
+            var previous = CGPoint.zero
+            for tick in 0...Int(play.duration * 40) {
+                let time = Double(tick) / 40
+                let actors = replay.actors(sprites, time: time, reduced: false, finished: false, backupRoutes: routes)
+                let partner = actors[3], cutoff = actors[5]
+                XCTAssertEqual(partner.point, FieldNode.sample(play.fielders[3], at: time))
+                XCTAssertEqual(cutoff.point, FieldNode.sample(play.fielders[5], at: time))
+                XCTAssertEqual(cutoff.motion.waitingOffset, .zero)
+                let step = partner.motion.waitingOffset
+                if time < 1 { XCTAssertEqual(step, .zero) }
+                XCTAssertLessThan(hypot(step.x - previous.x, step.y - previous.y), 1.5)
+                previous = step
+                guard abs(time - first) < 0.49 else { continue }
+                for size in [InplayFieldLayout.portrait.sceneSize, InplayFieldLayout.wide.sceneSize] {
+                    let scale = InplayFieldProjection.actorScale(partner.point, size: size)
+                    let front = InplayFieldProjection.point(partner.point, size: size)
+                    let back = InplayFieldProjection.point(cutoff.point, size: size)
+                    XCTAssertGreaterThan(front.y + step.y * scale - back.y, 21 * scale)
+                }
+            }
+            for time in [relay.readyAt, relay.receiveAt, relay.releaseAt, first, 0] {
+                let seek = replay.actors(sprites, time: time, reduced: true, finished: false, backupRoutes: routes)
+                let live = replay.actors(sprites, time: time, reduced: false, finished: false, backupRoutes: routes)
+                XCTAssertEqual(seek[3].motion.waitingOffset, live[3].motion.waitingOffset)
+                XCTAssertEqual(seek[5].motion.waitingOffset, .zero)
+                if time >= relay.readyAt { XCTAssertEqual(seek[5].point, relay.point) }
+            }
+        }
+        XCTAssertEqual(play, saved)
+        try play.validate()
+    }
+}
+
+extension ManagerBattingSidePresentationTests {
+    func testBothStadiumTexturesKeepNativePixelsAndReuseTheAliasImage() async throws {
+        let home = StadiumIdentity(homeTeamID: "kbo-3")
+        let alias = StadiumIdentity(homeTeamID: "pro-stars")
+        for layout in [InplayFieldLayout.portrait, .wide] {
+            let image = try XCTUnwrap(InplayStadiumArt.backgroundImage(for: home, layout: layout))
+            let texture = try XCTUnwrap(InplayStadiumArt.backgroundTexture(for: home, layout: layout))
+            await withCheckedContinuation { done in SKTexture.preload([texture]) { done.resume() } }
+            let expected = layout == .portrait ? CGSize(width: 1024, height: 1536) : CGSize(width: 1536, height: 1024)
+            XCTAssertEqual(image.size, expected)
+            XCTAssertEqual(texture.size(), expected)
+            XCTAssertEqual(texture.filteringMode, .nearest)
+            XCTAssertTrue(image === InplayStadiumArt.backgroundImage(for: alias, layout: layout))
+            XCTAssertTrue(texture === InplayStadiumArt.backgroundTexture(for: alias, layout: layout))
         }
     }
 }
