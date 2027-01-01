@@ -3099,12 +3099,31 @@ private struct InplayGraphicOverlay<Content:View>:View {
             if let left = cast.batterLeft, runner.from == 0 {
                 display.motion.hitRun = HitRunFrame.contactExit(runner, play: play, left: left, time: time,
                                                                motion: display.motion, reduced: reduced)
+                if !finished, !left, time < 1.90, actors.indices.contains(1),
+                   play.fielder != 1, routes[1] == nil, play.pitchEvent == nil,
+                   !throwsInPlay.contains(where: { $0.receiver == 1 && $0.receivedAt < 1.90 }) {
+                    actors[1].motion.waitingOffset.y = Self.catcherStep(for: display.motion.hitRun, time: time)
+                }
             }
             let kit = uniforms?.offense[index] ?? runnerKit(runner)
             actors.append((display.point,display.motion,runner.profile.own,!defenseOwn,kit.number,FieldReplayPresentation.retired(runner,finished:finished),"runner",kit.colors))
         }
         return actors
     }
+    // The right box crosses the catcher's silhouette. Clear the lane with the
+    // artwork only, then return on the batter's drop clock (later on a homer).
+    private static func catcherStep(for batter: HitRunFrame?, time: Double) -> Double {
+        guard let batter, !batter.left, time > 0.10, time < 1.90,
+              batter.leavingBox < 1 || batter.batAge != nil else { return 0 }
+        func ease(_ value: Double) -> Double {
+            let t = min(1, max(0, value))
+            return t * t * (3 - 2 * t)
+        }
+        let retreat = ease((time - 0.10) / 0.46)
+        let recover = ease(((batter.batAge ?? 0) - 0.26) / 0.48)
+        return 23 * retreat * (1 - recover)
+    }
+
     fileprivate func sampler(for event: MatchHomeRun) -> InplayReplay.ActorSampler {
         let runners = event.runners
         let roster = uniforms(for: event, runners: runners)
@@ -3180,6 +3199,9 @@ private struct InplayGraphicOverlay<Content:View>:View {
             if let left = cast.batterLeft {
                 motion.hitRun = HitRunFrame.field(runner, left: left, homeRun: true, time: time,
                                                   motion: motion, reduced: reduced)
+                if runner.from == 0 {
+                    actors[1].motion.waitingOffset.y = Self.catcherStep(for: motion.hitRun, time: time)
+                }
             }
             let kit = uniforms?.offense[index] ?? runnerKit(runner)
             actors.append((p,motion,runner.profile.own,!ownTeamFielding,kit.number,false,"runner",kit.colors))

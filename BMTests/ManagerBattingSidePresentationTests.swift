@@ -5875,3 +5875,66 @@ extension ManagerBattingSidePresentationTests {
         }
     }
 }
+
+extension ManagerBattingSidePresentationTests {
+    func testRightBoxClearsCatcherWithoutChangingTheRecordedRoute() throws {
+        let play = try doubleForCorner()
+        let runner = try XCTUnwrap(play.runners.firstIndex { $0.from == 0 })
+        let homer = MatchHomeRun(half: 0, order: 0, seed: 42, power: 72, quality: 0.9, directionOffset: 0,
+                                 before: [nil, nil, nil], batter: FieldRunnerProfile(speed: 60, own: true),
+                                 defenderSpeeds: Array(repeating: 60, count: 9))
+        for left in [false, true] {
+            let sprites = FieldReplaySprites(appearance: .creationDefault, jerseyNumber: 24, ownPosition: nil,
+                throwingHand: "right", ownTeamFielding: false, cast: InplayCast(batterLeft: left, battingFinish: .basic, startsAtBarrel: true))
+            for t in [0.0, 0.66, 0.70, 0.74, 0.78, 1.68] {
+                let actors = sprites.actors(play, time: t, reduced: false, finished: false)
+                let catcher = actors[1], batter = actors[play.fielders.count + runner]
+                XCTAssertEqual(catcher.point, FieldNode.sample(play.fielders[1], at: t))
+                if left || t == 0 || t > 1.5 {
+                    XCTAssertEqual(catcher.motion.waitingOffset, .zero)
+                    continue
+                }
+                let hit = try XCTUnwrap(batter.motion.hitRun)
+                for size in [InplayFieldLayout.portrait.sceneSize, InplayFieldLayout.wide.sceneSize] {
+                    let foot = InplayFieldProjection.point(catcher.point, size: size)
+                    let scale = InplayFieldProjection.actorScale(catcher.point, size: size)
+                    let gap = (foot.y - hit.foot(at: batter.point, size: size).y) / scale
+                    XCTAssertGreaterThan(gap + catcher.motion.waitingOffset.y, 22)
+                }
+            }
+            for (reduced, finished) in [(false, true), (true, false)] {
+                let still = sprites.actors(play, time: 0.72, reduced: reduced, finished: finished)
+                XCTAssertEqual(still[1].motion.waitingOffset, .zero)
+            }
+            let crossing = sprites.actors(homer, time: 1.12, reduced: false)[1]
+            XCTAssertEqual(crossing.motion.waitingOffset.y, left ? 0 : 23)
+            let clear = sprites.actors(homer, time: 2, reduced: false)[1]
+            XCTAssertEqual(clear.motion.waitingOffset, CGPoint(x: 30, y: 0))
+        }
+        try play.validate()
+    }
+
+    func testGroundThrowKeepsOnlyTheBallCoreAcrossTheInfieldersFace() throws {
+        let play = defensivePlay(power: 50, angle: 0.05, direction: 0.23)
+        let sprites = FieldReplaySprites(appearance: .creationDefault, jerseyNumber: 27, ownPosition: "SS",
+                                         throwingHand: "right", ownTeamFielding: true)
+        for size in [InplayFieldLayout.portrait.sceneSize, InplayFieldLayout.wide.sceneSize] {
+            for dt in [-0.046, -0.022, 0, 0.002, 0.026, 0.050] {
+                let t = play.releaseAt + dt
+                let point = FieldBallPresentation.point(play, time: t, size: size, leftIndex: nil)
+                let actors = sprites.actors(play, time: t, reduced: false, finished: false)
+                let marker = InplayBallLook.frame(.field(play), at: t, size: size, ball: point,
+                    actors: actors, leftIndex: nil, swingLeft: nil, reduced: false)
+                XCTAssertEqual(marker.ground, InplayFieldProjection.point(FieldNode.sample(play.ball, at: t), size: size))
+                XCTAssertGreaterThan(marker.diameter, 1)
+                XCTAssertLessThanOrEqual(marker.diameter, 2.0)
+                XCTAssertGreaterThan(marker.ballOpacity, 0.9)
+                XCTAssertEqual(marker.arc, 0)
+                XCTAssertTrue(marker.strokes.isEmpty)
+                let distant = InplayBallLook.frame(.field(play), at: t, size: size, ball: .zero,
+                    actors: actors, leftIndex: nil, swingLeft: nil, reduced: false)
+                XCTAssertGreaterThan(distant.diameter, 7)
+            }
+        }
+    }
+}

@@ -41,7 +41,7 @@ ART_HASHES.update({
     'BM/Resources/MatchArt/ballpark-v1.png': '10a752368797b8b1c5ee975508ab6a7c9a0f23d23c87866d02eca6be28f1675b',
     'BM/Resources/MatchArt/reaction-poses-v1.png': '96c663733c2b8fe905a8ccfbd4dfee8b4a60161da508e492ebddae4896108df6',
     'BM/Resources/MatchArt/reaction-turf-v1.png': '41a9fa2ec33367790ee85553102fff2b4bd303efa5a368b8f4cddb4dd448479c',
-    'BM/Resources/MatchArt/batter-inplay-v09.png': '88d1ce7bcf96ebf6efa15298847b6e5589b14d178558c1d793c42c7b85300f61',
+    'BM/Resources/MatchArt/batter-inplay-v09.png': '5fa5d5780d5dbf69d22740d608801fc27b65691fb2c5eccc4651e6347fd38a14',
     'BM/Resources/MatchArt/batter-bunt-exit.png': '720301b9644c8c387daa830af95c7efec333086d1887e479d7876a1b9e8bc714',
     'BM/Resources/MatchArt/opponent-batter-turn.png': '4858ea81b9e1daf20f2530a32968e62c4950c51da002d6ef4d59e5ce5fa416d4',
     'BM/Resources/MatchArt/batter-finish-a.png': 'ffd903f572fac646c78ffa66e28eaa7afbf13998eeb298cb3cefc661f52f3c10',

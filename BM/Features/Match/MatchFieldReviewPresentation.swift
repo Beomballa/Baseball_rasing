@@ -123,6 +123,22 @@ import SwiftUI
                 let untilThrow = min(1, (play.releaseAt + 0.18 - time) / 0.18)
                 outfieldOverlap = near * near * (3 - 2 * near) * depth * untilThrow
             }
+            // A ground-ball gather can lift the ball across the thrower's face
+            // before release. Keep one core on the path through the follow-through.
+            if (2...5).contains(play.fielder), actors.indices.contains(play.fielder),
+               play.battedBall?.kind.airborne != true, play.fly == nil, play.releaseAt > play.pickupAt,
+               play.pitchEvent == nil, play.special == nil, play.appeal == nil, play.misplay == nil {
+                let actor = actors[play.fielder]
+                let foot = InplayFieldProjection.point(actor.point, size: size)
+                let unit = InplayFieldProjection.actorScale(actor.point, size: size)
+                let x = (foot.x - ball.x) / unit + actor.motion.waitingOffset.x
+                let y = (foot.y - ball.y) / unit + actor.motion.waitingOffset.y
+                let distance = hypot(x, y - min(20, max(4, y)))
+                let near = min(1, max(0, (27 - distance) / 11))
+                markerOverlap = near * near * (3 - 2 * near)
+                let face = min(1, max(0, (10 - hypot(x, y - 16)) / 5))
+                faceOverlap = face * face * (3 - 2 * face)
+            }
             // A tag, pivot or relay can put the ball directly over a cap or
             // glove. Soften the ring while preserving the single live ball.
             let tag = !play.force && (1...3).contains(play.targetBase) && play.targetRunner != nil
