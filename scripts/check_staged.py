@@ -788,6 +788,7 @@ ART_HASHES.update({
 ART_HASHES.update({
     "BM/Resources/MatchArt/defense-motion-v3.json": "e9a0e16d9afc7d21e6865aacfc75832e88ee223fc4cf381fce5d59f66708bd68",
     "BM/Resources/MatchArt/defense-transfer-v3.png": "a98528805258feccce09c8ca273966bf5cd0a4388acddb61b97833c3bff3b705",
+    "BM/Resources/MatchArt/transition-poses-v3.png": "8a9ce987a2988af33679b059e8a851fbe5c475a166b0379da85e15887fe23e62",
     "BM/Resources/MatchArt/fielder-core-v3.png": "cd673d733732c47e2a1f491fba42f45ce832ce382db94d16f777948d492f4d8a"
 })
 

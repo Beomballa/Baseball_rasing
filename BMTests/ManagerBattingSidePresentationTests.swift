@@ -6338,3 +6338,112 @@ extension ManagerBattingSidePresentationTests {
         }
     }
 }
+
+extension ManagerBattingSidePresentationTests {
+    func testTransitionExchangeOnlyThePitcherHandsOverTheBall() throws {
+        func mound(_ t: Double) -> ExchangeMotion { .init(progress: t, role: .relief, catcher: false) }
+        let hand = try XCTUnwrap(mound(0.41).ball)
+        let high = try XCTUnwrap(mound(0.51).ball)
+        let mitt = try XCTUnwrap(mound(0.61).ball)
+        XCTAssertTrue(hand.x < high.x && high.x < mitt.x)
+        XCTAssertLessThan(high.y, min(hand.y, mitt.y))
+        XCTAssertNil(mound(0.40).ball)
+        XCTAssertNil(mound(0.62).ball)
+        XCTAssertLessThan(mound(1).oldX, 0)
+        XCTAssertEqual(mound(1).newX, 0.5, accuracy: 0.001)
+        for role in [MatchBenchRole.pinchHit, .pinchRun, .defense] {
+            let change = ExchangeMotion(progress: 0.5, role: role, catcher: role == .defense)
+            XCTAssertNil(change.ball)
+            XCTAssertEqual(change.walk, role == .defense ? .catcherJog : .runnerJog)
+            XCTAssertEqual(change.signal, role == .defense ? .catcherTap : .fist)
+        }
+    }
+
+    func testTransitionReplayUsesTheDefenseFromEachThirdOutAndTheFinalScoreOnlyAtTheEnd() throws {
+        var game = try game(recorded: true)
+        for _ in 0..<240 where !game.complete {
+            try ManagerMatchEngine.advancePlateAppearance(&game, capturePresentation: true)
+        }
+        let frozen = game
+        var halves = Set<Int>()
+        for event in game.events.dropLast() where event.outsBefore + event.outsAdded == 3 {
+            let turn = try XCTUnwrap(InningTurn.spectator(game, event: event))
+            XCTAssertEqual(Set(turn.defense.keys), Set(DetailedFieldRules.names))
+            XCTAssertEqual(turn.defense["P"]?.id, event.pitcherID.uuidString)
+            XCTAssertEqual(turn.homeID, game.home.teamID)
+            let next = event.half + 1
+            XCTAssertEqual(turn.nextCaption, "\(next / 2 + 1)회 \(next.isMultiple(of: 2) ? "초" : "말") · \(turn.nextTeam) 공격")
+            halves.insert(event.half)
+        }
+        XCTAssertTrue(halves.isSuperset(of: [0, 1]))
+        let last = try XCTUnwrap(game.events.last)
+        XCTAssertNil(InningTurn.spectator(game, event: last))
+        let finish = try XCTUnwrap(InplayReaction.ending(game, event: last))
+        XCTAssertEqual(finish.closingScore, FinalBoard(awayID: game.away.teamID, homeID: game.home.teamID,
+                                                       away: game.awayScore, home: game.homeScore))
+        XCTAssertEqual(finish.closingDefense["P"]?.id, finish.player.id)
+        XCTAssertEqual(finish.closingDefense["C"]?.id, finish.partner?.id)
+        XCTAssertEqual(game, frozen)
+    }
+
+    func testTransitionCareerScoreAndBatteryRemainBoundToTheCompletedPlay() throws {
+        let fixture = InplayIntegrationTests()
+        var match = fixture.makeMatch()
+        fixture.plate("홈런", in: &match)
+        for _ in 0..<2 { fixture.plate("삼진", in: &match) }
+        let prior = match
+        fixture.plate("삼진", in: &match)
+        let turn = try XCTUnwrap(InningTurn.career(before: prior, after: match, play: nil, own: .creationDefault, number: 24))
+        XCTAssertEqual(turn.defense["P"]?.id, turn.defender?.id)
+        XCTAssertEqual(turn.defense["C"]?.id, turn.partner?.id)
+        XCTAssertTrue(turn.nextCaption.hasPrefix("1회 말"))
+        for _ in 0..<54 where !match.completed { fixture.plate("삼진", in: &match) }
+        let saved = match
+        let finish = try XCTUnwrap(InplayReaction.ending(match, own: .creationDefault, number: 24))
+        let board = try XCTUnwrap(finish.closingScore)
+        XCTAssertEqual(board.away, match.awayScore)
+        XCTAssertEqual(board.home, match.homeScore)
+        XCTAssertEqual(board.winnerID, match.playerRecords?.away.teamID)
+        XCTAssertEqual(finish.closingDefense["P"]?.id, finish.player.id)
+        XCTAssertEqual(finish.closingDefense["C"]?.id, finish.partner?.id)
+        XCTAssertNil(FinalBoard(awayID: board.awayID, homeID: board.homeID, away: 1, home: 1).winnerID)
+        XCTAssertEqual(match, saved)
+    }
+
+    func testTransitionClosingFormationKeepsCapsClearOfTheBackRowAndLastOut() {
+        for width in [CGFloat(320), 375, 390, 430] {
+            let field = CGSize(width: width, height: width * 1.5)
+            let stadium = StadiumIdentity(homeTeamID: "pro-stars")
+            if let slot = InplayStadiumArt.scoreboard(stadium, in: field)?.frame {
+                for row in [CGFloat(22), 36] {
+                    let top = InningTurnFrame.panelTop(in: field, homeID: "pro-stars", row: row)
+                    let expanded = InplayScoreboardLayout(size: field, slot: slot, row: row, largeText: row == 36)
+                    XCTAssertGreaterThan(top, max(slot.maxY, expanded.table.maxY))
+                    XCTAssertLessThan(top + 109, field.height * 0.68)
+                }
+            } else {
+                XCTFail("서울 구장 전광판을 찾을 수 없습니다")
+            }
+            let panel = ClosingFormation.panel(in: field)
+            let badgeTop = field.height * 0.78 - min(65, width * 0.16) / 2
+            XCTAssertLessThan(panel.maxY, badgeTop)
+            for height in [panel.height, min(185, width * 0.47)] {
+                let stage = CGSize(width: width, height: height - 53)
+                for sample in 0...60 {
+                    let cast = ClosingFormation(size: stage, progress: Double(sample) / 60)
+                    guard cast.zoom > 0.52 else { continue }
+                    for lane in -3...3 {
+                        let mate = cast.teammate(lane)
+                        XCTAssertGreaterThan(Double(mate.foot.y) - mate.height, 0)
+                        if abs(lane) <= 1 {
+                            XCTAssertLessThan(Double(mate.foot.y) + mate.height * 0.06, cast.baseline - cast.batteryHeight)
+                        } else {
+                            let edge = abs(Double(mate.foot.x - width / 2)) - mate.height * 0.5
+                            XCTAssertGreaterThan(edge, cast.batteryHeight * (0.86 + cast.zoom * 0.20))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

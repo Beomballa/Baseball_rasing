@@ -35,6 +35,8 @@ struct InplayReaction: Equatable {
     enum Accent { case rally, walkOff, slam, battery }
     var accent: Accent?
     var supporting: [InplayIdentity] = []
+    var closingScore: FinalBoard?
+    var closingDefense: [String: InplayIdentity] = [:]
 
     static func strikeout(_ player: InplayIdentity, scoringPosition: Bool, left: Bool) -> Self {
         Self(pose: scoringPosition ? .frustration : .strikeout, player: player, left: left)
@@ -164,7 +166,8 @@ struct InplayReaction: Equatable {
             return InplayCast.manager(game: game, event: last, batting: home ? game.away : game.home,
                                       defending: lineup).defense
         }
-        return ending(winner: battery(home), other: battery(!home))
+        let score = FinalBoard(awayID: game.away.teamID, homeID: game.home.teamID, away: game.awayScore, home: game.homeScore)
+        return ending(winner: battery(home), other: battery(!home), score: score)
     }
 
     @MainActor static func ending(_ match: CareerMatch, own: PlayerAppearance, number: Int) -> Self? {
@@ -176,13 +179,15 @@ struct InplayReaction: Equatable {
             guard let row = trace.last(where: { $0.battingHome != home }) else { return [:] }
             return InplayCast.career(match, half: row.half, order: row.order, runners: [], own: own, number: number).defense
         }
-        return ending(winner: battery(home), other: battery(!home))
+        guard let ledger = match.playerRecords else { return nil }
+        let score = FinalBoard(awayID: ledger.away.teamID, homeID: ledger.home.teamID, away: match.awayScore, home: match.homeScore)
+        return ending(winner: battery(home), other: battery(!home), score: score)
     }
 
-    private static func ending(winner: [String: InplayIdentity], other: [String: InplayIdentity]) -> Self? {
+    private static func ending(winner: [String: InplayIdentity], other: [String: InplayIdentity], score: FinalBoard) -> Self? {
         guard let pitcher = winner["P"], let catcher = winner["C"], pitcher.id != catcher.id else { return nil }
         return Self(pose: .highFive, player: pitcher, partner: catcher, accent: .battery,
-                    supporting: [other["P"]].compactMap { $0 })
+                    supporting: [other["P"]].compactMap { $0 }, closingScore: score, closingDefense: winner)
     }
 
     // Use the existing call or the 0.6 s receipt. No extra playback clock or next-pitch delay.
@@ -252,15 +257,205 @@ private extension Array where Element == FieldNode {
         for y in 0..<100 {
             for x in 0..<144 { pixels[y * 144 + x] = palette[Int(sheet[start + y * 2304 + x])] }
         }
+        return raster(pixels, width: 144, height: 100, key: key)
+    }
+
+    private static func raster(_ pixels: [UInt32], width: Int, height: Int, key: NSString) -> UIImage? {
         let data = pixels.withUnsafeBytes { Data($0) }
         guard let provider = CGDataProvider(data: data as CFData),
-              let cg = CGImage(width: 144, height: 100, bitsPerComponent: 8, bitsPerPixel: 32,
-                  bytesPerRow: 576, space: CGColorSpaceCreateDeviceRGB(),
+              let cg = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
+                  bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
                   bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
                   provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent) else { return nil }
         let image = UIImage(cgImage: cg)
         cache.setObject(image, forKey: key, cost: data.count)
         return image
+    }
+}
+
+/// Rows in the indexed v3 sheet. Feet are at (56,118) in each 112×128 cell.
+/// Mirroring is applied to the body only. The scoreboard owns the jersey digits.
+enum TransitionPose: Int, CaseIterable {
+    case toss, receive, tap, catcherTap, salute, jog, catcherJog, runnerJog, fist, catcherSalute
+
+    func row(for colors: InplayColors) -> Int {
+        rawValue + ((colors.cut ?? 0) >= 4 ? Self.allCases.count : 0)
+    }
+}
+
+private extension ReactionArt {
+    static let transitions: [UInt8]? = {
+        guard let image = source("transition-poses-v3"), image.width == 112 * 16,
+              image.height == 128 * 2 * TransitionPose.allCases.count,
+              image.bitsPerPixel == 8, image.bytesPerRow == image.width,
+              let data = image.dataProvider?.data, CFDataGetLength(data) == image.width * image.height,
+              let bytes = CFDataGetBytePtr(data) else { return nil }
+        return Array(UnsafeBufferPointer(start: bytes, count: image.width * image.height))
+    }()
+
+    static func transition(_ player: InplayIdentity, pose: TransitionPose, phase: Double) -> UIImage? {
+        guard let transitions else { return nil }
+        let look = player.appearance, colors = InplayColors(look)
+        let row = pose.row(for: colors), tick = Int((min(1, max(0, phase)) * 15).rounded())
+        let key = "transition/\(row)/\(tick)/\(colors.key)/\(look.uniformColor)/\(look.uniformStyle?.id ?? "")" as NSString
+        if let image = cache.object(forKey: key) { return image }
+        var palette = HitRunArt.makePalette(colors: colors, number: -1, kit: look.uniformColor, style: look.uniformStyle)
+        for i in 0..<16 {
+            let v = UInt32(6 + i * 5)
+            palette[144 + i] = v | ((v + 2) << 8) | ((v + 15) << 16) | 0xff000000
+        }
+        let start = row * 128 * 1792 + tick * 112
+        var pixels = [UInt32](repeating: 0, count: 112 * 128)
+        for y in 0..<128 {
+            for x in 0..<112 { pixels[y * 112 + x] = palette[Int(transitions[start + y * 1792 + x])] }
+        }
+        return raster(pixels, width: 112, height: 128, key: key)
+    }
+}
+
+/// All positions belong to the cutaway. They never feed the pitch or the field simulation.
+@MainActor private enum TransitionStage {
+    static let ink = Color(hex: 0x091c2b)
+    static let gold = Color(hex: 0xffcf72)
+    static let mint = Color(hex: 0x85ead6)
+    static let chalk = Color(hex: 0xfff4d9)
+
+    nonisolated static func ease(_ time: Double, _ from: Double, _ to: Double) -> Double {
+        let u = min(1, max(0, (time - from) / (to - from)))
+        return u * u * (3 - 2 * u)
+    }
+
+    static func actor(_ context: GraphicsContext, _ player: InplayIdentity, _ pose: TransitionPose,
+                      _ phase: Double, x: Double, y: Double, height: Double, left: Bool = false) {
+        guard let image = ReactionArt.transition(player, pose: pose, phase: phase) else { return }
+        var layer = context
+        layer.translateBy(x: x, y: y)
+        let unit = height / 112
+        layer.scaleBy(x: left ? -unit : unit, y: unit)
+        layer.fill(Path(ellipseIn: CGRect(x: -30, y: -3, width: 60, height: 8)), with: .color(.black.opacity(0.28)))
+        layer.draw(Image(uiImage: image).interpolation(.none), in: CGRect(x: -56, y: -118, width: 112, height: 128))
+    }
+
+    // All wide stadiums share this 650 × 433⅓ field projection. The inset crops only the stands.
+    static func field(_ context: GraphicsContext, size: CGSize, home: String, width: Double, focus: CGPoint) {
+        guard let image = InplayStadiumArt.backgroundImage(for: StadiumIdentity(homeTeamID: home)) else { return }
+        let unit = size.width / width
+        let rect = CGRect(x: size.width / 2 - focus.x * unit, y: size.height / 2 - focus.y * unit,
+                          width: 650 * unit, height: 650 * unit * 2 / 3)
+        context.draw(Image(uiImage: image).interpolation(.none), in: rect)
+    }
+}
+
+struct FinalBoard: Equatable {
+    let awayID: String
+    let homeID: String
+    let away: Int
+    let home: Int
+
+    var winnerID: String? { away == home ? nil : away > home ? awayID : homeID }
+
+    static func name(_ id: String, home: Bool) -> String {
+        let name = ClubIdentity.resolve(teamID: id)?.name ?? CareerTeamDirectory.name(id)
+        return name.isEmpty || name == id ? (home ? "홈팀" : "원정팀") : name
+    }
+
+    var result: String {
+        guard let winnerID else { return "무승부" }
+        return Self.name(winnerID, home: home > away) + " 승리"
+    }
+}
+
+/// The last out badge, pitch caption and skip control use the lower strip of a live field.
+/// The career result already has a dedicated short panel.
+struct ClosingFormation {
+    let size: CGSize
+    let progress: Double
+
+    static func panel(in field: CGSize) -> CGRect {
+        let height = min(field.height, field.width * 0.47, 186)
+        return CGRect(x: 0, y: (field.height - height) / 2, width: field.width, height: height)
+    }
+
+    var zoom: Double { TransitionStage.ease(progress, 0.36, 0.76) }
+    var batteryHeight: Double { min(size.height * (0.86 - zoom * 0.31), size.width * 0.32) }
+    var baseline: Double { size.height * 0.93 }
+
+    // Reveal the back row as the camera opens. Leave headroom even during the first step.
+    func teammate(_ lane: Int) -> (foot: CGPoint, height: Double, stride: Double) {
+        let j = Double(lane)
+        let run = TransitionStage.ease(progress, 0.34 + abs(j) * 0.025, 0.78 + abs(j) * 0.022)
+        let x = size.width * (0.5 + j * (0.14 + 0.006 * (1 - run)))
+        let arc = size.height * (0.30 + j * j * 0.038)
+        let clearance = baseline - batteryHeight - 0.046 * size.height
+        let y = (abs(lane) <= 1 ? min(arc, clearance) : arc) * (0.85 + 0.15 * run)
+        return (CGPoint(x: x, y: y), min(y * 0.88, size.height * (0.26 + 0.041 * abs(j))), run)
+    }
+}
+
+private struct ClosingShot: View {
+    let score: FinalBoard
+    let defense: [String: InplayIdentity]
+    let progress: Double
+
+    private func greeting(_ context: GraphicsContext, _ size: CGSize) {
+        let cast = ClosingFormation(size: size, progress: progress)
+        let arrive = TransitionStage.ease(progress, 0, 0.30)
+        let salute = TransitionStage.ease(progress, 0.59, 1)
+        TransitionStage.field(context, size: size, home: score.homeID, width: 111 + cast.zoom * 93,
+                              focus: CGPoint(x: 325, y: 229))
+        let positions = ["LF", "SS", "3B", "CF", "1B", "2B", "RF"]
+        for (i, slot) in positions.enumerated() {
+            guard let player = defense[slot] else { continue }
+            let mate = cast.teammate(i - 3)
+            let jogging = mate.stride < 0.95
+            let phase = jogging ? (mate.stride * 1.6).truncatingRemainder(dividingBy: 1) : 0.56 * salute
+            var layer = context
+            layer.opacity = TransitionStage.ease(cast.zoom, 0.52, 0.86)
+            guard layer.opacity > 0 else { continue }
+            TransitionStage.actor(layer, player, jogging ? .jog : .salute, phase, x: mate.foot.x, y: mate.foot.y,
+                                  height: mate.height, left: i > 3)
+        }
+        let tap = TransitionStage.ease(progress, 0.10, 0.69)
+        for side in [-1.0, 1.0] {
+            let catcher = side > 0
+            guard let player = defense[catcher ? "C" : "P"] else { continue }
+            let gap = (0.36 + (1 - arrive) * (catcher ? 0.64 : 0.14) + cast.zoom * 0.20) * cast.batteryHeight
+            let pose: TransitionPose = progress < 0.66 ? (catcher ? .catcherTap : .tap) : (catcher ? .catcherSalute : .salute)
+            TransitionStage.actor(context, player, pose, progress < 0.66 ? tap : salute * 0.56,
+                                  x: size.width / 2 + gap * side, y: cast.baseline, height: cast.batteryHeight, left: catcher)
+        }
+    }
+
+    private func club(_ home: Bool) -> some View {
+        let id = home ? score.homeID : score.awayID
+        return HStack(spacing: 4) {
+            if let club = ClubIdentity.resolve(teamID: id) {
+                Image(club.asset).resizable().interpolation(.none).scaledToFit().frame(width: 22, height: 22)
+            }
+            Text(FinalBoard.name(id, home: home))
+        }
+        .font(ManagementPixelFont.font(14))
+        .foregroundStyle(score.winnerID == id ? TransitionStage.gold : TransitionStage.chalk)
+        .frame(maxWidth: .infinity)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 4) {
+                club(false)
+                Text("\(score.away) : \(score.home)").font(ManagementPixelFont.font(21))
+                    .foregroundStyle(TransitionStage.chalk)
+                club(true)
+            }
+            .padding(.horizontal, 6).frame(height: 30)
+            Canvas { context, size in greeting(context, size) }.clipped()
+            Text(score.result).font(ManagementPixelFont.font(16)).foregroundStyle(TransitionStage.gold)
+                .frame(maxWidth: .infinity).frame(height: 23)
+        }
+        .lineLimit(1).minimumScaleFactor(0.62)
+        .background(TransitionStage.ink)
+        .overlay(Rectangle().strokeBorder(TransitionStage.gold.opacity(0.85)))
+        .opacity(min(1, min(progress, 1 - progress) * 14))
     }
 }
 
@@ -271,20 +466,23 @@ struct InplayReactionFrame: View {
 
     var body: some View {
         GeometryReader { area in
-            let n = reaction.accent == .battery ? 4 : reaction.pose.backdrop
+            let n = reaction.pose.backdrop
             // Cover the full bat as well as the batter. Field receipts stay above the cut.
             let height = area.size.height * (n == 2 ? 0.78 : 0.495)
             let cel = min(15, max(0, Int(progress * 16)))
             let row = reaction.pose == .homer ? InplayReaction.Pose.fist.rawValue : reaction.pose.rawValue
-            if !reduced, progress > 0, progress < 1, ReactionArt.turf.count == 5,
+            if !reduced, progress > 0, progress < 1, let score = reaction.closingScore {
+                let panel = ClosingFormation.panel(in: area.size)
+                ClosingShot(score: score, defense: reaction.closingDefense, progress: progress)
+                    .frame(width: panel.width, height: panel.height)
+                    .position(x: panel.midX, y: panel.midY)
+            } else if !reduced, progress > 0, progress < 1, ReactionArt.turf.count == 5,
                let hero = ReactionArt.cel(reaction.player, row: row, frame: cel, left: reaction.left) {
                 let mate = reaction.partner.flatMap { actor in
                     reaction.pose.teammateRow.flatMap { ReactionArt.cel(actor, row: $0, frame: cel) }
                 }
                 let others = reaction.supporting.enumerated().compactMap { index, person in
-                    let losing = reaction.accent == .battery
-                    return ReactionArt.cel(person, row: losing ? InplayReaction.Pose.reset.rawValue : 11,
-                                           frame: max(0, cel - 2 * index))
+                    ReactionArt.cel(person, row: 11, frame: max(0, cel - 2 * index))
                 }
                 Canvas { context, size in
                     // Keep both ends of the bat and the teammate inside the narrow crop.
@@ -324,12 +522,11 @@ struct InplayReactionFrame: View {
                     let greet = reaction.accent == .slam || reaction.accent == .walkOff
                     let arrive = min(1, progress / 0.37)
                     for (i, image) in others.enumerated() {
-                        let loss = reaction.accent == .battery
                         let side = i == 0 ? -1.0 : 1.0
-                        let drift = loss ? progress * 18 : (1 - arrive) * 21
-                        actor(image, 225 + side * (158 + drift), 157 - (loss ? 0 : step * 13), -side * 0.54)
+                        let drift = (1 - arrive) * 21
+                        actor(image, 225 + side * (158 + drift), 157 - step * 13, -side * 0.54)
                     }
-                    if greet || reaction.accent == .battery, let mate {
+                    if greet, let mate {
                         let stride = (1 - arrive) * 20
                         let lift = sin(Double.pi * min(1, max(0, (progress - 0.24) / 0.53)))
                         actor(mate, 283 + stride, 210 - 9 * lift, -0.83)
@@ -789,6 +986,12 @@ struct InningTurn {
     let away: Int
     let home: Int
     let nextTeam: String
+    let homeID: String
+    let defense: [String: InplayIdentity]
+    var nextCaption: String {
+        let next = half + 1
+        return "\(next / 2 + 1)회 \(next.isMultiple(of: 2) ? "초" : "말") · \(nextTeam) 공격"
+    }
     let defender: InplayIdentity?
     let partner: InplayIdentity?
 
@@ -814,7 +1017,8 @@ struct InningTurn {
         let key = play.flatMap { DetailedFieldRules.names.indices.contains($0.fielder) ? DetailedFieldRules.names[$0.fielder] : nil } ?? "P"
         let club = records.homeTeam(batting: row.afterHalf).teamID
         return Self(half: row.half, runs: runs, away: row.away, home: row.home,
-                    nextTeam: teamName(club, half: row.half), defender: cast.defense[key],
+                    nextTeam: teamName(club, half: row.half), homeID: records.home.teamID,
+                    defense: cast.defense, defender: cast.defense[key],
                     partner: cast.defense[key == "P" ? "C" : "P"])
     }
 
@@ -833,16 +1037,21 @@ struct InningTurn {
             if item.half == event.half { runs += item.scored.count }
         }
         let defense = game.effectiveTeam(teamID: team.teamID, atEventCount: n) ?? team
+        var lineup = [String: InplayIdentity]()
+        for position in DetailedFieldRules.names {
+            let id = position == "P" ? event.pitcherID : defense.lineup.defense[position]
+            if let id, let player = defense.player(id) { lineup[position] = .manager(player, away: awayFields) }
+        }
         let id = event.fielderID ?? event.pitcherID
         let other = id == event.pitcherID ? defense.lineup.defense["C"] : event.pitcherID
         return Self(half: event.half, runs: runs, away: away, home: home,
-                    nextTeam: teamName(team.teamID, half: event.half),
+                    nextTeam: teamName(team.teamID, half: event.half), homeID: game.home.teamID, defense: lineup,
                     defender: defense.player(id).map { .manager($0, away: awayFields) },
                     partner: other.flatMap { defense.player($0) }.map { .manager($0, away: awayFields) })
     }
 
     @MainActor private static func teamName(_ id: String, half: Int) -> String {
-        ClubIdentity.resolve(teamID: id)?.name ?? (half.isMultiple(of: 2) ? "홈팀" : "원정팀")
+        FinalBoard.name(id, home: half.isMultiple(of: 2))
     }
 }
 
@@ -851,51 +1060,97 @@ struct InningTurnFrame: View {
     let age: Double
     @Environment(\.accessibilityReduceMotion) private var reduced
 
+    @ScaledMetric(relativeTo: .caption2) private var scoreboardRow: CGFloat = 22
+
+    static func panelTop(in field: CGSize, homeID: String, row: CGFloat) -> CGFloat {
+        // A portrait field includes the live scoreboard. A short result panel is already separate.
+        guard field.height > field.width else { return 6 }
+        let stadium = StadiumIdentity(homeTeamID: homeID)
+        let slot = InplayStadiumArt.scoreboard(stadium, in: field)?.frame
+            ?? CGRect(x: field.width * 0.3, y: 12, width: field.width * 0.4, height: 40)
+        let expanded = InplayScoreboardLayout(size: field, slot: slot, row: min(row, 36), largeText: false)
+        return max(slot.maxY, expanded.table.maxY) + 6
+    }
+
+    private func diamond(_ context: GraphicsContext, _ size: CGSize) {
+        let width = size.width
+        let unit = width / 650
+        let mirror = turn.half.isMultiple(of: 2) ? 1.0 : -1.0
+        TransitionStage.field(context, size: size, home: turn.homeID, width: 650, focus: CGPoint(x: 325, y: 233))
+        // Stagger the first two steps toward the dugout. Each row has its own return lane.
+        let spots: [(String, Double, Double)] = [
+            ("CF",325,141), ("LF",133,164), ("RF",506,162), ("SS",228,197), ("2B",422,197),
+            ("3B",161,240), ("1B",485,240)
+        ]
+        for (i, spot) in spots.enumerated() {
+            guard let athlete = turn.defense[spot.0] else { continue }
+            let delay = i < 3 ? 0.09 + 0.025 * Double(i) : Double(i % 3) * 0.032
+            let step = TransitionStage.ease(age, delay, 0.63)
+            let height = (51 + (spot.2 - 140) * 0.091) * unit
+            let x = (spot.1 + mirror * step * 65) * unit
+            let y = size.height / 2 + (spot.2 - 233 + step * 44) * unit
+            let phase = (step * 1.5 + Double(i % 3) / 3).truncatingRemainder(dividingBy: 1)
+            TransitionStage.actor(context, athlete, step == 0 ? .tap : .jog, step == 0 ? 0 : phase,
+                                  x: x, y: y, height: height, left: mirror < 0)
+        }
+
+        // The battery meets at the mound, then joins the other seven players.
+        let tap = TransitionStage.ease(age, 0, 0.29)
+        let step = TransitionStage.ease(age, 0.23, 0.62)
+        for side in [-1.0, 1.0] {
+            let catcher = side > 0
+            guard let athlete = turn.defense[catcher ? "C" : "P"] else { continue }
+            let x = (325 + side * (26 + step * 8) + mirror * step * 121) * unit
+            let y = size.height / 2 + (35 + step * (catcher ? 84 : 66)) * unit
+            let greeting: TransitionPose = catcher ? .catcherTap : .tap
+            let jog: TransitionPose = catcher ? .catcherJog : .jog
+            let walking = age > 0.26
+            TransitionStage.actor(context, athlete, walking ? jog : greeting,
+                                  walking ? (step * 1.55).truncatingRemainder(dividingBy: 1) : tap,
+                                  x: x, y: y, height: unit * 72, left: walking ? mirror < 0 : catcher)
+        }
+    }
+
+    private var board: some View {
+        VStack(spacing: 4) {
+            HStack {
+                Text("\(turn.half / 2 + 1)회 \(turn.half.isMultiple(of: 2) ? "초" : "말") 종료")
+                Spacer(minLength: 4)
+                Text("\(turn.runs)득점")
+            }
+            .font(ManagementPixelFont.font(13)).foregroundStyle(TransitionStage.gold)
+            HStack(spacing: 4) {
+                Text("원정")
+                Text("\(turn.away)").font(ManagementPixelFont.font(23))
+                Text(" : ").foregroundStyle(TransitionStage.gold)
+                Text("\(turn.home)").font(ManagementPixelFont.font(23))
+                Text("홈")
+            }
+            .font(ManagementPixelFont.font(12)).foregroundStyle(TransitionStage.chalk)
+            Rectangle().fill(TransitionStage.mint.opacity(0.35)).frame(height: 1)
+            Text(turn.nextCaption).foregroundStyle(TransitionStage.mint)
+                .font(ManagementPixelFont.font(14))
+        }
+        .lineLimit(1).minimumScaleFactor(0.58).padding(.horizontal, 8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
     var body: some View {
         GeometryReader { area in
             if !reduced, age >= 0, age < 0.60 {
                 let width = max(1, min(area.size.width - 12, 390))
-                let height = min(96, area.size.height * 0.29, width * 0.30)
+                let top = Self.panelTop(in: area.size, homeID: turn.homeID, row: scoreboardRow)
+                let height = min(109, area.size.height * 0.56, width * 0.26)
                 HStack(spacing: 0) {
-                    if let defender = turn.defender, ReactionArt.turf.count == 5 {
-                        let tick = min(15, Int(age * 32))
-                        let paired = turn.partner != nil && turn.partner?.id != defender.id
-                        let hero = ReactionArt.cel(defender, row: paired ? 10 : 9, frame: tick)
-                        let mate = paired ? turn.partner.flatMap { ReactionArt.cel($0, row: 14, frame: tick) } : nil
-                        Canvas { context, size in
-                            let unit = min(size.width / 420, size.height / 250)
-                            let step = min(1, max(0, (age - 0.30) / 0.26))
-                            context.draw(Image(uiImage: ReactionArt.turf[4]).interpolation(.none),
-                                         in: CGRect(origin: .zero, size: size))
-                            func fielder(_ image: UIImage, x: Double, y: Double, scale: Double, move: Double) {
-                                var layer = context
-                                let lift = sin(move * .pi)
-                                layer.translateBy(x: size.width * x - move * 30 * unit, y: size.height * y)
-                                layer.scaleBy(x: scale * unit, y: abs(scale) * unit)
-                                layer.fill(Path(ellipseIn: CGRect(x: -24, y: -3, width: 48, height: 6)), with: .color(.black.opacity(0.28)))
-                                layer.translateBy(x: 0, y: -lift * 2)
-                                layer.rotate(by: .degrees(scale > 0 ? -lift * 4 : lift * 4))
-                                layer.draw(Image(uiImage: image).interpolation(.none), in: CGRect(x: -76, y: -92, width: 144, height: 100))
-                            }
-                            if let mate { fielder(mate, x: 0.75, y: 0.75, scale: -1.85, move: max(0, step * 1.25 - 0.25)) }
-                            if let hero { fielder(hero, x: paired ? 0.36 : 0.55, y: 0.89, scale: 2.18, move: step) }
-                        }
-                        .frame(width: width * 0.42, height: height).clipped()
-                    }
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("\(turn.half / 2 + 1)회 \(turn.half.isMultiple(of: 2) ? "초" : "말") 종료 · \(turn.runs)득점")
-                            .foregroundStyle(Color(hex: 0xffcf69))
-                        Text("원정 \(turn.away)  :  \(turn.home) 홈").font(.subheadline.bold()).foregroundStyle(.white)
-                        Text("다음  \(turn.nextTeam) 공격").foregroundStyle(Color(hex: 0x93ecd7))
-                    }
-                    .font(.caption.bold()).lineLimit(1).minimumScaleFactor(0.55)
-                    .padding(.horizontal, 8).frame(maxWidth: .infinity, alignment: .leading)
+                    Canvas { context, size in diamond(context, size) }
+                        .frame(width: width * 0.52).clipped()
+                    board
                 }
                 .frame(width: width, height: height)
-                .background(Color(hex: 0x092136))
-                .overlay(Rectangle().strokeBorder(Color(hex: 0xd2b977)))
+                .background(TransitionStage.ink)
+                .overlay(Rectangle().strokeBorder(TransitionStage.gold.opacity(0.85)))
                 .opacity(min(1, age * 24, (0.60 - age) * 18))
-                .position(x: area.size.width / 2, y: height / 2 + 6)
+                .position(x: area.size.width / 2, y: top + height / 2)
             }
         }
         .allowsHitTesting(false).accessibilityHidden(true)
@@ -921,6 +1176,9 @@ struct RecordedExchange: Identifiable {
     let incoming: InplayIdentity
     let former: String
     let replacement: String
+    let homeID: String
+    let base: Int?
+    let fieldSlot: FieldPosition?
 
     @MainActor static func manager(_ game: ManagerMatchGame, at count: Int, half: Int,
                                    pitcher: Bool, command: UUID? = nil) -> Self? {
@@ -930,6 +1188,8 @@ struct RecordedExchange: Identifiable {
         } else if game.events[count].half != half { return nil }
         let club: String, from: UUID, to: UUID, key: String, position: String
         let role: MatchBenchRole
+        var runnerBase: Int?
+        var fieldSlot: FieldPosition?
         if pitcher {
             guard let row = game.pitching?.changes.last(where: { $0.eventCount == count && $0.half == half }) else { return nil }
             if count < game.events.count, game.events[count].pitcherID != row.incomingID { return nil }
@@ -944,8 +1204,11 @@ struct RecordedExchange: Identifiable {
             switch row.target {
             case .runner(let base):
                 guard (1...3).contains(base) else { return nil }
+                runnerBase = base
                 position = "\(base)루"; role = .pinchRun
-            case .defense(let slot): position = slot.label; role = .defense
+            case .defense(let slot):
+                fieldSlot = slot
+                position = slot.label; role = .defense
             case nil: position = "\(row.orderIndex + 1)번 타순"; role = .pinchHit
             }
         }
@@ -955,7 +1218,8 @@ struct RecordedExchange: Identifiable {
               let team = game.team(club), let old = team.player(from), let new = team.player(to) else { return nil }
         return Self(id: key, role: role, location: position,
                     outgoing: .manager(old, away: away), incoming: .manager(new, away: away),
-                    former: old.name, replacement: new.name)
+                    former: old.name, replacement: new.name,
+                    homeID: game.home.teamID, base: runnerBase, fieldSlot: fieldSlot)
     }
 
     @MainActor static func career(_ game: CareerMatch, previous: [MatchBenchChange],
@@ -974,7 +1238,7 @@ struct RecordedExchange: Identifiable {
             guard let base = row.base, (1...3).contains(base) else { return nil }
             position = "\(base)루"
         case .pinchHit: position = "\(row.slot)번 타순"
-        case .defense: position = row.position
+        case .defense: position = FieldPosition(rawValue: row.position)?.label ?? row.position
         }
         func identity(_ id: String) -> InplayIdentity {
             if id == ledger.careerID.uuidString { return InplayIdentity(id: id, appearance: own, number: number) }
@@ -983,7 +1247,75 @@ struct RecordedExchange: Identifiable {
         return Self(id: row.id, role: row.role, location: position,
                     outgoing: identity(row.outgoing), incoming: identity(row.incoming),
                     former: game.benchName(row.outgoing, careerName: name),
-                    replacement: game.benchName(row.incoming, careerName: name))
+                    replacement: game.benchName(row.incoming, careerName: name),
+                    homeID: ledger.home.teamID, base: row.base,
+                    fieldSlot: row.role == .defense ? FieldPosition(rawValue: row.position) : nil)
+    }
+}
+
+/// The mound pass leaves the outgoing hand at frame 7 and meets the new glove at frame 8.
+/// Both anchors and the ball use the same local coordinates as the sprite sheet.
+struct ExchangeMotion {
+    let progress: Double
+    let role: MatchBenchRole
+    let catcher: Bool
+    var pitcher: Bool { role == .relief }
+    var running: Bool { role == .pinchRun || role == .pinchHit }
+    var join: Double { ramp(0, 0.29) }
+    var exit: Double { ramp(0.70, 1) }
+    var gesture: Double { ramp(0.23, 0.78) }
+    var oldX: Double { (running ? 0.314 : 0.29) - exit * 0.54 }
+    var newX: Double { 0.50 + (running ? 0.186 : 0.21) * (1 - exit) + 0.34 * (1 - join) }
+    var handing: Bool { progress >= 0.41 && progress <= 0.61 }
+    var height: Double { pitcher ? 0.42 : running ? 0.515 : 0.52 }
+    var walk: TransitionPose { running ? .runnerJog : catcher ? .catcherJog : .jog }
+    var signal: TransitionPose { running ? .fist : catcher ? .catcherTap : .tap }
+
+    private func ramp(_ a: Double, _ b: Double) -> Double {
+        let t = min(1, max(0, (progress - a) / (b - a)))
+        return t * t * (3 - 2 * t)
+    }
+
+    var ball: CGPoint? {
+        guard pitcher, handing else { return nil }
+        let t = (progress - 0.41) / 0.20
+        let start = oldX + height * 29 / 190
+        let end = newX - height * 46 / 190
+        return CGPoint(x: start + (end - start) * t, y: -height * (97 + 2 * t) / 190 - 0.18 * t * (1 - t))
+    }
+
+    @MainActor func draw(_ exchange: RecordedExchange, _ context: GraphicsContext, _ size: CGSize) {
+        let w = size.width, y = size.height * 0.84
+        let h = min(size.height * 0.87, w * height)
+        let location: FieldPoint
+        switch role {
+        case .relief: location = DetailedFieldRules.positions[0]
+        case .pinchHit: location = DetailedFieldRules.bases[0]
+        case .pinchRun:
+            guard let base = exchange.base, (1...3).contains(base) else { return }
+            location = DetailedFieldRules.bases[base]
+        case .defense:
+            let slot = exchange.fieldSlot.flatMap { DetailedFieldRules.names.firstIndex(of: $0.rawValue) }
+            location = slot.map { DetailedFieldRules.positions[$0] } ?? DetailedFieldRules.positions[0]
+        }
+        var focus = InplayFieldProjection.point(location, size: CGSize(width: 650, height: 650.0 * 2 / 3))
+        focus.y -= (role == .relief ? 0.17 : 0.23) * size.height * 105 / w
+        TransitionStage.field(context, size: size, home: exchange.homeID, width: 105, focus: focus)
+        let leaving = progress > 0.73
+        let entering = progress < 0.24 || (progress > 0.74 && progress < 0.94)
+        let pass = ramp(0.24, 0.41) * 0.47 + ramp(0.41, 0.70) * 0.53
+        let receive = ramp(0.36, 0.61) * 0.53 + ramp(0.61, 0.76) * 0.47
+        TransitionStage.actor(context, exchange.outgoing, leaving ? walk : pitcher ? .toss : signal,
+                              leaving ? exit : pitcher ? pass : gesture, x: oldX * w, y: y, height: h, left: leaving)
+        TransitionStage.actor(context, exchange.incoming, entering ? walk : pitcher ? .receive : signal,
+                              entering ? (progress < 0.24 ? join : exit) : pitcher ? receive : gesture,
+                              x: newX * w, y: y, height: h, left: true)
+        if let ball {
+            let radius = max(2, w * 0.018)
+            let rect = CGRect(x: ball.x * w - radius, y: y + ball.y * w - radius, width: 2 * radius, height: 2 * radius)
+            context.fill(Path(ellipseIn: rect), with: .color(.white))
+            context.stroke(Path(ellipseIn: rect), with: .color(Color(hex: 0x8d402a)), lineWidth: 0.75)
+        }
     }
 }
 
@@ -994,54 +1326,43 @@ struct ExchangeFrame: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     private var caption: String {
-        exchange.role == .relief ? "투수 교체 · 마운드 인계" : "\(exchange.location) · \(exchange.role.label)"
+        exchange.role == .relief ? "투수 교체" : "\(exchange.location) · \(exchange.role.label)"
+    }
+
+    private func row(_ label: String, _ player: InplayIdentity, name: String, color: Color) -> some View {
+        HStack(spacing: compact ? 3 : 6) {
+            Text(label).font(ManagementPixelFont.font(compact ? 10 : 12))
+                .foregroundStyle(color).frame(width: compact ? 21 : 27)
+            if let number = player.number {
+                Text("\(number)").font(ManagementPixelFont.font(compact ? 14 : 19))
+                    .foregroundStyle(color).frame(minWidth: compact ? 16 : 24)
+            }
+            Text(name).font(ManagementPixelFont.font(compact ? 13 : 16))
+                .foregroundStyle(TransitionStage.chalk)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     var body: some View {
-        if !reduced, progress >= 0, progress < 1, ReactionArt.turf.count == 5 {
-            let tick = min(15, Int(progress * 20))
-            let pitch = exchange.role == .relief
-            let hitter = exchange.role == .pinchHit || exchange.role == .pinchRun
-            let old = ReactionArt.cel(exchange.outgoing, row: hitter ? 2 : 10, frame: tick)
-            let new = ReactionArt.cel(exchange.incoming, row: hitter ? 11 : 14, frame: tick)
-            let arrangement = compact ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
-            arrangement {
-                Canvas { context, size in
-                    let w = size.width, h = size.height
-                    context.draw(Image(uiImage: ReactionArt.turf[hitter ? 0 : 3]).interpolation(.none),
-                                 in: CGRect(origin: .zero, size: size))
-                    if pitch {
-                        let mound = CGRect(x: w * 0.02, y: h * 0.65, width: w * 0.96, height: h * 0.32)
-                        context.fill(Path(ellipseIn: mound), with: .color(Color(hex: 0xb56031)))
-                        context.fill(Path(CGRect(x: w * 0.41, y: h * 0.78, width: w * 0.18, height: 3)), with: .color(.white))
-                    }
-                    func actor(_ image: UIImage, x: Double, y: Double, facing: Double, opacity: Double = 1) {
-                        var layer = context
-                        layer.opacity = opacity
-                        let scale = min(w / 204, h / 110)
-                        layer.translateBy(x: x * w, y: y * h)
-                        layer.scaleBy(x: facing * scale, y: scale)
-                        layer.fill(Path(ellipseIn: CGRect(x: -20, y: -3, width: 40, height: 6)), with: .color(.black.opacity(0.25)))
-                        layer.draw(Image(uiImage: image).interpolation(.none), in: CGRect(x: -76, y: -92, width: 144, height: 100))
-                    }
-                    let join = min(1, progress / 0.45)
-                    let split = max(0, min(1, (progress - 0.60) / 0.36))
-                    if let old { actor(old, x: 0.42 - 0.12 * join - 0.21 * split, y: 0.86, facing: 1, opacity: 1 - split) }
-                    if let new { actor(new, x: 0.94 - 0.25 * join - 0.17 * split, y: 0.80, facing: -1) }
+        if !reduced, progress >= 0, progress < 1 {
+            let motion = ExchangeMotion(progress: progress, role: exchange.role, catcher: exchange.fieldSlot == .catcher)
+            let layout = compact ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
+            layout {
+                Canvas { context, size in motion.draw(exchange, context, size) }
+                    .frame(width: compact ? 124 : 153, height: compact ? 68 : 98).clipped()
+                VStack(alignment: .leading, spacing: compact ? 2 : 5) {
+                    Text(caption).font(ManagementPixelFont.font(compact ? 12 : 15))
+                        .foregroundStyle(TransitionStage.gold)
+                    Rectangle().fill(TransitionStage.gold.opacity(0.45)).frame(height: 1)
+                    row("OUT", exchange.outgoing, name: exchange.former, color: Color(hex: 0xc3ced8))
+                    row("IN", exchange.incoming, name: exchange.replacement, color: TransitionStage.mint)
                 }
-                .frame(width: compact ? 124 : 110, height: compact ? 68 : 64).clipped()
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(caption).font(.caption.bold()).foregroundStyle(Color(hex: 0xffcf69))
-                    Text("OUT  \(exchange.former)").foregroundStyle(Color(hex: 0xc6d6e2))
-                    Text("IN    \(exchange.replacement)").foregroundStyle(Color(hex: 0x92efd4))
-                }
-                .font(.footnote.bold()).lineLimit(1).minimumScaleFactor(0.62)
-                .padding(.horizontal, 7).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                .lineLimit(1).minimumScaleFactor(0.58).padding(.horizontal, compact ? 6 : 10)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             }
-            .dynamicTypeSize(...DynamicTypeSize.large)
-            .frame(maxWidth: compact ? 124 : 330).frame(height: compact ? 134 : 64)
-            .background(Color(hex: 0x0a2235))
-            .overlay(Rectangle().strokeBorder(Color(hex: 0xdbbe7a)))
+            .frame(maxWidth: compact ? 124 : 344).frame(height: compact ? 134 : 98)
+            .background(TransitionStage.ink)
+            .overlay(Rectangle().strokeBorder(TransitionStage.gold.opacity(0.85)))
             .opacity(min(1, progress * 14, (1 - progress) * 12))
             .padding(.horizontal, 6).padding(.top, 6)
             .allowsHitTesting(false).accessibilityHidden(true)
