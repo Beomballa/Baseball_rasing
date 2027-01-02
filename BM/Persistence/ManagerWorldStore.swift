@@ -1,4 +1,36 @@
 import Foundation
+import os
+
+// Encode one immutable candidate while the main actor validates it. No file or store
+// crosses the queue boundary. Waiting keeps the revision check and commit indivisible.
+private struct PendingWorldEncoding {
+    private struct Output: Sendable {
+        let bytes: Result<Data, Error>
+        let finished: TimeInterval
+    }
+    private let result: OSAllocatedUnfairLock<Output?>
+    private let work: DispatchWorkItem
+    private let started: TimeInterval?
+
+    @MainActor init(_ world: ManagerWorld) {
+        started = ManagerSpectatorPhaseTrace.mark()
+        let box = OSAllocatedUnfairLock<Output?>(initialState: nil)
+        result = box
+        work = DispatchWorkItem(qos: .userInitiated) { @Sendable in
+            let data = Result { try JSONEncoder().encode(world) }
+            let output = Output(bytes: data, finished: ProcessInfo.processInfo.systemUptime)
+            box.withLock { $0 = output }
+        }
+        DispatchQueue.global(qos: .userInitiated).async(execute: work)
+    }
+
+    @MainActor func finish() -> Result<Data, Error> {
+        work.wait()
+        guard let output = result.withLock({ $0 }) else { return .failure(ManagerWorldError.invalidFile) }
+        ManagerSpectatorPhaseTrace.finish("worldEncoding", since: started, at: output.finished)
+        return output.bytes
+    }
+}
 
 @MainActor final class ManagerWorldStore {
     typealias Write = (Data, URL) throws -> Void
@@ -215,11 +247,19 @@ import Foundation
             if match.game.complete { validatedCompletedGames.insert(match.game.fixture.id) }
         }
         ManagerSpectatorPhaseTrace.finish("transition", since: transitionStarted)
-        try ManagerSpectatorPhaseTrace.measure("worldValidation") {
-            try world.validate(for: career, reusing: ManagerValidatedCompletedGames(validatedCompletedGames))
+        // Small saves stay serial. Larger active games overlap CPU work, never writes.
+        let largeGame = (validatedRead?.data.count ?? 0) >= 8 * 1024 * 1024 && current.play?.activeMatch != nil
+        let pending = largeGame ? PendingWorldEncoding(world) : nil
+        let validation = Result {
+            try ManagerSpectatorPhaseTrace.measure("worldValidation") {
+                try world.validate(for: career, reusing: ManagerValidatedCompletedGames(validatedCompletedGames))
+            }
         }
+        // Join exactly once, including rejected worlds. A writer failure never re-enters the wait.
+        let encoded = pending?.finish()
+        try validation.get()
         try connect(current, for: career)
-        try persist(world, for: career, validated: true)
+        try persist(world, for: career, validated: true, encoded: encoded)
     }
 
     private func readConnection(for career: ManagerCareer) throws -> Connection? {
@@ -247,7 +287,8 @@ import Foundation
         try connectionWrite(data, connectionURL(for: career.id))
     }
 
-    private func persist(_ world: ManagerWorld, for career: ManagerCareer, validated: Bool = false) throws {
+    private func persist(_ world: ManagerWorld, for career: ManagerCareer, validated: Bool = false,
+                         encoded: Result<Data, Error>? = nil) throws {
         do {
             if checkWorkspace { try ManagerBackupStore.assertActiveProfile(profileURL) }
             // Only commit can pass true, after validating this unchanged value before connection writes.
@@ -256,7 +297,9 @@ import Foundation
             // A successful commit needs the same Codable fields, not ordered JSON object keys.
             // Initialization, connections and backup encoding keep their existing behavior.
             if !validated { encoder.outputFormatting = [.sortedKeys] }
-            let data = try ManagerSpectatorPhaseTrace.measure("worldEncoding") { try encoder.encode(world) }
+            let data = try encoded?.get() ?? ManagerSpectatorPhaseTrace.measure("worldEncoding") {
+                try encoder.encode(world)
+            }
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             try ManagerSpectatorPhaseTrace.measure("atomicWorldWrite") { try write(data, url(for: career.id)) }
             // The next load still reads disk and connection proof before reusing these exact validated bytes.
@@ -325,9 +368,9 @@ struct ManagerValidatedCompletedGames {
         return nil
     }
 
-    static func finish(_ phase: String, since start: TimeInterval?) {
+    static func finish(_ phase: String, since start: TimeInterval?, at end: TimeInterval? = nil) {
         #if DEBUG
-        if let start { spans?[phase, default: []].append(ProcessInfo.processInfo.systemUptime - start) }
+        if let start { spans?[phase, default: []].append((end ?? ProcessInfo.processInfo.systemUptime) - start) }
         #endif
     }
 

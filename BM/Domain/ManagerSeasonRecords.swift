@@ -206,6 +206,7 @@ enum ManagerSeasonLeaderRules {
         let adopted = try GameDate(play.adoptedAt), start = try GameDate(world.seasonStartDate), current = try GameDate(world.gameDate)
         guard play.version == 1, adopted >= start, adopted <= current,
               Set(play.matches.map { $0.game.fixture.id }).count == play.matches.count else { throw ManagerWorldError.invalidFile }
+        let rosters = ManagerMatchRosterValidator(world)
         for match in play.matches {
             let game = match.game
             try game.validate()
@@ -217,8 +218,7 @@ enum ManagerSeasonLeaderRules {
                   game.complete == (match.completedRevision != nil) else { throw ManagerWorldError.invalidFile }
             let fatigueVersion = world.training.flatMap { match.startedRevision > $0.adoptedRevision ? 1 : nil }
             guard game.rules.battingFatigueVersion == fatigueVersion else { throw ManagerWorldError.invalidFile }
-            try game.home.validateRoster(in: world, historical: match.completedRevision != nil, startedRevision: match.startedRevision)
-            try game.away.validateRoster(in: world, historical: match.completedRevision != nil, startedRevision: match.startedRevision)
+            try rosters.validate(match)
             try game.home.validateBattingSideSnapshot(in: world, startedRevision: match.startedRevision)
             try game.away.validateBattingSideSnapshot(in: world, startedRevision: match.startedRevision)
             if let revision = match.completedRevision {

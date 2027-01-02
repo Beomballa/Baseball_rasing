@@ -1,28 +1,282 @@
 import SwiftUI
 
 @MainActor enum InplayBallTrail {
-    /// 현재 이동 구간의 지난 위치만 잇는다. 포구/보유 때와 새 송구 사이를 가로지르지 않는다.
-    static func points(replay:InplayReplay,time:Double,size:CGSize,leftIndex:Int?) -> [CGPoint] {
-        let start:Double
+    /// 구장 좌표계에서만 표본을 읽는다. 카메라 이동이나 이전 재생 프레임은 궤적에 포함하지 않는다.
+    static func flight(_ replay: InplayReplay, at time: Double) -> Range<Double>? {
+        guard time >= 0 else { return nil }
+        switch replay {
+        case .homeRun(let event):
+            return time < event.flight ? 0..<event.flight : nil
+        case .field(let play):
+            guard play.pitchEvent?.kind != .hitByPitch, time < play.duration else { return nil }
+            if let ruling = play.review?.ruling, ruling.kind == .foul, time >= ruling.at { return nil }
+            var start = 0.0
+            var end = play.pickupAt
+            if let error = play.misplay, time >= error.at, time < error.scatteredAt {
+                start = error.at
+                end = error.scatteredAt
+            } else if time >= play.pickupAt {
+                guard let pass = FieldSpriteAnimation.throwsIn(play).first(where: {
+                    $0.releaseAt <= time && time < $0.receivedAt
+                }) else { return nil }
+                start = pass.releaseAt
+                end = pass.receivedAt
+            }
+            // 촘촘한 바운드 표본은 연속으로 잇고, 멈춘 구간은 건너뛰지 않는다.
+            for (a, b) in zip(play.ball, play.ball.dropFirst()) where a.point == b.point {
+                if b.at <= time { start = max(start, b.at) }
+                else { end = min(end, a.at); break }
+            }
+            if let ruling = play.review?.ruling, ruling.kind == .foul { end = min(end, ruling.at) }
+            return time < end ? start..<end : nil
+        }
+    }
+
+    static func points(replay: InplayReplay, time: Double, size: CGSize, leftIndex: Int?, swingLeft: Bool? = nil) -> [CGPoint] {
+        guard let span = flight(replay, at: time), time > span.lowerBound else { return [] }
+        let now = replay.ballPoint(time: time, size: size, leftIndex: leftIndex, swingLeft: swingLeft)
+        return history(replay, time: time, size: size, leftIndex: leftIndex, swingLeft: swingLeft, ball: now, start: span.lowerBound)
+    }
+
+    static func history(_ replay: InplayReplay, time: Double, size: CGSize, leftIndex: Int?, swingLeft: Bool?,
+                        ball: CGPoint, start: Double) -> [CGPoint] {
+        func past(_ age: Double) -> CGPoint {
+            replay.ballPoint(time: max(start, time - age), size: size, leftIndex: leftIndex, swingLeft: swingLeft)
+        }
+        let elapsed = time - start
+        var path = [ball]
+        var length = min(size.width, size.height) * 0.065
+        var last = ball
+        for frame in 1...4 {
+            let age = min(elapsed, Double(frame) / 30)
+            let p = past(age)
+            let dx = p.x - last.x, dy = p.y - last.y
+            let step = hypot(dx, dy)
+            if step > length {
+                path.append(CGPoint(x: last.x + dx * length / step, y: last.y + dy * length / step))
+                break
+            }
+            path.append(p)
+            length -= step
+            if age >= elapsed || length <= 0 { break }
+            last = p
+        }
+        return path.reversed()
+    }
+}
+
+/// SpriteKit 실황과 Canvas 다시보기·홈런·파울에서 같은 공 중심과 강조 범위를 사용한다.
+@MainActor struct InplayBallLook {
+    struct Stroke {
+        let from, to: CGPoint
+        let width, opacity: Double
+    }
+    let ground: CGPoint
+    let diameter, rimRadius, ballOpacity, arc, shadow: Double
+    let strokes: [Stroke]
+    static let halo: CGPath = {
+        let path = CGMutablePath()
+        for angle in [0.41, Double.pi + 0.41] {
+            path.move(to: CGPoint(x: 7 * cos(angle), y: 7 * sin(angle)))
+            path.addArc(center: .zero, radius: 7, startAngle: angle, endAngle: angle + 2.32, clockwise: false)
+        }
+        return path
+    }()
+
+    static func frame(_ replay: InplayReplay, at time: Double, size: CGSize, ball: CGPoint,
+                      actors: [FieldReplaySprites.Actor], leftIndex: Int?, swingLeft: Bool?, reduced: Bool,
+                      homeRunFenceTime: Double? = nil) -> Self {
+        let ground: CGPoint
+        let shadowEnd: Double
+        var pocket = 0.0
+        var outfieldOverlap = 0.0
+        var markerOverlap = 0.0
+        var faceOverlap = 0.0
         switch replay {
         case .field(let play):
-            guard let segment=zip(play.ball,play.ball.dropFirst()).first(where: {
-                $0.at <= time && time < $1.at && $0.point != $1.point
-            }) else {return []}
-            start=max(segment.0.at,time-0.14)
+            shadowEnd = .infinity
+            // A fly can pass in front of an idle infielder, even when the
+            // catch belongs to a teammate. Protect caps at their drawn positions.
+            if play.battedBall?.kind.airborne == true || play.fly != nil {
+                for (index, actor) in actors.prefix(9).enumerated() {
+                    let foot = InplayFieldProjection.point(actor.point, size: size)
+                    let unit = InplayFieldProjection.actorScale(actor.point, size: size)
+                    let offset = actor.motion.waitingOffset
+                    let height = (foot.y - ball.y) / unit + offset.y
+                    let across = (foot.x - ball.x) / unit + offset.x
+                    let body = index >= 6 || index == play.fielder
+                    let distance = hypot(across, height - (body ? min(25, max(2, height)) : 19))
+                    // Let the eyes show through only while the ball crosses the cap and face.
+                    let face = min(1, max(0, (9 - hypot(across, height - 19)) / 5))
+                    faceOverlap = max(faceOverlap, face * face * (3 - 2 * face))
+                    let near = min(1, max(0, (32 - distance) / 21))
+                    markerOverlap = max(markerOverlap, near * near * (3 - 2 * near))
+                }
+            } else if (6...8).contains(play.fielder), actors.indices.contains(play.fielder),
+               time < play.releaseAt + 0.18 {
+                let point = actors[play.fielder].point
+                let foot = InplayFieldProjection.point(point, size: size)
+                let unit = InplayFieldProjection.actorScale(point, size: size)
+                let distance = hypot(foot.x - ball.x, foot.y - 14 * unit - ball.y) / unit
+                let near = min(1, max(0, (34 - distance) / 20))
+                let depth = min(1, max(0, (point.y - 45) / 25))
+                let untilThrow = min(1, (play.releaseAt + 0.18 - time) / 0.18)
+                outfieldOverlap = near * near * (3 - 2 * near) * depth * untilThrow
+            }
+            // A ground-ball gather can lift the ball across the thrower's face
+            // before release. Keep one core on the path through the follow-through.
+            if (2...5).contains(play.fielder), actors.indices.contains(play.fielder),
+               play.battedBall?.kind.airborne != true, play.fly == nil, play.releaseAt > play.pickupAt,
+               play.pitchEvent == nil, play.special == nil, play.appeal == nil, play.misplay == nil {
+                let actor = actors[play.fielder]
+                let foot = InplayFieldProjection.point(actor.point, size: size)
+                let unit = InplayFieldProjection.actorScale(actor.point, size: size)
+                let x = (foot.x - ball.x) / unit + actor.motion.waitingOffset.x
+                let y = (foot.y - ball.y) / unit + actor.motion.waitingOffset.y
+                let distance = hypot(x, y - min(20, max(4, y)))
+                let near = min(1, max(0, (27 - distance) / 11))
+                markerOverlap = near * near * (3 - 2 * near)
+                let face = min(1, max(0, (10 - hypot(x, y - 16)) / 5))
+                faceOverlap = face * face * (3 - 2 * face)
+            }
+            // A tag, pivot or relay can put the ball directly over a cap or
+            // glove. Soften the ring while preserving the single live ball.
+            let tag = !play.force && (1...3).contains(play.targetBase) && play.targetRunner != nil
+            let transfer = play.secondThrow != nil || play.relay != nil
+            if (tag || transfer), time >= play.releaseAt, play.releaseAt > play.pickupAt,
+               play.special == nil, play.appeal == nil, play.pitchEvent == nil, play.misplay == nil,
+               play.runningEvent?.walkOffAt == nil {
+                for actor in actors {
+                    let foot = InplayFieldProjection.point(actor.point, size: size)
+                    let offset = InplayFieldProjection.runnerOffset(actor, size: size)
+                    let unit = InplayFieldProjection.actorScale(actor.point, size: size)
+                    let x = (foot.x + offset.x - ball.x) / unit
+                    let y = (foot.y + offset.y - ball.y) / unit
+                    let distance = hypot(x, y - min(24, max(3, y)))
+                    let near = min(1, max(0, (21 - distance) / 11))
+                    markerOverlap = max(markerOverlap, 0.91 * near * near * (3 - 2 * near))
+                    let cap = min(1, max(0, (10 - hypot(x, y - 19)) / 5))
+                    faceOverlap = max(faceOverlap, cap * cap * (3 - 2 * cap))
+                    markerOverlap = max(markerOverlap, faceOverlap)
+                }
+            }
+            // Let the ball settle inside the receiving mitt only on the final throw.
+            // A cutoff or double-play pivot still has a live throw ahead.
+            let received = play.secondThrow?.ballAt ?? play.ballAt
+            if time >= received, play.targetRunner != nil, play.releaseAt > play.pickupAt,
+               play.misplay == nil, play.special == nil, play.appeal == nil, play.pitchEvent == nil,
+               play.runningEvent?.walkOffAt == nil {
+                let age = min(1, (time - received) / 0.08)
+                pocket = age * age * (3 - 2 * age)
+            }
+            ground = InplayFieldProjection.point(FieldNode.sample(play.ball, at: time), size: size)
         case .homeRun(let event):
-            guard time > 0,time < event.flight else {return []}
-            start=max(0,time-0.14)
+            shadowEnd = homeRunFenceTime ?? event.fenceCrossedAt
+            ground = InplayFieldProjection.point(event.ball(at: time), size: size)
         }
-        guard time > start else {return []}
-        var points=(0...7).map {replay.ballPoint(time:start+(time-start)*Double($0)/7,size:size,leftIndex:leftIndex)}
-        var length=zip(points,points.dropFirst()).reduce(0.0) {total,pair in
-            total+hypot(pair.1.x-pair.0.x,pair.1.y-pair.0.y)
+        let span = InplayBallTrail.flight(replay, at: time)
+        var overlap = 0.0
+        var path: [CGPoint] = []
+        if !reduced, let span, time > span.lowerBound {
+            path = InplayBallTrail.history(replay, time: time, size: size, leftIndex: leftIndex,
+                                           swingLeft: swingLeft, ball: ball, start: span.lowerBound)
+            for actor in actors {
+                let foot = InplayFieldProjection.point(actor.point, size: size)
+                let scale = InplayFieldProjection.actorScale(actor.point, size: size)
+                let distance = hypot(foot.x - ball.x, foot.y - 17 * scale - ball.y)
+                overlap = max(overlap, 1 - distance / (28 * scale + 9))
+            }
         }
-        while points.count > 2,length > size.width*0.1 {
-            length -= hypot(points[1].x-points[0].x,points[1].y-points[0].y);points.removeFirst()
+        // A straight throw to first can pass in front of a bystander even
+        // after a bobble. Dim the wake separately as it follows the ball.
+        var trailOverlap = 0.0
+        if case .field(let play) = replay, play.targetBase == 1,
+           play.battedBall?.kind == .ground, play.secondThrow == nil, play.relay == nil,
+           play.runningEvent == nil, play.pitchEvent == nil, play.special == nil, play.appeal == nil,
+           time >= play.releaseAt, time < play.ballAt {
+            let thrower = play.misplay?.recoverer ?? play.fielder
+            for (index, actor) in actors.prefix(9).enumerated() where index != thrower && index != play.receiver {
+                let foot = InplayFieldProjection.point(actor.point, size: size)
+                let unit = InplayFieldProjection.actorScale(actor.point, size: size)
+                let shift = actor.motion.waitingOffset
+                func cover(_ center: CGPoint) -> Double {
+                    let x = (foot.x - center.x) / unit + shift.x
+                    let y = (foot.y - center.y) / unit + shift.y
+                    // The cap drops with the knees as a supporting fielder leans in.
+                    let distance = hypot(x, y - min(19, max(12, y)))
+                    let near = min(1, max(0, (17 - distance) / 9))
+                    return near * near * (3 - 2 * near)
+                }
+                faceOverlap = max(faceOverlap, cover(ball))
+                for point in path.dropLast() {
+                    trailOverlap = max(trailOverlap, cover(point))
+                }
+            }
+            markerOverlap = max(markerOverlap, faceOverlap)
         }
-        return points
+        return Self(size: size, ball: ball, ground: ground, path: path, overlap: overlap,
+                    remaining: (span?.upperBound ?? time) - time, reduced: reduced, shadowTime: shadowEnd - time,
+                    pocket: pocket, outfieldOverlap: outfieldOverlap, markerOverlap: markerOverlap,
+                    faceOverlap: faceOverlap, trailOverlap: trailOverlap)
+    }
+
+    init(size: CGSize, ball: CGPoint, ground: CGPoint, path: [CGPoint], overlap: Double = 0,
+         remaining: Double, reduced: Bool, shadowTime: Double = .infinity, pocket: Double = 0,
+         outfieldOverlap: Double = 0, markerOverlap: Double = 0, faceOverlap: Double = 0,
+         trailOverlap: Double = 0) {
+        self.ground = ground
+        func unit(_ value: Double) -> Double { min(1, max(0, value)) }
+        let scale = max(0.8, min(size.width, size.height) / 400)
+        let lift = unit((ground.y - ball.y) / (0.18 * size.height))
+        let depth = ball.y / size.height
+        let fence = size.height > size.width ? 0.42 : 0.35
+        let contrast = max(unit((lift - 0.42) / 0.58), unit((fence - depth) / 0.085), overlap)
+        let fade = reduced ? 0 : unit(remaining / 0.16)
+        let emphasis = fade * (1 - markerOverlap)
+        arc = contrast * emphasis * (1 - outfieldOverlap)
+        let marker = (7.6 + 1.3 * unit((0.64 - depth) / 0.28) + lift)
+            * scale * (1 - 0.38 * pocket) * (1 - 0.64 * outfieldOverlap)
+        // Preserve a small, bright core when the ring fades against a cap.
+        let dot = (1.45 + 0.50 * faceOverlap) * scale
+        diameter = marker + (dot - marker) * markerOverlap
+        ballOpacity = 1 - 0.06 * faceOverlap
+        rimRadius = diameter / 2 + 0.65 - 0.40 * markerOverlap + 0.24 * faceOverlap
+        shadow = (0.56 - 0.30 * lift) * unit(min(shadowTime, remaining) / 0.12)
+        let tail = emphasis * (1 - trailOverlap)
+        guard tail > 0, let past = path.first else { strokes = []; return }
+        let speed = unit((hypot(ball.x - past.x, ball.y - past.y) / scale - 5) / 7)
+        guard speed > 0 else { strokes = []; return }
+        strokes = zip(path.reversed(), path.reversed().dropFirst()).enumerated().map { index, pair in
+            let taper = 1 - Double(index) / 4
+            return Stroke(from: pair.0, to: pair.1, width: 4.4 * scale * taper, opacity: 0.91 * tail * speed * taper)
+        }
+    }
+
+    func draw(in context: GraphicsContext, at ball: CGPoint) {
+        if shadow > 0 {
+            let r = diameter * 0.56
+            let rect = CGRect(x: ground.x - r, y: ground.y - r * 0.4, width: r * 2, height: r * 0.8)
+            context.fill(Path(ellipseIn: rect), with: .color(.black.opacity(shadow)))
+        }
+        for stroke in strokes {
+            var line = Path()
+            line.move(to: stroke.from)
+            line.addLine(to: stroke.to)
+            context.stroke(line, with: .color(GameTheme.gold.opacity(stroke.opacity)),
+                           style: StrokeStyle(lineWidth: stroke.width, lineCap: .round))
+        }
+        var local = context
+        local.translateBy(x: ball.x, y: ball.y)
+        let r = rimRadius
+        local.fill(Path(ellipseIn: CGRect(x: -r, y: -r, width: 2*r, height: 2*r)), with: .color(GameTheme.navy.opacity(ballOpacity)))
+        if arc > 0 {
+            local.scaleBy(x: (r + 2.2) / 7, y: (r + 2.2) / 7)
+            local.stroke(Path(Self.halo), with: .color(GameTheme.navy.opacity(arc)), style: StrokeStyle(lineWidth: 3, lineCap: .round))
+            local.stroke(Path(Self.halo), with: .color(GameTheme.gold.opacity(arc)), style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
+        }
+        var dot = context
+        dot.opacity *= ballOpacity
+        PixelBaseball.draw(in: dot, at: ball, diameter: diameter)
     }
 }
 
@@ -174,13 +428,41 @@ struct MatchFieldRulingOverlay:View {
 }
 
 struct MatchHomeRunRulingOverlay:View {
-    let event:MatchHomeRun
-    let time:Double
-    var body:some View {
+    let event: MatchHomeRun
+    let time: Double
+    let camera: CGAffineTransform
+    let fieldSize: CGSize
+
+    // Keep the exact crossing point. Cut only the arcs that would paint over a cap.
+    static func fenceRing(at point: CGPoint, avoiding caps: [CGRect]) -> Path {
+        var radius: CGFloat = 9
+        for cap in caps {
+            let distance = hypot(point.x - cap.midX, point.y - cap.midY)
+            radius = max(radius, cap.width / 2 + 3 - distance)
+        }
+        let bounds = CGRect(origin: point, size: .zero).insetBy(dx: -radius, dy: -radius)
+        var ring = Path(ellipseIn: bounds.insetBy(dx: 1, dy: 1)).strokedPath(.init(lineWidth: 2))
+        for cap in caps where bounds.intersects(cap) {
+            ring = ring.subtracting(Path(ellipseIn: cap))
+        }
+        return ring
+    }
+
+    var body: some View {
         if event.review != nil,time >= event.fenceCrossedAt {
             GeometryReader {geometry in
-                let point=InplayFieldProjection.point(event.ball(at:event.fenceCrossedAt),size:geometry.size)
-                Circle().strokeBorder(GameTheme.gold,lineWidth:2).frame(width:18,height:18).position(point)
+                let fieldPoint = InplayFieldProjection.point(event.ball(at: event.fenceCrossedAt), size: fieldSize).applying(camera)
+                let point = CGPoint(x: fieldPoint.x * geometry.size.width / fieldSize.width,
+                                    y: fieldPoint.y * geometry.size.height / fieldSize.height)
+                let scale = geometry.size.width / fieldSize.width
+                let caps = (6...8).map { index in
+                    let head = InplayFoulTrace.Head(event.defender(index, at: time), in: fieldSize)
+                    let center = head.center.applying(camera)
+                    let screen = CGPoint(x: center.x * scale, y: center.y * geometry.size.height / fieldSize.height)
+                    let radius = 11 * head.scale * scale * camera.a + 1
+                    return CGRect(origin: screen, size: .zero).insetBy(dx: -radius, dy: -radius)
+                }
+                Self.fenceRing(at: point, avoiding: caps).fill(GameTheme.gold)
                 Text("직접 장외").font(.caption.bold()).foregroundStyle(GameTheme.paper)
                     .padding(.horizontal,4).padding(.vertical,2).background(GameTheme.navy).fixedSize()
                     .position(x:min(geometry.size.width-36,max(36,point.x)),y:max(12,point.y-24))
@@ -255,6 +537,70 @@ struct InplayScoreboardDisplay: Equatable {
     var innings: Int { marks.count / 2 }
 }
 
+/// 구장 화면 전체를 매 프레임 다시 구성하지 않고 작은 전광판만 카메라를 관찰한다.
+@MainActor @Observable final class InplayBoardCamera {
+    private var projection = CGAffineTransform.identity
+    private(set) var crossesBall = false
+
+    func update(_ camera: CGAffineTransform, size: CGSize, crossing: Bool) {
+        var next = camera
+        next.tx /= max(1, size.width)
+        next.ty /= max(1, size.height)
+        if projection != next { projection = next }
+        if crossesBall != crossing { crossesBall = crossing }
+    }
+
+    func transform(in size: CGSize) -> CGAffineTransform {
+        var result = projection
+        result.tx *= size.width
+        result.ty *= size.height
+        return result
+    }
+}
+
+/// 구장 확대와 무관한 전광판 좌표계. 세로·가로 모두 원화 슬롯을 기준으로 펼친다.
+struct InplayScoreboardLayout {
+    let table: CGRect
+    let collapse: CGRect
+
+    static func homeRunBanner(in size: CGSize, above slot: CGRect) -> CGRect {
+        let scene = size.height > size.width ? InplayFieldLayout.portrait : .wide
+        let scale = size.width / scene.sceneSize.width
+        let height = min(28 * scale, slot.minY * 0.8)
+        return CGRect(x: size.width * 0.24, y: min(8 * scale, (slot.minY - height) / 2),
+                      width: size.width * 0.52, height: height)
+    }
+
+    // Keep the result on the stadium fascia and clear of both scoreboard controls.
+    func managerHomeRunBanner(in size: CGSize, slot: CGRect, compactCamera: CGAffineTransform?) -> CGRect {
+        let height: CGFloat = 40
+        if let compactCamera {
+            let toggle = slot.insetBy(dx: 0, dy: min(0, slot.height / 2 - 22)).applying(compactCamera)
+            let width = min(272, max(1, size.width - 12))
+            let y = toggle.minY >= height + 4 ? (toggle.minY - height) / 2 : max(2, toggle.maxY + 4)
+            return CGRect(x: (size.width - width) / 2, y: y, width: width, height: height)
+        }
+        let end = collapse.minX - 6
+        let width = min(272, max(1, end - 4), max(table.width - 50, 206))
+        return CGRect(x: end - width, y: (table.minY - height) / 2, width: width, height: height)
+    }
+
+    init(size: CGSize, slot: CGRect, row: CGFloat, largeText: Bool) {
+        let width = min(320, max(1, size.width - 16) * (largeText ? 1 : 0.82))
+        let height = row * 3 + 8
+        let x = min(size.width - width - 4, max(4, slot.midX - width / 2))
+        let banner = Self.homeRunBanner(in: size, above: slot)
+        let top = max(44, banner.maxY + 4, slot.midY - height / 2)
+        table = CGRect(x: x, y: top, width: width, height: height)
+        // 작은 화면에서는 버튼이 회차나 홈런 문구를 덮지 않도록 옆으로 비킨다.
+        var button = CGRect(x: table.maxX - 44, y: top - 44, width: 44, height: 44)
+        if button.intersects(banner.insetBy(dx: -4, dy: -4)) {
+            button.origin.x = min(size.width - 44, banner.maxX + 4)
+        }
+        collapse = button
+    }
+}
+
 struct InplayStadiumScoreboard: View {
     enum Identifiers {
         case manager, player
@@ -279,6 +625,7 @@ struct InplayStadiumScoreboard: View {
     @ScaledMetric(relativeTo: .caption2) private var cellWidth: CGFloat = 26
     @ScaledMetric(relativeTo: .caption2) private var teamWidth: CGFloat = 94
 
+    @Environment(InplayBoardCamera.self) private var camera: InplayBoardCamera?
     private var expanded: Bool { manual ?? automatic }
     private var row: CGFloat { min(rowHeight, 36) }
     private var cell: CGFloat { min(cellWidth, 36) }
@@ -288,16 +635,18 @@ struct InplayStadiumScoreboard: View {
     var body: some View {
         let original = InplayStadiumArt.scoreboard(stadium, in: size)?.frame
             ?? fallbackFrame ?? CGRect(x: size.width * 0.3, y: 12, width: size.width * 0.4, height: 40)
-        let width = min(320, max(1, size.width - 16) * (typeSize.isAccessibilitySize ? 1 : 0.82))
-        let height = row * 3 + 8
-        let x = min(size.width - width / 2 - 4, max(width / 2 + 4, original.midX))
-        let y = max(height / 2 + 6, original.midY)
+        let layout = InplayScoreboardLayout(size: size, slot: original, row: row, largeText: typeSize.isAccessibilitySize)
         ZStack(alignment: .topLeading) {
             Rectangle().fill(ManagerInfoPalette.canvas).frame(width: original.width, height: original.height)
                 .position(x: original.midX, y: original.midY).allowsHitTesting(false).accessibilityHidden(true)
             if expanded {
-                inningBoard(width: width, height: height)
-                    .position(x: x, y: y)
+                // 불투명한 표 한 장만 확대한다. 이전 표가 남거나 배경이 비치지 않게 한다.
+                inningBoard(width: layout.table.width, height: layout.table.height)
+                    .position(x: layout.table.midX, y: layout.table.midY)
+                    .transition(reduceMotion ? .identity : .asymmetric(
+                        insertion: .scale(scale: 0.94, anchor: UnitPoint(
+                            x: layout.table.midX / max(1, size.width), y: layout.table.midY / max(1, size.height))),
+                        removal: .identity))
                 Button { manual = false } label: {
                     Image(systemName: "chevron.up").font(.system(size: 12, weight: .bold))
                         .foregroundStyle(ManagerInfoPalette.gold)
@@ -306,7 +655,8 @@ struct InplayStadiumScoreboard: View {
                         .contentShape(Rectangle())
                 }.buttonStyle(.plain)
                     .accessibilityLabel("전광판 축소").accessibilityIdentifier(identifiers.toggle)
-                    .position(x: min(size.width - 22, x + width / 2 - 22), y: max(22, y - height / 2 - 22))
+                    .position(x: layout.collapse.midX, y: layout.collapse.midY)
+                    .transition(.identity)
             } else {
                 VStack(spacing: 0) {
                     compactRow(display.away, height: max(1, (original.height - 4) / 2))
@@ -319,6 +669,7 @@ struct InplayStadiumScoreboard: View {
                     .accessibilityIdentifier(identifiers.board)
                     .allowsHitTesting(false)
                     .position(x: original.midX, y: original.midY)
+                    .transition(.identity)
                 Button { manual = true } label: {
                     Color.clear.frame(width: max(44, original.width), height: max(44, original.height))
                         .contentShape(Rectangle())
@@ -326,9 +677,13 @@ struct InplayStadiumScoreboard: View {
                     .accessibilityValue("원정 \(display.away.name) \(display.away.total), 홈 \(display.home.name) \(display.home.total)")
                     .accessibilityIdentifier(identifiers.toggle)
                     .position(x: original.midX, y: original.midY)
+                    .transition(.identity)
             }
         }.frame(width: size.width, height: size.height)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: expanded)
+            .transformEffect(expanded ? .identity : camera?.transform(in: size) ?? .identity)
+            .opacity(camera?.crossesBall == true ? 0.22 : 1)
+            .clipped()
     }
 
     private func compactRow(_ team: InplayScoreboardDisplay.Team, height: CGFloat) -> some View {

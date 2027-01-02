@@ -558,8 +558,8 @@ import SpriteKit
         let start = try XCTUnwrap(InplayFoulTrace.sample(at: 0, from: contact, towardRight: true))
         let moving = try XCTUnwrap(InplayFoulTrace.sample(at: 0.28, from: contact, towardRight: true))
         let otherSide = try XCTUnwrap(InplayFoulTrace.sample(at: 0.28, from: contact, towardRight: false))
-        let end = try XCTUnwrap(InplayFoulTrace.sample(at: 0.64, from: contact, towardRight: true))
-        let bunt = try XCTUnwrap(InplayFoulTrace.sample(at: 0.64, from: contact, towardRight: true, bunt: true))
+        let end = try XCTUnwrap(InplayFoulTrace.sample(at: 1.24, from: contact, towardRight: true))
+        let bunt = try XCTUnwrap(InplayFoulTrace.sample(at: 1.24, from: contact, towardRight: true, bunt: true))
         let still = try XCTUnwrap(InplayFoulTrace.sample(at: 0.25, from: contact, towardRight: true, reduced: true))
         XCTAssertEqual(start.ball, contact)
         XCTAssertTrue(start.trail.isEmpty)
@@ -569,8 +569,118 @@ import SpriteKit
         XCTAssertLessThan(try XCTUnwrap(moving.trail.last).x, moving.ball.x)
         XCTAssertLessThan(bunt.ball.x, end.ball.x)
         XCTAssertEqual(still.ball, end.ball); XCTAssertTrue(still.trail.isEmpty)
-        XCTAssertNil(InplayFoulTrace.sample(at: 0.71, from: contact, towardRight: true))
+        XCTAssertNil(InplayFoulTrace.sample(at: 1.91, from: contact, towardRight: true))
         XCTAssertNil(InplayFoulTrace.sample(at: .nan, from: contact, towardRight: true))
+    }
+
+    func testFoulCameraKeepsBallInViewUntilTouchdownAndReturnsToTheField() throws {
+        for layout in [InplayFieldLayout.portrait, .wide] {
+            let size = layout.sceneSize
+            for right in [false, true] {
+                for variant in 0...3 {
+                    let bunt = variant == 3
+                    let contact = CGPoint(x: 0.5, y: 0.72)
+                    for tick in 0...56 {
+                        let time = Double(tick) / 30
+                        let sample = try XCTUnwrap(InplayFoulTrace.sample(at: time, from: contact,
+                            towardRight: right, bunt: bunt, variant: variant, layout: layout))
+                        XCTAssertEqual(sample.landed, tick >= 36)
+                        if sample.landed {
+                            XCTAssertEqual(sample.ball, sample.ground)
+                            XCTAssertEqual(sample.ball.x > 0.5, right)
+                        }
+                        for viewport in [size, CGSize(width: 390, height: 325)] {
+                            let transform = InplayFoulTrace.transform(sample, field: size, viewport: viewport)
+                            let projected = CGPoint(x: size.width * sample.ball.x, y: size.height * sample.ball.y).applying(transform)
+                            XCTAssertTrue(CGRect(origin: .zero, size: viewport).insetBy(dx: 6, dy: 6).contains(projected))
+                            if tick == 36 {
+                                let fit = max(viewport.width / size.width, viewport.height / size.height)
+                                if bunt || (layout == .wide && viewport == size) {
+                                    XCTAssertEqual(transform.a / fit, bunt ? 1.32 : 1.72, accuracy: 0.0001)
+                                } else {
+                                    XCTAssertGreaterThan(transform.a / fit, 1.5)
+                                    XCTAssertLessThanOrEqual(transform.a / fit, 1.72 + 0.0001)
+                                }
+                                XCTAssertLessThan(transform.ty, 0)
+                            }
+                            if tick == 56 && size == viewport { XCTAssertLessThan(transform.a, 1.03) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    func testFoulReceiptKeepsTheFieldHeightAndDropsOnlyTheInsetWhenNarrow() throws {
+        func size(_ view: some View, width: CGFloat) throws -> CGSize {
+            let renderer = ImageRenderer(content: view)
+            renderer.proposedSize = ProposedViewSize(width: width, height: nil)
+            // This assertion needs the proposed view's layout, not a shared image surface.
+            var measured: CGSize?
+            renderer.render(rasterizationScale: 1) { size, _ in measured = size }
+            return try XCTUnwrap(measured)
+        }
+        let count = PitchJudgmentToast(title: "스트라이크 0 → 1", detail: "파울 · 같은 타자 · 타석 계속")
+        let row = FoulReceiptRow(label: count) { Color.blue.frame(width: 138, height: 54) }
+        for type in [DynamicTypeSize.large, .xxxLarge] {
+            let plain = try size(count.dynamicTypeSize(type), width: 390)
+            let narrow = try size(row.dynamicTypeSize(type), width: plain.width + 16)
+            XCTAssertEqual(narrow, plain)
+            let wide = try size(row.dynamicTypeSize(type), width: 540)
+            XCTAssertEqual(wide.height, plain.height)
+            XCTAssertEqual(wide.width, plain.width + 8 + 138, accuracy: 1)
+        }
+    }
+
+    func testFoulFrameContainsBothSwingEdgesHomeAndTheBallThroughTheCall() throws {
+        for layout in [InplayFieldLayout.portrait, .wide] {
+            let field = layout.sceneSize
+            let plate = InplayFieldProjection.point(DetailedFieldRules.bases[0], size: field)
+            for left in [false, true] {
+                let stance = ManagerBatterPresentation.stance(for: left ? .left : .right)
+                let foot = InplayFieldProjection.point(stance, size: field)
+                let scale = InplayFieldProjection.actorScale(stance, size: field)
+                let swing = HitRunArt.rect(foot: foot, scale: scale)
+                let bunt = CGRect(x: foot.x - 22 * scale, y: foot.y - 44 * scale * ManagerBatterPresentation.footY(frame: 5) / 512,
+                                  width: 44 * scale, height: 44 * scale)
+                let tip = HitRunArt.fieldContact(left: left, size: field)
+                let start = CGPoint(x: tip.x / field.width, y: tip.y / field.height)
+                for right in [false, true] {
+                    for reduced in [false, true] {
+                        for variant in 0...3 {
+                            for tick in 0..<114 {
+                                let sample = try XCTUnwrap(InplayFoulTrace.sample(at: Double(tick) / 60,
+                                    from: start, towardRight: right, bunt: variant == 3, reduced: reduced,
+                                    variant: variant, layout: layout))
+                                let ball = CGPoint(x: sample.ball.x * field.width, y: sample.ball.y * field.height)
+                                for viewport in [field, CGSize(width: 390, height: 325), CGSize(width: 320, height: 286),
+                                                 CGSize(width: 402, height: 376), CGSize(width: 435, height: 408)] {
+                                    let view = InplayFoulTrace.transform(sample, field: field, viewport: viewport)
+                                    let frame = CGRect(origin: .zero, size: viewport)
+                                    let safe = frame.insetBy(dx: 8, dy: 8)
+                                    XCTAssertTrue(safe.contains((sample.bunt ? bunt : swing).applying(view)))
+                                    XCTAssertTrue(safe.contains(plate.applying(view)))
+                                    XCTAssertTrue(safe.contains(ball.applying(view)))
+                                    if sample.landed {
+                                        let radius = max(3.2, field.width * 0.009)
+                                        let ring = CGRect(origin: ball, size: .zero)
+                                            .insetBy(dx: -(3.5 * radius + 0.8), dy: -(1.96 * radius + 0.8))
+                                        XCTAssertTrue(safe.contains(ring.applying(view)))
+                                    }
+                                    if viewport == field {
+                                        let floor = viewport.height - min(64, viewport.height * 0.15)
+                                        XCTAssertLessThanOrEqual(swing.applying(view).maxY, floor + 0.001)
+                                    }
+                                    XCTAssertTrue(CGRect(origin: .zero, size: field).applying(view)
+                                        .contains(frame.insetBy(dx: 0.01, dy: 0.01)))
+                                    if reduced && viewport == field { XCTAssertTrue(view.isIdentity) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     func testPlayerFoulMovesTheOriginalBallBeforeReceiptAndNeverTracesAWhiff() throws {
@@ -580,8 +690,12 @@ import SpriteKit
                 scene.configure(hand: "right", kit: 1, role: role)
                 let ball = try XCTUnwrap(scene.childNode(withName: "baseball"))
                 let trail = try XCTUnwrap(scene.childNode(withName: "foulBallTrail"))
-                var arrivals = 0, completions = 0
-                let arrive: @MainActor () -> Void = { arrivals += 1 }
+                var arrivals = 0, completions = 0, landings = 0
+                let arrive: @MainActor () -> Void = {
+                    arrivals += 1
+                    let flight = scene.followFoul { landings += 1 }
+                    XCTAssertEqual(flight != nil, outcome == "파울")
+                }
                 let finish: @MainActor () -> Void = { completions += 1 }
                 if role == .pitcher {
                     XCTAssertTrue(scene.demonstrate(reduceMotion: false, flightDuration: 0.2,
@@ -604,10 +718,15 @@ import SpriteKit
                 } else {
                     XCTAssertTrue(trail.isHidden)
                 }
-                scene.advanceDelivery(at: now + 0.75)
+                scene.advanceDelivery(at: now + 1.19)
+                XCTAssertEqual(landings, 0)
+                scene.advanceDelivery(at: now + 1.21)
+                XCTAssertEqual(landings, outcome == "파울" ? 1 : 0)
+                scene.advanceDelivery(at: now + 1.45)
                 XCTAssertTrue(trail.isHidden); XCTAssertEqual(completions, 0)
                 scene.advanceDelivery(at: now + 2.3)
                 scene.advanceDelivery(at: now + 3)
+                XCTAssertEqual(landings, outcome == "파울" ? 1 : 0)
                 XCTAssertEqual(completions, 1)
                 scene.cancelDelivery()
             }
@@ -688,4 +807,76 @@ import SpriteKit
         }}
     }
 
+}
+
+extension PitchEventRulesTests {
+    func testFoulMarkerProtectsShiftedCapsAndLeadingRunnersThroughTheWholeTrail() throws {
+        for size in [CGSize(width: 320, height: 480), InplayFieldLayout.portrait.sceneSize, InplayFieldLayout.wide.sceneSize] {
+            var positions = DetailedFieldRules.positions
+            positions[2] = FieldPoint(x: 17, y: 24)
+            for base in 1...3 {
+                let lead = BaseLead(base, windup: 1)
+                let cover = positions[lead.coverIndex(in: positions)]
+                for (point, offset) in [(cover, lead.coverOffset(in: positions, size: size)),
+                                        (DetailedFieldRules.bases[base], lead.fieldOffset(in: positions, size: size))] {
+                    let head = InplayFoulTrace.Head(point, in: size, offset: offset)
+                    let foot = InplayFieldProjection.point(point, size: size)
+                    let unit = InplayFieldProjection.actorScale(point, size: size)
+                    let center = CGPoint(x: foot.x + offset.x, y: foot.y + offset.y - 19 * unit)
+                    XCTAssertEqual(head.center, center)
+                    func sample(_ distance: Double, _ tail: Double, reduced: Bool = false, time: Double = 0.65) -> InplayFoulTrace.Sample {
+                        func at(_ x: Double) -> CGPoint {
+                            CGPoint(x: (center.x + x * unit) / size.width, y: center.y / size.height)
+                        }
+                        return .init(ball: at(distance), ground: .init(x: 0.5, y: 0.95), trail: [at(tail)],
+                                     elapsed: time, reduced: reduced, bunt: false)
+                    }
+                    func look(_ value: InplayFoulTrace.Sample) -> InplayBallLook {
+                        InplayFoulTrace.marker(value, field: size, heads: [head])
+                    }
+                    let covered = look(sample(0, -22))
+                    XCTAssertEqual(covered.arc, 0)
+                    XCTAssertTrue(covered.strokes.isEmpty)
+                    XCTAssertGreaterThan(covered.diameter, 1.5)
+                    XCTAssertGreaterThan(covered.rimRadius - covered.diameter / 2, 0.45)
+                    XCTAssertGreaterThan(covered.ballOpacity, 0.9)
+                    let near = look(sample(16, -8)), clear = look(sample(30, 0))
+                    XCTAssertGreaterThan(near.diameter, covered.diameter)
+                    XCTAssertLessThan(near.diameter, clear.diameter)
+                    XCTAssertTrue(clear.strokes.isEmpty)
+                    let far = sample(54, 30)
+                    let normal = InplayFoulTrace.marker(far, field: size, heads: [])
+                    XCTAssertEqual(look(far).diameter, normal.diameter)
+                    XCTAssertFalse(look(far).strokes.isEmpty)
+                    for still in [sample(0, -25, reduced: true), sample(0, -25, time: InplayFoulTrace.duration)] {
+                        XCTAssertEqual(look(still).diameter, InplayFoulTrace.marker(still, field: size, heads: []).diameter)
+                        XCTAssertTrue(look(still).strokes.isEmpty)
+                    }
+                }
+            }
+        }
+    }
+
+    func testOrdinaryFoulCrossesBothCornersWithoutMovingBallGroundOrCamera() throws {
+        let size = InplayFieldLayout.portrait.sceneSize
+        for right in [true, false] {
+            let contact = HitRunArt.fieldContact(left: right, size: size)
+            let start = CGPoint(x: contact.x / size.width, y: contact.y / size.height)
+            let corner = InplayFoulTrace.Head(DetailedFieldRules.positions[right ? 2 : 4], in: size)
+            var protected = 0
+            for frame in 5...72 {
+                let sample = try XCTUnwrap(InplayFoulTrace.sample(at: Double(frame) / 60, from: start, towardRight: right))
+                let camera = InplayFoulTrace.transform(sample, field: size, viewport: size)
+                let normal = InplayFoulTrace.marker(sample, field: size, heads: [])
+                let adjusted = InplayFoulTrace.marker(sample, field: size, heads: [corner])
+                XCTAssertEqual(adjusted.ground, normal.ground)
+                XCTAssertEqual(camera, InplayFoulTrace.transform(sample, field: size, viewport: size))
+                if adjusted.diameter < normal.diameter / 2 {
+                    protected += 1
+                    XCTAssertLessThan(adjusted.arc, 0.6)
+                }
+            }
+            XCTAssertGreaterThan(protected, 0)
+        }
+    }
 }

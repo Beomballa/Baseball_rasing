@@ -172,11 +172,15 @@ private struct UniformTrouserRows {
             ].map(String.init)).joined(separator: ":")
         return mirroredBatter ? base + ":mirrored-batter" : base
     }
-    /// 6개 자세가 모두 준비됐을 때만 임시 보관해 다음 요청에서 재사용한다.
-    static func textures(role: PlayerRole, appearance: PlayerAppearance, number: Int, hand: String) -> [SKTexture] {
-        let key = cacheKey(role: role, appearance: appearance, number: number, hand: hand) as NSString
+    /// A batter with the full swing sheet only needs the two authored bunt cells.
+    static func textures(role: PlayerRole, appearance: PlayerAppearance, number: Int?, hand: String,
+                         buntOnly: Bool = false) -> [SKTexture] {
+        if let number, !(0...99).contains(number) { return [] }
+        let frames = role == .batter && buntOnly ? 4..<6 : 0..<6
+        let base = cacheKey(role: role, appearance: appearance, number: number ?? -1, hand: hand)
+        let key = (frames.lowerBound == 4 ? base + ":bunt-only" : base) as NSString
         if let cached = cache.object(forKey: key) as? [SKTexture] { return cached }
-        let result = (0..<6).compactMap { frame -> SKTexture? in
+        let result = frames.compactMap { frame -> SKTexture? in
             guard let image = image(role: role, frame: frame, appearance: appearance, number: number, hand: hand) else {
                 return nil
             }
@@ -184,11 +188,11 @@ private struct UniformTrouserRows {
             texture.filteringMode = .nearest
             return texture
         }
-        if result.count == 6 { cache.setObject(result as NSArray, forKey: key, cost: 6 * 512 * 512 * 4) }
+        if result.count == frames.count { cache.setObject(result as NSArray, forKey: key, cost: frames.count * 512 * 512 * 4) }
         return result
     }
     // 이 시점에서는 헬멧 아래 목덜미만 보여 원화의 전체 머리 윤곽은 유지한다.
-    static func napeDepth(style: Int, x: Double) -> Double {
+    nonisolated static func napeDepth(style: Int, x: Double) -> Double {
         let x = min(1, max(0, x))
         switch style {
         case 1: return 0.56 + x * 0.28
@@ -203,10 +207,10 @@ private struct UniformTrouserRows {
     }
     // 의상 마스크와 등번호 위치는 원화의 512px 자세 셀 기준이다.
     /// 원화 픽셀의 음영·투명도를 유지하며 외형과 복장을 합성한다. 유효하지 않으면 결과 없음(nil)을 반환한다.
-    static func image(role: PlayerRole, frame: Int, appearance: PlayerAppearance, number: Int, hand: String,
+    static func image(role: PlayerRole, frame: Int, appearance: PlayerAppearance, number: Int?, hand: String,
                       mirroredBatter: Bool = false) -> UIImage?
     {
-        guard (0..<6).contains(frame), appearance.isValid, (0...99).contains(number),
+        guard (0..<6).contains(frame), appearance.isValid, (0...99).contains(number ?? 0),
             let original = MatchArt.cell(
                 sourceName(role: role), column: frame % 3, row: frame / 3, columns: 3, rows: 2)?.cgImage,
             original.width == 512, original.height == 512
@@ -227,6 +231,11 @@ private struct UniformTrouserRows {
         }
         guard decoded else { return nil }
         let pose = pose(role: role, frame: frame)
+        // 머리 마스크에는 방망이와 옷깃도 겹친다. 헬멧 아래로 머리카락이 드러나는 범위만 자세별로 사용한다.
+        let exposedHair = role == .batter && appearance.creationVersion == 1 ? [
+            rect(269, 168, 33, 14), rect(209, 181, 54, 15), rect(178, 191, 36, 18),
+            rect(257, 148, 64, 14), rect(215, 177, 52, 12), rect(210, 179, 31, 13),
+        ][frame] : pose.hair
         let shirt = CGMutablePath()
         if let first = pose.shirt.first {
             shirt.move(to: first)
@@ -327,10 +336,10 @@ private struct UniformTrouserRows {
                     let leg = trouserRows.position(x: x, y: y)
                     let base = leg.map { style.leg(base: style.pants, x: $0.x, y: $0.y, back: true, mirrored: mirrored) } ?? style.pants
                     color = rgb(base, max(0.35, min(1.1, Double(r + g + b) / 735)))
-                } else if pose.hair.contains(point) && high > 22 && high - low < 34 {
+                } else if exposedHair.contains(point) && high > 22 && high - low < 34 {
                     if appearance.creationVersion == 1 {
-                        let hx = (Double(x) - pose.hair.minX) / pose.hair.width
-                        let hy = (Double(y) - pose.hair.minY) / pose.hair.height
+                        let hx = (Double(x) - exposedHair.minX) / exposedHair.width
+                        let hy = (Double(y) - exposedHair.minY) / exposedHair.height
                         let cropped = hy > napeDepth(style: appearance.hairStyle, x: hx)
                         color = rgb(cropped ? skin : hair, cropped ? 0.68 : max(0.35, min(1.15, Double(high) / 52)))
                     } else {
@@ -371,10 +380,12 @@ private struct UniformTrouserRows {
         // 무늬 위에서도 번호를 읽을 수 있게 대비되는 1픽셀 테두리를 넣는다.
         let ink = style?.ink ?? 0xf4f0db
         let outline = GameUniformStyle.outline(for: ink)
-        drawNumber(
-            number, at: pose.number, angle: pose.angle, mirrored: mirrored,
-            unit: pose.numberUnit, ink: ink, outline: outline, clip: pose.numberClip,
-            bytes: &bytes, width: width, height: height)
+        if let number {
+            drawNumber(
+                number, at: pose.number, angle: pose.angle, mirrored: mirrored,
+                unit: pose.numberUnit, ink: ink, outline: outline, clip: pose.numberClip,
+                bytes: &bytes, width: width, height: height)
+        }
         // Counter-mirror the number above, then flip the actor so the left batter's digits stay readable.
         if flipBatter {
             for y in 0..<height {
@@ -596,6 +607,198 @@ private struct UniformTrouserRows {
               let refinedSource else { return nil }
         return refinedImage(frame, source: refinedSource, appearance: appearance, number: number, mirrored: false)
     }
+    // The v7 cameras share the same normalized clock. Hands and feet are in each
+    // camera's local pixel grid. Use the previous complete delivery on any asset error.
+    private static let inplayDelivery: Manifest? = {
+        guard let clip = loadDelivery("pitcher-inplay-v7"),
+              clip.progress.first == 0, clip.progress.contains(1), clip.progress.last == 2 else { return nil }
+        return clip
+    }()
+
+    private static func loadDelivery(_ name: String) -> Manifest? {
+        guard let url = Bundle.main.url(forResource: name, withExtension: "json", subdirectory: "MatchArt"),
+              let data = try? Data(contentsOf: url),
+              let clip = try? JSONDecoder().decode(Manifest.self, from: data),
+              !clip.progress.isEmpty,
+              zip(clip.progress, clip.progress.dropFirst()).allSatisfy({ $0 < $1 }) else { return nil }
+        for camera in [clip.back, clip.front] {
+            guard camera.frames.count == clip.progress.count,
+                  camera.frames.allSatisfy({ f in
+                      f.rect.count == 4 && f.rect[2] > 0 && f.rect[2] == f.rect[3] &&
+                      f.hand.count == 2 && f.leadFoot.count == 2 && f.rearFoot.count == 2 &&
+                      f.offset == [0, 0] && f.number.count == 2 && f.cap.count == 4 && f.shirt.count == 4 &&
+                      f.shirt[2] > 0 && f.shirt[3] > 0 && f.cap[2] > 0 && f.cap[3] > 0
+                  }) else { return nil }
+        }
+        return clip
+    }
+
+    private static let gameSources: [String: CGImage] = {
+        guard let clip = inplayDelivery else { return [:] }
+        return loadSources(clip)
+    }()
+
+    private static func loadSources(_ clip: Manifest) -> [String: CGImage] {
+        var result: [String: CGImage] = [:]
+        for camera in [clip.back, clip.front] {
+            guard let url = Bundle.main.url(forResource: camera.file, withExtension: "png", subdirectory: "MatchArt"),
+                  let source = UIImage(contentsOfFile: url.path)?.cgImage else { continue }
+            result[camera.file] = source
+        }
+        return result
+    }
+
+    // A partial sheet replaces both the pixels and the joints at the original time samples.
+    private struct Segment {
+        let clip: Manifest
+        let sources: [String: CGImage]
+        let range: Range<Int>
+    }
+
+    private static let compact = segment(.compact, finish: false)
+    private static let loaded = segment(.loaded, finish: false)
+    private static let measured = segment(.basic, finish: true)
+    private static let quick = segment(.compact, finish: true)
+    private static let extended = segment(.loaded, finish: true)
+
+    private static func segment(_ form: InplayForm, finish: Bool) -> Segment? {
+        let name = finish ? "pitcher-finish-" : "pitcher-form-"
+        guard let base = inplayDelivery, let clip = loadDelivery(name + form.rawValue),
+              base.progress.count >= 47, let release = base.progress.firstIndex(of: 1),
+              release + 3 < base.progress.count else { return nil }
+        // Keep the two samples immediately following release on the common track.
+        let range = finish ? (release + 3)..<base.progress.count : 0..<47
+        guard clip.progress.elementsEqual(base.progress[range]) else { return nil }
+        let sources = loadSources(clip)
+        for (camera, original) in [(clip.back, base.back), (clip.front, base.front)] {
+            guard let image = sources[camera.file],
+                  zip(camera.frames, original.frames[range]).allSatisfy({ frame, reference in
+                      let r = frame.rect
+                      return r[2] == reference.rect[2] && r[0] >= 0 && r[1] >= 0 &&
+                          r[0] + r[2] <= image.width && r[1] + r[3] <= image.height &&
+                          (!finish || frame.leadFoot == reference.leadFoot)
+                  }) else { return nil }
+        }
+        return Segment(clip: clip, sources: sources, range: range)
+    }
+
+    private struct ViewTrack {
+        let camera: Camera
+        let images: [CGImage]
+    }
+
+    private static func track(_ original: Camera, source: CGImage, form: InplayForm,
+                              finish: InplayForm?, back: Bool) -> ViewTrack {
+        let windup: Segment? = switch form {
+        case .basic: nil
+        case .compact: compact
+        case .loaded: loaded
+        }
+        let recovery: Segment? = switch finish {
+        case .basic: measured
+        case .compact: quick
+        case .loaded: extended
+        case nil: nil
+        }
+        var frames = original.frames
+        var images = Array(repeating: source, count: frames.count)
+        for case let part? in [windup, recovery] {
+            let lens = back ? part.clip.back : part.clip.front
+            guard let image = part.sources[lens.file] else { continue }
+            frames.replaceSubrange(part.range, with: lens.frames)
+            for i in part.range { images[i] = image }
+        }
+        return ViewTrack(camera: Camera(file: original.file, frames: frames), images: images)
+    }
+
+    struct FrontKit {
+        let kit: Int
+        let style: GameUniformStyle?
+        let colors: InplayColors
+        var key: String { "\(kit):\(style?.id ?? "legacy"):\(colors.key)" }
+    }
+
+    static func prepareGame(role: PlayerRole, appearance: PlayerAppearance, number: Int,
+                            hand: String, opponent: InplayColors?, form: InplayForm = .basic,
+                            finish: InplayForm? = nil) -> Prepared? {
+        guard appearance.isValid, (0...99).contains(number), let clip = inplayDelivery else { return nil }
+        let camera = role == .pitcher ? clip.back : clip.front
+        guard let source = gameSources[camera.file], let first = camera.frames.first else { return nil }
+        let front = role == .pitcher ? nil : FrontKit(kit: appearance.opponentUniformColor,
+            style: appearance.opponentUniformStyle, colors: opponent ?? InplayColors(nil))
+        let identity = front?.key ?? PlayerMotionArt.cacheKey(role: role, appearance: appearance, number: number, hand: hand)
+        let key = "\(camera.file):\(form.rawValue):\(finish?.rawValue ?? "-"):\(hand):\(identity)" as NSString
+        if let stored = cache.object(forKey: key) { return stored }
+        let view = track(camera, source: source, form: form, finish: finish, back: role == .pitcher)
+        let images = view.camera.frames.enumerated().compactMap { index, frame in
+            refinedImage(frame, source: view.images[index], appearance: appearance, number: number,
+                         mirrored: hand == "left", front: front, game: true)
+        }
+        let cell = first.rect[2]
+        guard images.count == clip.progress.count, let atlas = packedRefinedTextures(images, cell: cell) else { return nil }
+        let delivery = RefinedDelivery(cell: cell, progress: clip.progress, camera: view.camera)
+        let result = Prepared(textures: atlas.frames, camera: view.camera, refined: delivery, backingAtlas: atlas.backing)
+        cache.setObject(result, forKey: key, cost: atlas.bytes)
+        return result
+    }
+
+    // Canvas uses the same front camera. Keep a smaller set for the short pitch
+    // prefix and sample the release exactly, without material work in the draw loop.
+    final class FieldDelivery: NSObject {
+        struct Pose {
+            let time: Double
+            let image: UIImage
+        }
+        let poses: [Pose]
+        let pivot: CGPoint
+        let release: CGPoint
+        init(poses: [Pose], pivot: CGPoint, release: CGPoint) {
+            self.poses = poses
+            self.pivot = pivot
+            self.release = release
+        }
+        func image(at progress: Double) -> UIImage {
+            (poses.last { $0.time <= progress } ?? poses[0]).image
+        }
+        func bounds(at mound: CGPoint, scale: CGFloat) -> CGRect {
+            let width = 30 * scale
+            return CGRect(x: mound.x - pivot.x * width, y: mound.y - pivot.y * width, width: width, height: width)
+        }
+        func origin(in rect: CGRect) -> CGPoint {
+            CGPoint(x: rect.minX + release.x * rect.width, y: rect.minY + release.y * rect.height)
+        }
+    }
+
+    private static let fieldCache: NSCache<NSString, FieldDelivery> = {
+        let cache = NSCache<NSString, FieldDelivery>()
+        cache.totalCostLimit = 12 * 1024 * 1024
+        return cache
+    }()
+
+    static func prepareField(appearance: PlayerAppearance, form: InplayForm = .basic,
+                             finish: InplayForm? = nil) async -> FieldDelivery? {
+        guard appearance.isValid, let clip = inplayDelivery, let source = gameSources[clip.front.file],
+              let first = clip.front.frames.first, let releaseIndex = clip.progress.firstIndex(of: 1) else { return nil }
+        let front = FrontKit(kit: appearance.uniformColor, style: appearance.uniformStyle, colors: InplayColors(appearance))
+        let key = "\(form.rawValue):\(finish?.rawValue ?? "-"):\(front.key)" as NSString
+        if let cached = fieldCache.object(forKey: key) { return cached }
+        let view = track(clip.front, source: source, form: form, finish: finish, back: false)
+        var poses: [FieldDelivery.Pose] = []
+        for (i, time) in clip.progress.enumerated() {
+            guard i.isMultiple(of: 2) || time == 1 || time == 2 else { continue }
+            if poses.count.isMultiple(of: 4) { await Task.yield() }
+            guard !Task.isCancelled,
+                  let image = refinedImage(view.camera.frames[i], source: view.images[i], appearance: appearance, number: 0,
+                                           mirrored: false, front: front, game: true) else { return nil }
+            poses.append(.init(time: time, image: image))
+        }
+        let hand = clip.front.frames[releaseIndex].hand
+        let result = FieldDelivery(poses: poses, pivot: CGPoint(x: first.rearFoot[0], y: first.rearFoot[1]),
+                                   release: CGPoint(x: hand[0], y: hand[1]))
+        fieldCache.setObject(result, forKey: key, cost: first.rect[2] * first.rect[3] * 4 * poses.count)
+        return result
+    }
+
     static func prepareRefined(appearance: PlayerAppearance, number: Int, hand: String) -> Prepared? {
         guard appearance.isValid, (0...99).contains(number), let refinedDelivery, let refinedSource else { return nil }
         let key = (PlayerMotionArt.cacheKey(role: .pitcher, appearance: appearance, number: number, hand: hand)
@@ -700,7 +903,8 @@ private struct UniformTrouserRows {
     }
     #endif
     private static func refinedImage(
-        _ frame: Frame, source: CGImage, appearance: PlayerAppearance, number: Int, mirrored: Bool
+        _ frame: Frame, source: CGImage, appearance: PlayerAppearance, number: Int, mirrored: Bool,
+        front: FrontKit? = nil, game: Bool = false
     ) -> UIImage? {
         guard let image = source.cropping(to: CGRect(x: frame.rect[0], y: frame.rect[1], width: frame.rect[2], height: frame.rect[3])) else { return nil }
         let width = image.width, height = image.height
@@ -714,10 +918,11 @@ private struct UniformTrouserRows {
             return true
         }
         guard decoded else { return nil }
-        let style = appearance.uniformStyle
-        let kit = appearance.uniformColor
-        let skin = PlayerAppearance.skinColors[appearance.skin]
-        let hair = PlayerAppearance.hairColors[appearance.hair]
+        let style = front == nil ? appearance.uniformStyle : front?.style
+        let kit = front?.kit ?? appearance.uniformColor
+        let colors = front?.colors ?? InplayColors(appearance)
+        let skin = colors.skin
+        let hair = colors.hair
         let trim = style?.trim ?? 0xf4f1e0
         let pants = style?.pants ?? 0xf4f1e0
         let shade: [Double] = [0.43, 0.65, 0.85, 1.0]
@@ -803,17 +1008,17 @@ private struct UniformTrouserRows {
                         if position.x < -0.03 || position.x > 1.03 {
                             color = proStyle.sleeve(base: proStyle.sleeves, y: sleevePosition(x: position.x))
                         } else {
-                            color = proStyle.shirt(x: position.x, y: position.y, back: true, mirrored: mirrored)
+                            color = proStyle.shirt(x: position.x, y: position.y, back: front == nil, mirrored: mirrored)
                         }
                     } else {
                         let u = (Double(pixel % width) / Double(width) - frame.shirt[0]) / frame.shirt[2]
                         let v = (Double(pixel / width) / Double(height) - frame.shirt[1]) / frame.shirt[3]
-                        color = style?.shirt(x: min(1, max(0, u)), y: min(1, max(0, v))) ?? kit
+                        color = style?.shirt(x: min(1, max(0, u)), y: min(1, max(0, v)), back: game && front == nil, mirrored: game && mirrored) ?? kit
                     }
                 case 2: color = style?.cap ?? kit
                 case 3:
                     if let proStyle, let leg = trouserRows.position(x: pixel % width, y: pixel / width) {
-                        color = proStyle.leg(base: pants, x: leg.x, y: leg.y, back: true, mirrored: mirrored)
+                        color = proStyle.leg(base: pants, x: leg.x, y: leg.y, back: front == nil, mirrored: mirrored)
                     } else {
                         color = pants
                     }
@@ -825,7 +1030,17 @@ private struct UniformTrouserRows {
                     } else {
                         color = trim
                     }
-                case 6: color = hair
+                case 6:
+                    if game, let cut = colors.cut {
+                        let hx = (Double(pixel % width) / Double(width) - frame.cap[0]) / frame.cap[2]
+                        let hy = (Double(pixel / width) / Double(height) - frame.cap[1]) / frame.cap[3]
+                        color = hy > PlayerMotionArt.napeDepth(style: cut, x: hx) ? skin : hair
+                    } else {
+                        color = hair
+                    }
+                case 7: color = style?.sleeves ?? kit
+                case 8: color = style?.brim ?? kit
+                case 9: color = style?.socks ?? kit
                 default: continue
                 }
             }
@@ -835,7 +1050,10 @@ private struct UniformTrouserRows {
         }
         let center = CGPoint(x: frame.number[0] * Double(width), y: frame.number[1] * Double(height))
         let ink = style?.ink ?? 0xf4f0db
-        if let placement = badgeCenter(near: center, angle: frame.numberAngle, columns: String(number).count * 4 - 1,
+        if let front {
+            front.style?.drawMark(at: center, unit: 1, mirrored: mirrored, eligible: cloth,
+                                  bytes: &bytes, width: width, height: height)
+        } else if let placement = badgeCenter(near: center, angle: frame.numberAngle, columns: String(number).count * 4 - 1,
                                        rows: 5, eligible: cloth, width: width, height: height) {
             PlayerMotionArt.drawNumber(number, at: placement, angle: frame.numberAngle, mirrored: mirrored,
                 unit: 1, ink: ink, outline: GameUniformStyle.outline(for: ink), eligible: cloth, bytes: &bytes, width: width, height: height)
@@ -846,17 +1064,17 @@ private struct UniformTrouserRows {
                                      provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent) else { return nil }
         return UIImage(cgImage: rendered)
     }
-    static func prepare(role: PlayerRole, appearance: PlayerAppearance, number: Int, hand: String) -> Prepared? {
+    static func prepare(role: PlayerRole, appearance: PlayerAppearance, number: Int, hand: String, opponent: InplayColors? = nil) -> Prepared? {
         guard let manifest else { return nil }
         let camera = role == .pitcher ? manifest.back : manifest.front
         let style = role == .pitcher ? appearance.uniformStyle : appearance.opponentUniformStyle
         let kit = role == .pitcher ? appearance.uniformColor : appearance.opponentUniformColor
         let key = (PlayerMotionArt.cacheKey(role: role, appearance: appearance, number: number, hand: hand)
-            + ":whole-v124:\(kit):\(style?.id ?? "legacy")") as NSString
+            + ":whole-v124:\(kit):\(style?.id ?? "legacy")" + (opponent?.key ?? "")) as NSString
         if let value = cache.object(forKey: key) { return value }
         let images = camera.frames.compactMap {
             image(frame: $0, file: camera.file, kit: kit, style: style, appearance: appearance,
-                  number: role == .pitcher ? number : nil, mirrored: hand == "left")
+                  number: role == .pitcher ? number : nil, mirrored: hand == "left", opponent: opponent)
         }
         guard images.count == camera.frames.count else { return nil }
         let textures = images.map { image in
@@ -892,7 +1110,7 @@ private struct UniformTrouserRows {
 
     /// 원화의 재질 색만 바꾸며 전신 윤곽이나 관절을 변형하지 않는다.
     static func image(frame: Frame, file: String, kit: Int, style: GameUniformStyle?,
-                              appearance: PlayerAppearance, number: Int?, mirrored: Bool) -> UIImage? {
+                              appearance: PlayerAppearance, number: Int?, mirrored: Bool, opponent: InplayColors? = nil) -> UIImage? {
         guard let source = sources[file], frame.rect.count == 4,
               let original = source.cropping(to: CGRect(x: frame.rect[0], y: frame.rect[1],
                                                        width: frame.rect[2], height: frame.rect[3])) else { return nil }
@@ -916,8 +1134,8 @@ private struct UniformTrouserRows {
         func tone(_ value:Double)->Double {
             value<0.535 ? 0.42:value<0.735 ? 0.65:value<0.91 ? 0.82:value<1.065 ? 1.0:1.13
         }
-        let skin = number == nil ? 0xefbe91 : PlayerAppearance.skinColors[appearance.skin]
-        let hair = number == nil ? 0x263b48 : PlayerAppearance.hairColors[appearance.hair]
+        let skin = number == nil ? (opponent?.skin ?? 0xefbe91) : PlayerAppearance.skinColors[appearance.skin]
+        let hair = number == nil ? (opponent?.hair ?? 0x263b48) : PlayerAppearance.hairColors[appearance.hair]
         let proStyle = style.flatMap { $0.pro == nil ? nil : $0 }
         let back = file == "pitcher-depth-back-v124"
         let angleCosine = cos(frame.numberAngle), angleSine = sin(frame.numberAngle)
@@ -993,8 +1211,9 @@ private struct UniformTrouserRows {
                     } else if py < frame.shirt[1]+0.03 && high < 0.43 {
                         let hx = (px-frame.cap[0])/max(0.01,frame.cap[2])
                         let hy = (py-frame.cap[1]-frame.cap[3]*0.75)/max(0.01,frame.cap[3]*0.45)
-                        let depth = PlayerMotionArt.napeDepth(style:appearance.hairStyle,x:hx)
-                        color = number != nil && appearance.creationVersion == 1 && hy > depth ? skin : hair
+                        let depth = PlayerMotionArt.napeDepth(style: opponent?.cut ?? appearance.hairStyle, x: hx)
+                        let trim = number == nil ? opponent?.cut != nil && (hx < 0.22 || hx > 0.78) : appearance.creationVersion == 1
+                        color = trim && hy > depth ? skin : hair
                         shade = min(1.5,max(0.5,high/0.28))
                     }
                 }

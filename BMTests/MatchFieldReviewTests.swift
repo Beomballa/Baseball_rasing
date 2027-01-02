@@ -177,6 +177,11 @@ final class MatchFieldReviewTests: XCTestCase {
         p.review?.after=MatchPitchState(m)
         let second=try XCTUnwrap(p.secondThrow),saved=m
         XCTAssertEqual(p.outsAdded,2)
+        let clip = BroadcastClip.player(row: .init(half: p.half, order: p.order, title: "", detail: "", tags: [], play: .field(p)))
+        XCTAssertEqual(clip.contacts.map(\.time), [p.outAt, second.controlAt])
+        XCTAssertEqual(clip.outs, 3)
+        XCTAssertNotEqual(BroadcastClip.commentary(p, at: second.controlAt - 0.001), "두 번째 아웃 · 병살")
+        XCTAssertEqual(BroadcastClip.commentary(p, at: second.controlAt), "두 번째 아웃 · 병살")
         let first=try XCTUnwrap(p.reviewDisplayMatch(at:p.controlAt+0.001,saved:m))
         XCTAssertEqual(first.half,0);XCTAssertEqual(first.outs,2)
         let beforeThird=try XCTUnwrap(p.reviewDisplayMatch(at:second.controlAt-0.001,saved:m))
@@ -216,7 +221,7 @@ final class MatchFieldReviewTests: XCTestCase {
         XCTAssertLessThanOrEqual(length,size.width*0.1)
         XCTAssertTrue(InplayBallTrail.points(replay:replay,time:p.duration,size:size,leftIndex:nil).isEmpty)
     }
-    func testFoulReturnsOriginalRunnersAndHasNoFakePlateAppearance() throws {
+    @MainActor func testFoulReturnsOriginalRunnersAndHasNoFakePlateAppearance() throws {
         var found:CareerMatch?
         for seed in UInt64(1)...500 {
             var m=match();m.random=seed
@@ -228,6 +233,13 @@ final class MatchFieldReviewTests: XCTestCase {
         XCTAssertEqual(m.strikes,2);XCTAssertEqual(m.outs,1);XCTAssertEqual(m.bases,[true,false,false])
         XCTAssertEqual(play.runners.first(where:{$0.from == 1})?.nodes.last?.point,DetailedFieldRules.bases[1])
         XCTAssertEqual(play.eventID,event.id)
+        let ruling = try XCTUnwrap(play.review?.ruling)
+        let size = InplayFieldLayout.portrait.sceneSize
+        let camera = InplayFoulTrace.savedCamera(play, time: ruling.at, size: size)
+        XCTAssertGreaterThan(camera.a, 1)
+        let ball = InplayReplay.field(play).ballPoint(time: ruling.at, size: size, leftIndex: nil)
+        XCTAssertTrue(CGRect(origin: .zero, size: size).contains(ball.applying(camera)))
+        XCTAssertEqual(InplayFoulTrace.savedCamera(play, time: play.duration, size: size), .identity)
         try play.validate();try m.validatePitchEvents()
     }
     func testSafeSecondCanHoldOrThrowToFirstWithoutInventingForceOut() throws {

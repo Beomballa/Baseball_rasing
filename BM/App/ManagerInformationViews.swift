@@ -263,15 +263,7 @@ struct ManagerRosterPortrait: View {
     let size: CGFloat
 
     static func appearance(_ player: ManagerWorldPlayer) -> PlayerAppearance {
-        let bits = MatchNPCFielders.hash("manager-roster-face-v1/" + player.id.uuidString)
-        var look = PlayerAppearance()
-        look.skin = Int(bits % UInt64(PlayerAppearance.skinColors.count))
-        look.hair = Int((bits >> 8) % UInt64(PlayerAppearance.hairColors.count))
-        look.hairStyle = Int((bits >> 16) % UInt64(PlayerAppearance.hairNames.count))
-        look.eyeShape = Int((bits >> 24) % UInt64(PlayerAppearance.eyeNames.count))
-        look.browShape = Int((bits >> 32) % UInt64(PlayerAppearance.browNames.count))
-        look.expression = Int((bits >> 40) % UInt64(PlayerAppearance.expressionNames.count))
-        return look.wearing(teamID: player.teamID)
+        InplayIdentity.manager(player).appearance
     }
 
     var body: some View {

@@ -432,6 +432,38 @@ import XCTest
         XCTAssertThrowsError(try store.advanceMatch(collision, for: career))
     }
 
+    func testSeasonValidationIndexesAreLocalAndRejectDuplicateFixturesAndChangedIdentities() throws {
+        let directory = try folder()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let career = self.career()
+        let store = ManagerWorldStore(profileURL: directory.appendingPathComponent("profiles.json"))
+        let ready = try prepared(store, career: career)
+        let active = try store.startMatch(startCommand(ready), for: career)
+        let done = try finish(active, store: store, career: career)
+        let play = try XCTUnwrap(done.play)
+        let first = try XCTUnwrap(play.matches.first)
+        try play.validate(in: done)
+        var duplicate = play
+        duplicate.matches.append(first)
+        XCTAssertThrowsError(try duplicate.validate(in: done))
+        var bad = done
+        bad.players.append(done.players[0])
+        XCTAssertThrowsError(try play.validate(in: bad))
+        bad = done
+        bad.players[0].number += 100
+        XCTAssertThrowsError(try play.validate(in: bad))
+        XCTAssertThrowsError(try ManagerSeasonRecords.snapshot(in: bad))
+        var changed = active
+        let starter = try XCTUnwrap(active.play?.activeMatch?.game.home.starterID)
+        let index = try XCTUnwrap(active.players.firstIndex { $0.id == starter })
+        changed.players[index].fatigue = (active.players[index].fatigue + 1) % 101
+        let ongoing = try XCTUnwrap(active.play)
+        XCTAssertThrowsError(try ongoing.validate(in: changed))
+        try ongoing.validate(in: active)
+        try play.validate(in: done)
+        XCTAssertEqual(try store.load(for: career), done)
+    }
+
     func testCompletedSnapshotsSurviveCurrentAbilityAndFatigueCommitReopenAndSeasonReads() throws {
         let folder = try folder(); defer { try? FileManager.default.removeItem(at: folder) }
         let career = ManagerCareer(id: UUID(uuidString: "A3419000-2026-4000-8000-000000000030")!, name: "한지훈",

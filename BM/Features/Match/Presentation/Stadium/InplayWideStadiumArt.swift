@@ -1,5 +1,28 @@
 import UIKit
 import SpriteKit
+import ImageIO
+
+// Layout only needs the dimensions. Decode the original pixels on first use,
+// before SpriteKit tries to allocate an RGBA video buffer for a deferred JPEG.
+fileprivate final class StadiumBitmap {
+    private let data: Data
+    private let original: UIImage
+
+    init?(url: URL, size: CGSize) {
+        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe),
+              let original = UIImage(data: data), original.size == size else { return nil }
+        self.data = data
+        self.original = original
+    }
+
+    private(set) lazy var image: UIImage = {
+        // The decode options belong to the first image request on this source.
+        let options = [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let pixels = CGImageSourceCreateImageAtIndex(source, 0, options) else { return original }
+        return UIImage(cgImage: pixels)
+    }()
+}
 
 /// 홈 구장 자산만 고른다. 경기 ID·판정·저장된 팀 정보는 변경하지 않는다.
 @MainActor enum InplayWideStadiumArt {
@@ -47,9 +70,10 @@ import SpriteKit
     final class Artwork {
         let canonicalID: String
         let venue: Venue
-        let image: UIImage
-        init(id:String,venue:Venue,image:UIImage) {
-            canonicalID=id;self.venue=venue;self.image=image
+        private let bitmap: StadiumBitmap
+        var image: UIImage { bitmap.image }
+        fileprivate init(id:String,venue:Venue,bitmap:StadiumBitmap) {
+            canonicalID=id;self.venue=venue;self.bitmap=bitmap
         }
         lazy var texture: SKTexture = {
             let value=SKTexture(image:image);value.filteringMode = .nearest;return value
@@ -78,10 +102,10 @@ import SpriteKit
         let path=URL(fileURLWithPath:venue.asset)
         guard let url=Bundle.main.url(forResource:path.deletingPathExtension().lastPathComponent,
                 withExtension:path.pathExtension,subdirectory:directory+"/venues"),
-              let image=UIImage(contentsOfFile:url.path),image.size == venue.pixelSize.size else {return nil}
-        let value=Artwork(id:id,venue:venue,image:image)
+              let bitmap = StadiumBitmap(url: url, size: venue.pixelSize.size) else {return nil}
+        let value=Artwork(id:id,venue:venue,bitmap:bitmap)
         // 필요한 구장만 불러온다. 캐시 2개·16MiB는 NSCache의 권고 상한이다.
-        cache.setObject(value,forKey:id as NSString,cost:Int(image.size.width*image.size.height)*4)
+        cache.setObject(value,forKey:id as NSString,cost:Int(venue.pixelSize.width * venue.pixelSize.height) * 4)
         return value
     }
 }
@@ -112,8 +136,9 @@ import SpriteKit
     final class Artwork {
         let canonicalID:String
         let venue:Venue
-        let image:UIImage
-        init(id:String,venue:Venue,image:UIImage) {canonicalID=id;self.venue=venue;self.image=image}
+        private let bitmap: StadiumBitmap
+        var image: UIImage { bitmap.image }
+        fileprivate init(id:String,venue:Venue,bitmap:StadiumBitmap) {canonicalID=id;self.venue=venue;self.bitmap=bitmap}
         lazy var texture:SKTexture = {
             let value=SKTexture(image:image);value.filteringMode = .nearest;return value
         }()
@@ -139,10 +164,10 @@ import SpriteKit
         let path=URL(fileURLWithPath:venue.asset)
         guard let url=Bundle.main.url(forResource:path.deletingPathExtension().lastPathComponent,
                 withExtension:path.pathExtension,subdirectory:directory+"/venues"),
-              let image=UIImage(contentsOfFile:url.path),image.size == venue.pixelSize.size else {return nil}
-        let value=Artwork(id:id,venue:venue,image:image)
+              let bitmap = StadiumBitmap(url: url, size: venue.pixelSize.size) else {return nil}
+        let value=Artwork(id:id,venue:venue,bitmap:bitmap)
         // 현재 홈 구장만 읽고 별칭은 같은 캐시 항목을 공유한다.
-        cache.setObject(value,forKey:id as NSString,cost:Int(image.size.width*image.size.height)*4)
+        cache.setObject(value,forKey:id as NSString,cost:Int(venue.pixelSize.width * venue.pixelSize.height) * 4)
         return value
     }
 }

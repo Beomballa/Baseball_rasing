@@ -68,7 +68,7 @@ final class GameAudioOutput: @unchecked Sendable {
         }
         guard players.isEmpty else { return }
         for cue in GameSoundCue.allCases {
-            let data = cue == .confirm ? GameSoundPCM.confirmation() : cue.recording?.data()
+            let data = GameSoundPCM.data(for: cue)
             if let data, let player = try? AVAudioPlayer(data: data) {
                 let prepared = player.prepareToPlay()
                 #if DEBUG
@@ -104,6 +104,9 @@ final class GameAudioOutput: @unchecked Sendable {
                 #endif
                 return
             }
+            if cue == .contact || cue == .catchBall || cue == .crowd {
+                self.duckStands()
+            }
             let player = self.players[cue]
             player?.volume = Self.effectVolume(volume, for: cue)
             player?.currentTime = 0
@@ -124,6 +127,7 @@ final class GameAudioOutput: @unchecked Sendable {
         let requested = ProcessInfo.processInfo.systemUptime
         queue.async {
             self.stopVoiceOnQueue()
+            self.duckStands()
             self.prepareOnQueue()
             let age = ProcessInfo.processInfo.systemUptime - requested
             guard self.sessionReady, age < Self.maximumRequestAge,
@@ -158,8 +162,23 @@ final class GameAudioOutput: @unchecked Sendable {
         }
     }
     /// 관중 소리가 타격·심판 콜을 덮지 않도록 기존 음량 비율을 적용한다.
-    private static func effectVolume(_ volume: Float, for cue: GameSoundCue) -> Float {
-        volume * (cue == .crowd ? crowdVolumeRatio : 1)
+    static func effectVolume(_ volume: Float, for cue: GameSoundCue) -> Float {
+        switch cue {
+        case .crowd: volume * crowdVolumeRatio
+        case .cleat: volume * 0.24
+        case .fabric: volume * 0.09
+        case .stands: volume * 0.17
+        case .applause: volume * 0.46
+        default: volume
+        }
+    }
+
+    private func duckStands() {
+        for cue in [GameSoundCue.stands, .applause] {
+            if let layer = players[cue], layer.isPlaying {
+                layer.setVolume(0, fadeDuration: 0.045)
+            }
+        }
     }
     private func stopVoiceOnQueue() {
         #if DEBUG
@@ -208,7 +227,8 @@ final class GameAudioOutput: @unchecked Sendable {
         guard player != nil, accepted == true else { return }
         profileCurrentRequest[key] = id
         // AVAudioPlayer의 예약 후 진행만 관측한다. 재생을 다시 시작하거나 완료를 기다리지 않는다.
-        queue.asyncAfter(deadline: .now() + 0.20) { [weak self] in
+        let sampleDelay = (kind == "fabric" || kind == "cleat") ? 0.08 : 0.20
+        queue.asyncAfter(deadline: .now() + sampleDelay) { [weak self] in
             guard let self, let index = self.profileEvents.firstIndex(where: { $0.requestID == id }) else { return }
             self.profileEvents[index].sampledAt = ProcessInfo.processInfo.systemUptime
             guard self.profileCurrentRequest[key] == id else {

@@ -155,6 +155,50 @@ import XCTest
             fixtureID: game.fixture.id, expectedEventCount: game.events.count)
     }
 
+    func testLargeActiveWorldRejectsInvalidCandidateAndRetriesExactlyOnceAfterWriteFailure() throws {
+        let folder = try folder(); defer { try? FileManager.default.removeItem(at: folder) }
+        let career = career(), file = folder.appendingPathComponent("profiles.json")
+        let seed = ManagerWorldStore(profileURL: file)
+        let original = try startGameForCache(seed, career: career)
+        let url = seed.url(for: career.id)
+        // Valid JSON whitespace crosses the large-file threshold without changing the game.
+        var bytes = try Data(contentsOf: url)
+        bytes.append(Data(repeating: 0x20, count: 8 * 1024 * 1024))
+        try bytes.write(to: url, options: .atomic)
+        var attempts = 0
+        let store = ManagerWorldStore(profileURL: file, write: { data, target in
+            attempts += 1
+            if attempts == 1 { throw CocoaError(.fileWriteOutOfSpace) }
+            try data.write(to: target, options: .atomic)
+        })
+        var invalid = original
+        invalid.revision += 1
+        invalid.players[0].fatigue = 101
+        ManagerSpectatorPhaseTrace.begin()
+        XCTAssertThrowsError(try store.commit(invalid, for: career, expectedRevision: original.revision))
+        let rejected = ManagerSpectatorPhaseTrace.end()
+        XCTAssertEqual(rejected["worldValidation"]?.count, 1)
+        XCTAssertNil(rejected["atomicWorldWrite"])
+        XCTAssertEqual(attempts, 0)
+        XCTAssertEqual(try Data(contentsOf: url), bytes)
+
+        let command = try nextPA(original)
+        XCTAssertThrowsError(try store.advancePlateAppearance(command, for: career))
+        XCTAssertEqual(attempts, 1)
+        XCTAssertEqual(try Data(contentsOf: url), bytes)
+        ManagerSpectatorPhaseTrace.begin()
+        let saved = try store.advancePlateAppearance(command, for: career)
+        let phases = ManagerSpectatorPhaseTrace.end()
+        for name in ["worldValidation", "worldEncoding", "atomicWorldWrite"] {
+            XCTAssertEqual(phases[name]?.count, 1)
+        }
+        XCTAssertEqual(saved.revision, original.revision + 1)
+        XCTAssertEqual(saved.play?.receipts.filter { $0.id == command.id }.count, 1)
+        XCTAssertEqual(try ManagerWorldStore(profileURL: file).load(for: career), saved)
+        XCTAssertEqual(try store.advancePlateAppearance(command, for: career), saved)
+        XCTAssertEqual(attempts, 2)
+    }
+
     func testCommittedCacheCarriesConsecutivePAsButExternalCommandStillInvalidatesAndEnforcesCAS() throws {
         let folder = try folder(); defer { try? FileManager.default.removeItem(at: folder) }
         let career = career(), file = folder.appendingPathComponent("profiles.json")

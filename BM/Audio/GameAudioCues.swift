@@ -1,14 +1,15 @@
 import UIKit
 
-/// 경기 효과와 녹음 자산의 대응이다. 확인음만 합성으로 처리한다.
+/// 경기 효과와 녹음 자산의 대응이다. 짧은 현장음과 확인음은 재생 준비 시 합성한다.
 enum GameSoundCue: CaseIterable {
     case contact, catchBall, confirm, crowd
+    case cleat, fabric, stands, applause
     var recording: GameRecording? {
         switch self {
         case .contact: .contact
         case .catchBall: .catchBall
         case .crowd: .crowd
-        case .confirm: nil
+        case .confirm, .cleat, .fabric, .stands, .applause: nil
         }
     }
 }

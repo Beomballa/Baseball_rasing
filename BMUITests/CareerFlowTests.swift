@@ -3108,6 +3108,29 @@ extension CareerFlowTests {
         let highlights = app.buttons["openMatchHighlights"]
         reveal(highlights, in: app)
         highlights.tap()
+        let final = app.staticTexts["highlightFinalScore"]
+        XCTAssertTrue(final.waitForExistence(timeout: 8))
+        let list = app.scrollViews["matchHighlightsList"]
+        XCTAssertTrue(list.waitForExistence(timeout: 5))
+        XCTAssertFalse(final.frame.isEmpty)
+        XCTAssertTrue(list.frame.contains(final.frame), "최종 점수가 목록 첫 화면에 보여야 합니다")
+        let displayed = final.label
+        let all = app.buttons["highlightPlayAll"]
+        let photo = XCTAttachment(screenshot: app.screenshot())
+        photo.name = "career-highlight-gallery"; photo.lifetime = .keepAlways; add(photo)
+        XCTAssertTrue(all.waitForExistence(timeout: 5), app.staticTexts["matchHighlightsCount"].label)
+        reveal(all, in: app)
+        XCTAssertTrue(all.isHittable)
+        all.tap()
+        let next = app.buttons["highlightAdvance"]
+        XCTAssertTrue(next.waitForExistence(timeout: 8))
+        XCTAssertTrue(next.label.hasPrefix("1 /"))
+        next.tap()
+        XCTAssertTrue(app.buttons["closeMatchHighlightReplay"].waitForExistence(timeout: 8))
+        XCTAssertTrue(next.label.hasPrefix("2 /"))
+        app.buttons["closeMatchHighlightReplay"].tap()
+        XCTAssertTrue(final.waitForExistence(timeout: 8))
+        XCTAssertEqual(final.label, displayed)
         let field = app.buttons["matchHighlightsFilter-field"]
         XCTAssertTrue(field.waitForExistence(timeout: 8))
         field.tap()
@@ -3151,9 +3174,17 @@ extension CareerFlowTests {
     }
 
     @MainActor func testPlayerOrdinaryFoulShowsMovingBallBeforeTheNextPitchAndReopens() throws {
+        try checkPlayerFoul(reduced: false)
+    }
+
+    @MainActor func testPlayerReducedFoulShowsEndpointBeforeNextInputAndReopens() throws {
+        try checkPlayerFoul(reduced: true)
+    }
+
+    @MainActor private func checkPlayerFoul(reduced: Bool) throws {
         continueAfterFailure = false
         let app = try launchIsolatedCareerQA(pitcher: true, arguments: [
-            "-qa-ordinary-foul", "-bm-music-enabled", "NO", "-bm-sound-enabled", "NO",
+            "-qa-ordinary-foul", reduced ? "-qa-foul-reduced" : "-qa-foul-full", "-bm-music-enabled", "NO", "-bm-sound-enabled", "NO",
             "-bm-umpire-voice-enabled", "NO", "-bm-haptics-enabled", "NO"])
         defer { app.terminate() }
         let pitch = app.buttons["gamePitch"]
@@ -3172,10 +3203,10 @@ extension CareerFlowTests {
         while ProcessInfo.processInfo.systemUptime < deadline {
             if trace.exists, let value = trace.value as? String, !value.isEmpty, value != samples.last {
                 samples.append(value)
-                if !captured, value.hasSuffix("/true") {
+                if !captured, value.hasSuffix(reduced ? "/false" : "/true") {
                     captured = true
                     let shot = XCTAttachment(screenshot: app.screenshot())
-                    shot.name = "player-foul-moving-ball"; shot.lifetime = .keepAlways; add(shot)
+                    shot.name = reduced ? "player-foul-endpoint" : "player-foul-moving-ball"; shot.lifetime = .keepAlways; add(shot)
                     XCTAssertFalse(course.exists, "파울 공이 움직이는 동안 투구 비교판이 구장을 가리지 않아야 합니다.")
                 }
             } else if captured, samples.count >= 2 { break }
@@ -3190,7 +3221,12 @@ extension CareerFlowTests {
         let proof = XCTAttachment(string: ([before] + samples + [after, reopened]).joined(separator: "\n"))
         proof.name = "player-foul-path-and-next-input"; proof.lifetime = .keepAlways; add(proof)
         XCTAssertTrue(captured)
-        XCTAssertGreaterThanOrEqual(Set(samples.map { $0.split(separator: "/").prefix(2).joined(separator: "/") }).count, 2)
+        if reduced {
+            XCTAssertEqual(Set(samples).count, 1)
+            XCTAssertTrue(samples.allSatisfy { $0.hasSuffix("/false") })
+        } else {
+            XCTAssertGreaterThanOrEqual(Set(samples.map { $0.split(separator: "/").prefix(2).joined(separator: "/") }).count, 2)
+        }
         XCTAssertTrue(before.contains("0스트라이크"), before)
         XCTAssertTrue(after.contains("1스트라이크"), after)
         XCTAssertEqual(after, reopened)
@@ -3334,7 +3370,11 @@ extension CareerFlowTests {
         }
 
         func scores(_ board: XCUIElement) throws -> [Int] {
-            let label = board.descendants(matching: .any).matching(identifier: "careerGameScore").firstMatch.label
+            let items = board.descendants(matching: .any)
+            let score = items.matching(identifier: "careerGameScore").firstMatch
+            let label = score.exists ? score.label : ["boardTeam-away","boardTeam-home"].map {
+                items.matching(identifier: $0).firstMatch.label
+            }.joined(separator: " / ")
             let pattern = try NSRegularExpression(pattern: #"득점 (\d+), 안타"#)
             let values = pattern.matches(in: label, range: NSRange(label.startIndex..., in: label)).compactMap { match in
                 Range(match.range(at: 1), in: label).flatMap { Int(label[$0]) }
@@ -3356,19 +3396,45 @@ extension CareerFlowTests {
             let team = app.staticTexts["homeRunScoringTeam"]
             let receipt = app.staticTexts["homeRunCelebration"]
             XCTAssertTrue(canvas.waitForExistence(timeout: 15), label)
+            // With the bases loaded, the runner on third can score before the rounding phase begins.
+            func watchTouches(_ range: ClosedRange<Int>, from initial: [Int]) throws {
+                let scoreboard = element("inplayScoreboard")
+                for run in range {
+                    let deadline = ProcessInfo.processInfo.systemUptime + 9
+                    let expected = [initial[0], initial[1] + run]
+                    var observed = try scores(scoreboard)
+                    while observed == [initial[0], initial[1] + run - 1], ProcessInfo.processInfo.systemUptime < deadline {
+                        RunLoop.current.run(until: Date().addingTimeInterval(0.12))
+                        observed = try scores(scoreboard)
+                    }
+                    XCTAssertEqual(observed, expected, "\(run)번째 홈인")
+                    XCTAssertFalse(receipt.exists, "타자 홈인 전 득점 확정 금지")
+                    capture("live touch \(run)")
+                }
+            }
+            if scenario == "grand-slam", let prePitchScores {
+                XCTAssertEqual(try scores(element("inplayScoreboard")), prePitchScores)
+                try watchTouches(1...1, from: prePitchScores)
+            }
             let rounding = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "주자 일주"), object: phase)
             XCTAssertEqual(XCTWaiter.wait(for: [rounding], timeout: 14), .completed, label)
             XCTAssertEqual(team.label, "상대 팀 홈런", label)
             XCTAssertFalse(receipt.exists, label)
+            XCTAssertFalse(canvas.label.contains(title), "득점 확정 전에 결과 배너를 읽으면 안 됩니다")
             XCTAssertNotEqual(canvas.value as? String, "홈 도착 완료", label)
             if let prePitchScores {
-                XCTAssertEqual(try scores(element("inplayScoreboard")), prePitchScores)
+                if scenario != "grand-slam" {
+                    XCTAssertEqual(try scores(element("inplayScoreboard")), prePitchScores)
+                }
                 if scenario == "walk-off" {
                     XCTAssertFalse(element("gameResultSaved").exists)
                     XCTAssertFalse(element("careerGameFinished").exists)
                 }
             }
             capture("\(label) rounding")
+            if scenario == "grand-slam", let prePitchScores {
+                try watchTouches(2...3, from: prePitchScores)
+            }
             XCTAssertTrue(receipt.waitForExistence(timeout: 20), label)
             XCTAssertEqual(phase.label, "득점 확정", label)
             XCTAssertTrue(canvas.label.contains(title), canvas.label)
@@ -3385,8 +3451,8 @@ extension CareerFlowTests {
         let board = element("matchScoreboard")
         let inning = board.staticTexts["careerGameInning"].label
         if scenario == "walk-off" { XCTAssertEqual(inning, "9회 말") }
-        let bases = board.descendants(matching: .any).matching(NSPredicate(format: "label MATCHES %@", "주자 [123](,[123])*루")).firstMatch
-        XCTAssertTrue(bases.exists)
+        let bases = board.descendants(matching: .any).matching(NSPredicate(format: "label MATCHES %@", "주자 [123]([,·][123])*루( · 주자 정보 보기)?")).firstMatch
+        XCTAssertTrue(bases.exists, board.debugDescription)
         XCTAssertEqual(bases.label.filter { "123".contains($0) }.count, runs - 1)
         let before = try scores(board)
         if scenario == "go-ahead" { XCTAssertGreaterThan(before[0], before[1]) }
@@ -3402,6 +3468,17 @@ extension CareerFlowTests {
         let live = try watchHomeRun("live", prePitchScores: before)
         XCTAssertEqual(try scores(element("inplayScoreboard")), expectedScores)
 
+        if scenario == "walk-off" {
+            let skip = app.buttons["skipInstantReplay"]
+            XCTAssertTrue(skip.waitForExistence(timeout: 10))
+            XCTAssertTrue(element("instantReplay").exists)
+            XCTAssertEqual(element("highlightPlaybackScore").label, "원정 \(expectedScores[0]) : \(expectedScores[1]) 홈")
+            let contact = element("instantReplayContact")
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "끝내기 · 결승 홈인"), object: contact)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 5), .completed)
+            capture("instant-frozen")
+            skip.tap()
+        }
         let stage = element("homeRunStage")
         let finishedLive = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: stage)
         XCTAssertEqual(XCTWaiter.wait(for: [finishedLive], timeout: 15), .completed)
@@ -3411,8 +3488,10 @@ extension CareerFlowTests {
         }
         XCTAssertTrue(element("gameResultSaved").waitForExistence(timeout: 60))
         if scenario == "walk-off" {
-            XCTAssertEqual(element("careerGameFinished").label, "패배")
-            XCTAssertEqual(element("gameFinalScore").label, "내 팀 \(expectedScores[0]) : \(expectedScores[1]) 상대")
+            XCTAssertEqual(element("careerGameFinished").label, "내 팀 패배")
+            let score = element("gameFinalScore")
+            XCTAssertEqual(score.value as? String, "\(expectedScores[0]):\(expectedScores[1])")
+            XCTAssertTrue(score.label.contains(" \(expectedScores[0]) : \(expectedScores[1]) "), score.label)
         }
         let resultIDs = ["gameFinalScore", "careerGameFinished", "gameResultFatigue", "gameResult-pitches", "gameResult-runsAllowed"]
         let result = resultIDs.map { element($0).label }
@@ -4212,6 +4291,121 @@ extension CareerFlowTests {
 }
 
 extension CareerFlowTests {
+    @MainActor func testFirstBaseMarkerSuspendsAutomaticPitchUntilDismissal() throws {
+        continueAfterFailure = false
+        let app = try launchIsolatedCareerQA(pitcher: false, arguments: [
+            "-qa-first-base-marker", "-qa-running-lifecycle", "-qa-reopen-audit", "-bm-music-enabled", "NO",
+            "-bm-sound-enabled", "NO", "-bm-haptics-enabled", "NO", "-bm-umpire-voice-enabled", "NO"
+        ])
+        defer { app.terminate() }
+        typealias S = V161CareerIntegrationScenario
+        let marker = app.buttons["inplayRunner-1"]
+        XCTAssertTrue(marker.waitForExistence(timeout: 35))
+        let state = S.element(app, "playerMarkerState")
+        func current() throws -> [String: String] {
+            let json = try XCTUnwrap(state.value as? String)
+            return try XCTUnwrap(JSONDecoder().decode([String: [String: String]].self, from: Data(json.utf8))["current"])
+        }
+        let before = try current()
+        let revision = try XCTUnwrap(before["revision"].flatMap(Int.init))
+        let who = marker.label
+        XCTAssertTrue(who.contains("ProfileQA"))
+        S.capture(app, name: "player-first-base-marker", test: self)
+        marker.tap()
+        let close = app.buttons["inplayRunnerClose"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts[who].exists)
+        S.capture(app, name: "player-first-base-details", test: self)
+        RunLoop.current.run(until: Date().addingTimeInterval(6))
+        XCTAssertTrue(close.isHittable)
+        close.tap()
+        XCTAssertTrue(marker.waitForExistence(timeout: 3))
+        XCTAssertEqual(marker.label, who)
+        let held = try current()
+        XCTAssertEqual(held, before)
+        XCTAssertTrue(app.buttons["runningNextPitch"].exists)
+        let until = Date().addingTimeInterval(12)
+        var advanced = held
+        while Date() < until, advanced == held {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+            if state.exists { advanced = try current() }
+        }
+        XCTAssertEqual(advanced["revision"], String(revision + 1))
+        let evidence = XCTAttachment(data: try JSONEncoder().encode(["before": before, "held": held, "next": advanced]),
+                                     uniformTypeIdentifier: "public.json")
+        evidence.name = "player-marker-clock"
+        evidence.lifetime = .keepAlways
+        add(evidence)
+    }
+
+    @MainActor func testOpponentFacesFollowLineupAndSelectedPlayerIntoGame() throws {
+        try checkOpponentPortraits(large: false)
+    }
+
+    @MainActor func testOpponentFacesWithLargestTextKeepTheLineupAndIdentityVisible() throws {
+        try checkOpponentPortraits(large: true)
+    }
+
+    @MainActor private func checkOpponentPortraits(large: Bool) throws {
+        continueAfterFailure = false
+        var arguments = ["-qa-full-career-root", "-bm-music-enabled", "NO", "-bm-sound-enabled", "NO",
+                         "-bm-haptics-enabled", "NO", "-bm-umpire-voice-enabled", "NO"]
+        if large { arguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] }
+        let app = try launchIsolatedCareerQA(pitcher: large, arguments: arguments)
+        defer { app.terminate() }
+        func capture(_ key: String) {
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = "opponent-faces-\(large ? "large" : "normal")-\(key)"
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+        func press(_ id: String) {
+            V161CareerIntegrationScenario.tap(app, id, timeout: 30)
+        }
+        XCTAssertTrue(app.buttons["homeTodayAction"].waitForExistence(timeout: 60))
+        press("homeTodayAction")
+        press("openCareerGame")
+        let portrait = app.descendants(matching: .any)["opponentPortrait"].firstMatch
+        XCTAssertTrue(portrait.waitForExistence(timeout: 15))
+        XCTAssertTrue(app.frame.contains(portrait.frame))
+        XCTAssertGreaterThan(portrait.frame.height, 40)
+        XCTAssertLessThanOrEqual(portrait.frame.maxY, app.buttons["reviewOpponentPlan"].frame.minY)
+        capture("pitcher")
+        if !large {
+            let relief = V161CareerIntegrationScenario.element(app, "opponentReliefPreview")
+            XCTAssertTrue(relief.waitForExistence(timeout: 10))
+            V161CareerIntegrationScenario.reveal(relief, app: app)
+            capture("relief")
+        }
+        press("opponentTab-lineup")
+        let row = V161CareerIntegrationScenario.element(app, "opponentBatter-1")
+        for _ in 0..<8 where !row.exists { app.swipeUp() }
+        XCTAssertTrue(row.exists)
+        V161CareerIntegrationScenario.reveal(row, app: app)
+        capture("lineup")
+        let title = try XCTUnwrap(row.label.components(separatedBy: " · ").first)
+        XCTAssertTrue(row.label.contains("컨택"))
+        if !large {
+            press("opponentLineupSeason")
+            V161CareerIntegrationScenario.reveal(row, app: app)
+            XCTAssertTrue(row.label.hasPrefix(title + " · "))
+            XCTAssertTrue(row.label.contains("타율"))
+            capture("season")
+        }
+        row.tap()
+        let selected = app.staticTexts["opponentIdentity"]
+        XCTAssertTrue(selected.waitForExistence(timeout: 10))
+        XCTAssertEqual(selected.label, title)
+        XCTAssertEqual(portrait.label, title + " 얼굴")
+        capture("selected")
+        press("opponentTab-plan")
+        press(large ? "planChoice-control" : "planChoice-power")
+        press("confirmGamePlan")
+        let input = app.buttons[large ? "gamePitch" : "battingTouchSurface"]
+        V161CareerIntegrationScenario.waitEnabled(input, app: app, timeout: 40)
+        capture("live")
+    }
+
     @MainActor func testOpponentAttackBothRolesPreviewLivePitchResumeAndResult() throws {
         let app=XCUIApplication();app.launchArguments=["-career-path-verification"];app.launch()
         XCTAssertTrue(app.buttons["homeRole-batter"].waitForExistence(timeout:90))
@@ -4825,7 +5019,10 @@ extension CareerFlowTests {
         typealias S=V161CareerIntegrationScenario
         for index in [1,2] {
             let app=XCUIApplication(bundleIdentifier:S.bundleID);defer {app.terminate()}
-            app.launchArguments=S.gameArguments(session:String(format:"B288B288-2026-4130-8000-%012d",index),pitcher:index==2)+["-qa-full-career-root"]
+            var args = S.gameArguments(session: UUID().uuidString, pitcher: index == 2)
+            for key in ["-bm-music-enabled", "-bm-sound-enabled", "-bm-umpire-voice-enabled", "-bm-haptics-enabled"]
+                where !args.contains(key) { args += [key, "NO"] }
+            app.launchArguments = args + ["-qa-full-career-root"]
             app.launch();S.waitHome(app);S.openGame(app)
             S.tap(app,"gamePlaybackMenu");S.tap(app,"openBench")
             S.tap(app,"benchReserveOpportunity");S.tap(app,"benchSubmit")
@@ -4833,6 +5030,7 @@ extension CareerFlowTests {
             XCTAssertTrue(S.element(app,"benchOwnExitReport").exists)
             S.capture(app,name:"P13 일반 교체 코치 수락",test:self)
             S.tap(app,"closeBench")
+            S.capture(app,name:"bench-confirmed-visit-\(index)",test:self)
             S.waitEnabled(app.buttons["finishAfterBenchExit"],app:app)
             S.capture(app,name:"P13 내 기록과 명시적 자동 마무리",test:self)
             S.tap(app,"finishAfterBenchExit")

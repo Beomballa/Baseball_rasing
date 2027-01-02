@@ -261,6 +261,7 @@ struct MatchBroadcastBoard: View, @MainActor Equatable {
     let pulseAt: Date
     var stadium: StadiumIdentity = .legacy
     var inplay: Inplay? = nil
+    var trackingFoul = false
     var onRunners: (() -> Void)? = nil
     var runnersEnabled = false
     var onResumeRoster: (() -> Void)? = nil
@@ -268,6 +269,7 @@ struct MatchBroadcastBoard: View, @MainActor Equatable {
         lhs.match == rhs.match && lhs.homeName == rhs.homeName && lhs.awayName == rhs.awayName
             && lhs.date == rhs.date && lhs.pulse == rhs.pulse && lhs.pulseAt == rhs.pulseAt
             && lhs.stadium == rhs.stadium && lhs.inplay == rhs.inplay && lhs.schools == rhs.schools
+            && lhs.trackingFoul == rhs.trackingFoul
             && (lhs.onRunners != nil) == (rhs.onRunners != nil) && lhs.runnersEnabled == rhs.runnersEnabled
             && (lhs.onResumeRoster != nil) == (rhs.onResumeRoster != nil)
     }
@@ -282,6 +284,11 @@ struct MatchBroadcastBoard: View, @MainActor Equatable {
     private var activeInning: Int? {
         if let inplay { return inplay.half / 2 + 1 }
         return match.completed ? nil : match.half / 2 + 1
+    }
+    var pitchDisplay: (name: String, speed: String) {
+        // During flight the visible snapshot can still contain the preceding pitch.
+        if trackingFoul { return (InplayFoulTrace.trackingLabel, "–––") }
+        return (MatchPresentation.pitchName(match.lastManual), match.lastManual.map { String($0.speed) } ?? "–––")
     }
     private var pitchCount: Int? { match.role == "pitcher" ? match.line.pitches : nil }
     private var displayedDate: String {
@@ -444,10 +451,11 @@ struct MatchBroadcastBoard: View, @MainActor Equatable {
                         } else { baseDiamond }
                     }
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(MatchPresentation.pitchName(match.lastManual)).lineLimit(1)
+                        let pitch = pitchDisplay
+                        Text(pitch.name).lineLimit(1)
                             .accessibilityIdentifier("boardPitchName")
                         HStack(alignment: .firstTextBaseline, spacing: 2) {
-                            Text(match.lastManual.map { String($0.speed) } ?? "–––")
+                            Text(pitch.speed)
                                 .font(.system(.headline, design: .monospaced, weight: .heavy)).foregroundStyle(GameTheme.gold)
                             Text("km/h").font(.caption2)
                         }.accessibilityElement(children: .combine).accessibilityIdentifier("boardPitchSpeed")
@@ -556,10 +564,15 @@ struct MatchBroadcastBoard: View, @MainActor Equatable {
         baseDiamondGraphic.accessibilityElement(children: .ignore)
             .accessibilityLabel(match.bases.contains(true) ? "주자 \(match.bases.enumerated().filter { $0.element }.map { String($0.offset + 1) }.joined(separator: ","))루" : "주자 없음")
     }
-    private var baseDiamondGraphic: some View {
+    private var baseDiamondGraphic: some View { MatchBaseDiamondGraphic(bases: match.bases) }
+}
+
+struct MatchBaseDiamondGraphic: View {
+    let bases: [Bool]
+    var body: some View {
         ZStack {
             ForEach(0..<3, id: \.self) { index in
-                Rectangle().fill(match.bases[index] ? GameTheme.gold : Color(hex: 0x294354))
+                Rectangle().fill(bases[index] ? GameTheme.gold : Color(hex: 0x294354))
                     .frame(width: 8, height: 8).rotationEffect(.degrees(45))
                     .position(x: index == 0 ? 28 : index == 1 ? 18 : 8, y: index == 1 ? 7 : 17)
             }
